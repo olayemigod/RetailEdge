@@ -63,6 +63,44 @@ class TestCashDepositAudit(unittest.TestCase):
 		self.assertEqual(result["net_variance_amount"], -2000)
 		self.assertEqual(result["audit_result"], "Shortage")
 
+	@patch("retailedge.daily_sales_audit.get_daily_sales_audit_settings", return_value={"variance_tolerance": 0})
+	@patch("retailedge.cash_deposit_audit.get_submitted_deposit_total", return_value=2000)
+	def test_physical_expense_basis_is_independent_of_audit_review_inclusion(self, _deposit, _settings):
+		from retailedge.daily_sales_audit import (
+			_filter_cashier_expense_lines,
+			calculate_daily_sales_audit_variance,
+		)
+
+		rows = [
+			{"name": "PAID", "amount": 10000, "expense_status": "Submitted", "docstatus": 1,
+			 "cash_source": "POS Till", "cash_movement_status": "Disbursed", "daily_audit_should_include": 1},
+			{"name": "RESERVED", "amount": 25000, "expense_status": "Draft", "docstatus": 0,
+			 "cash_source": "POS Till", "cash_movement_status": "Not Disbursed", "daily_audit_should_include": 1},
+			{"name": "BANK", "amount": 4000, "expense_status": "Submitted", "docstatus": 1,
+			 "cash_source": "Bank", "cash_movement_status": "Disbursed", "daily_audit_should_include": 1},
+		]
+		lines = _filter_cashier_expense_lines(rows)
+		self.assertEqual([row["include_in_expected_cash"] for row in lines], [1, 0, 0])
+		self.assertEqual([row["included_in_audit"] for row in lines], [1, 1, 1])
+		# A review inclusion decision cannot undo a physical cash disbursement.
+		lines[0]["included_in_audit"] = 0
+		doc = SimpleNamespace(
+			pos_opening_shift="OPEN-1", company="Retail Company",
+			opening_cash_amount=0, cash_sales_amount=63000, cashier_expense_amount=35000,
+			actual_closing_cash_amount=51000, clarification_required=0,
+			cashier_expense_lines=lines, invoice_lines=[], payment_lines=[],
+		)
+		for _ in range(2):
+			result = calculate_daily_sales_audit_variance(doc)
+			self.assertEqual(doc.cashier_expense_amount, 10000)
+			self.assertEqual(result["expected_cash_amount"], 51000)
+			self.assertEqual(result["net_variance_amount"], 0)
+		rows[0]["expense_status"] = "Rejected"
+		lines = _filter_cashier_expense_lines(rows, include_rejected=False)
+		self.assertEqual(lines[0]["cashier_expense"], "PAID")
+		self.assertEqual(lines[0]["include_in_expected_cash"], 1)
+		self.assertEqual(lines[0]["included_in_audit"], 0)
+
 	def test_reports_show_cash_deposits_and_batch_totals(self):
 		register = (
 			APP_ROOT
