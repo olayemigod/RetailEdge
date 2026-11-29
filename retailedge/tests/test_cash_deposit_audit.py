@@ -101,6 +101,32 @@ class TestCashDepositAudit(unittest.TestCase):
 		self.assertEqual(lines[0]["include_in_expected_cash"], 1)
 		self.assertEqual(lines[0]["included_in_audit"], 0)
 
+	@patch("retailedge.shift_reconciliation_completeness._get_shift_cash_components", return_value={
+		"opening_cash": 0, "cash_sales": 63000, "actual_closing_cash": 51000,
+	})
+	@patch("retailedge.shift_reconciliation_completeness.get_daily_sales_audit_settings", return_value={
+		"include_rejected_cashier_expenses_preview": False,
+	})
+	@patch("retailedge.shift_reconciliation_completeness.get_cashier_expenses_for_daily_audit")
+	def test_missing_audit_shift_reconciliation_counts_only_disbursed_till_expenses(self, expenses, _settings, _cash):
+		from retailedge.shift_reconciliation_completeness import _build_missing_audit_row
+
+		expenses.return_value = [
+			{"name": "PAID", "amount": 10000, "expense_status": "Submitted",
+			 "cash_source": "POS Till", "cash_movement_status": "Disbursed"},
+			{"name": "DRAFT", "amount": 25000, "expense_status": "Draft",
+			 "cash_source": "POS Till", "cash_movement_status": "Not Disbursed"},
+		]
+		row = _build_missing_audit_row(
+			{"opening_shift": "OPEN-1", "name": "CLOSE-1", "company": "Retail Company",
+			 "branch": "Abuja", "cashier": "cashier@example.com", "pos_profile": "POS-1"},
+			deposit_totals={"OPEN-1": 2000},
+		)
+		self.assertEqual(row["included_cashier_expenses"], 10000)
+		self.assertEqual(row["cash_deposits"], 2000)
+		self.assertEqual(row["expected_cash"], 51000)
+		self.assertEqual(row["cash_variance"], 0)
+
 	def test_reports_show_cash_deposits_and_batch_totals(self):
 		register = (
 			APP_ROOT
