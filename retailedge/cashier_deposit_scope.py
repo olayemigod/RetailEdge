@@ -7,7 +7,12 @@ from __future__ import annotations
 
 import frappe
 from frappe import _
-from frappe.permissions import has_controller_permissions, has_user_permission
+from frappe.permissions import (
+	get_allowed_docs_for_doctype,
+	get_user_permissions,
+	has_controller_permissions,
+	has_user_permission,
+)
 from frappe.utils import cint
 
 from retailedge.bank_account_policy import BANK_ACCOUNT_DOCTYPE, BRANCH_FIELD
@@ -102,6 +107,13 @@ def _can_use_bank(bank, scope):
 	if not has_controller_permissions(doc, "read", user=user):
 		return False
 	account = bank.get("account")
+	# Bank/ledger restrictions scoped specifically to Payment Entry must also
+	# constrain this operational selector, not just restrictions on Bank Account.
+	permissions = get_user_permissions(user)
+	for doctype, value in ((BANK_ACCOUNT_DOCTYPE, bank["name"]), ("Account", account)):
+		allowed = get_allowed_docs_for_doctype(permissions.get(doctype, []), "Payment Entry")
+		if allowed and value not in allowed:
+			return False
 	if not account or not (
 		frappe.has_permission("Account", "select", doc=account, print_logs=False)
 		or frappe.has_permission("Account", "read", doc=account, print_logs=False)
@@ -126,7 +138,10 @@ def search_own_cash_deposit_banks(txt="", limit=MAX_LINK_RESULTS):
 	if not has_field(BANK_ACCOUNT_DOCTYPE, BRANCH_FIELD):
 		frappe.throw(_("Bank deposit branch setup is incomplete."))
 	limit = max(1, min(cint(limit) or MAX_LINK_RESULTS, MAX_LINK_RESULTS))
-	fields = ["name", "account_name", "bank", "company", "account", "disabled", "is_company_account", BRANCH_FIELD]
+	fields = [
+		"name", "account_name", "bank", "company", "account",
+		"disabled", "is_company_account", BRANCH_FIELD,
+	]
 	# The query is strictly bound to the server-derived company. The role
 	# exception is read-only; only minimal destination labels leave this API.
 	rows = frappe.get_all(
