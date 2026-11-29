@@ -27,6 +27,7 @@ from retailedge.daily_sales_audit_read_scope import (
 	get_daily_sales_audit_reader,
 	validate_daily_sales_audit_read_context,
 )
+from retailedge.pos_cashier_expense import is_physical_till_expense
 from retailedge.utils.settings import get_retailedge_settings
 
 DEFAULT_DAILY_SALES_AUDIT_REVIEWER_ROLES = {
@@ -520,9 +521,10 @@ def calculate_daily_sales_audit_variance(doc):
 	has_expense_basis = False
 	line_statuses = []
 	for row in getattr(doc, "cashier_expense_lines", []) or []:
-		included = _row_value(row, "included_in_audit")
+		included = _row_value(row, "include_in_expected_cash")
 		if included in (None, ""):
-			included = _row_value(row, "include_in_expected_cash", 1)
+			# Legacy audit snapshots may have only the earlier inclusion flag.
+			included = _row_value(row, "included_in_audit", 1)
 		raw_amount = _row_value(row, "amount")
 		amount_is_defined = raw_amount not in (None, "")
 		amount = flt(raw_amount) if amount_is_defined else 0.0
@@ -1489,9 +1491,10 @@ def _filter_cashier_expense_lines(rows, include_rejected=True):
 		status = row.get("expense_status") or "Draft"
 		if status == "Cancelled":
 			continue
-		if status == "Rejected" and not include_rejected:
+		physical = int(is_physical_till_expense(row))
+		if status == "Rejected" and not include_rejected and not physical:
 			continue
-		should_include = 1 if row.get("daily_audit_should_include", 1) else 0
+		should_include = int(bool(row.get("daily_audit_should_include", 1)) and (status != "Rejected" or include_rejected))
 		lines.append(
 			{
 				"cashier_expense": row.get("name"),
@@ -1501,10 +1504,10 @@ def _filter_cashier_expense_lines(rows, include_rejected=True):
 				"expense_status": status,
 				"daily_audit_inclusion_status": row.get("daily_audit_inclusion_status"),
 				"classification": row.get("daily_audit_classification"),
-				"include_in_expected_cash": should_include,
+				"include_in_expected_cash": physical,
 				"included_in_audit": should_include,
 				"review_status": "Pending Review",
-				"variance_impact": flt(row.get("amount")) if should_include else 0,
+				"variance_impact": flt(row.get("amount")) if physical else 0,
 				"reviewer_note": None,
 				"excluded_from_review": 0,
 				"reviewed_by": None,
