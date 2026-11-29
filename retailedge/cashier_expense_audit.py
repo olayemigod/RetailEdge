@@ -75,6 +75,8 @@ def get_cashier_expenses_for_daily_audit(filters=None, limit_page_length=0):
 			"amount",
 			"expense_status",
 			"ledger_status",
+			"cash_source",
+			"cash_movement_status",
 			"posting_ready",
 			"posting_block_reason",
 			"include_in_daily_audit",
