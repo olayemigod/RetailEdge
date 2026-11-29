@@ -8,12 +8,69 @@ import frappe
 
 from retailedge.cashier_deposit_scope import (
 	_assert_shift_identity,
+	_can_use_bank,
+	_own_open_shift,
+	search_own_cash_deposit_banks,
 	_is_eligible_bank,
 	_matches_bank_search,
 )
 
 
 class TestCashierDepositScope(unittest.TestCase):
+	def test_non_cashier_cannot_read_scope(self):
+		with (
+			patch.object(frappe, "session", SimpleNamespace(user="other")),
+			patch("retailedge.cashier_deposit_scope.frappe.get_roles", return_value=["Desk User"]),
+			patch("retailedge.cashier_deposit_scope.frappe.get_list") as query,
+			self.assertRaises(frappe.PermissionError),
+		):
+			_own_open_shift()
+		query.assert_not_called()
+
+	def test_ambiguous_open_shifts_fail_closed(self):
+		with (
+			patch.object(frappe, "session", SimpleNamespace(user="cashier")),
+			patch("retailedge.cashier_deposit_scope.frappe.get_roles", return_value=["RetailEdgeCashier"]),
+			patch("retailedge.cashier_deposit_scope.require_cash_custody_fields_installed"),
+			patch("retailedge.cashier_deposit_scope.frappe.get_list", return_value=[{}, {}]) as query,
+			self.assertRaises(frappe.PermissionError),
+		):
+			_own_open_shift()
+		self.assertEqual(query.call_args.kwargs["filters"], {"user": "cashier", "docstatus": 1, "status": "Open"})
+
+	def test_bank_restricted_by_payment_entry_user_permission_is_not_exposed(self):
+		bank = dict(name="BANK-1", account="Bank GL")
+		scope = dict(cashier="cashier", company="Co", branch="Abuja", currency="NGN")
+		with (
+			patch("retailedge.cashier_deposit_scope.frappe.get_doc"),
+			patch("retailedge.cashier_deposit_scope.has_user_permission", return_value=True),
+			patch("retailedge.cashier_deposit_scope.has_controller_permissions", return_value=True),
+			patch("retailedge.cashier_deposit_scope.get_user_permissions", return_value={
+				"Bank Account": [{"doc": "BANK-2", "applicable_for": "Payment Entry"}],
+			}),
+			patch("retailedge.cashier_deposit_scope.frappe.has_permission") as native,
+		):
+			self.assertFalse(_can_use_bank(bank, scope))
+		native.assert_not_called()
+
+	def test_search_returns_only_minimal_options_and_filters_before_limit(self):
+		scope = dict(cashier="cashier", company="Co", branch="Abuja", currency="NGN")
+		rows = [
+			dict(name="FOREIGN", retailedge_branch="Lagos", account_name="Bank"),
+			dict(name="DENIED", retailedge_branch="Abuja", account_name="Bank"),
+			dict(name="ALLOWED", retailedge_branch="Abuja", account_name="Bank", bank="Bank",
+				account="Sensitive GL", bank_account_no="1234567890"),
+		]
+		with (
+			patch("retailedge.cashier_deposit_scope._own_open_shift", return_value=scope),
+			patch("retailedge.cashier_deposit_scope.has_field", return_value=True),
+			patch("retailedge.cashier_deposit_scope.frappe.get_all", return_value=rows) as query,
+			patch("retailedge.cashier_deposit_scope._can_use_bank", side_effect=[False, True]),
+		):
+			result = search_own_cash_deposit_banks(limit=1)
+		self.assertEqual(result, [{"value": "ALLOWED", "label": "Bank", "description": "Bank · Abuja"}])
+		self.assertEqual(query.call_args.kwargs["filters"]["company"], "Co")
+
 	def test_shift_identity_requires_exact_submitted_open_owned_shift(self):
 		shift = dict(name="OPEN-1", company="Co", user="cashier", pos_profile="POS-1",
 			status="Open", docstatus=1)
