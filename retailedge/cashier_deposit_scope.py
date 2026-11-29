@@ -16,8 +16,8 @@ from frappe.permissions import (
 from frappe.utils import cint
 
 from retailedge.bank_account_policy import BANK_ACCOUNT_DOCTYPE, BRANCH_FIELD
-from retailedge.branch_context import has_field
-from retailedge.cash_custody import MAX_LINK_RESULTS, require_cash_custody_fields_installed
+from retailedge.branch_context import has_field, resolve_branch_from_opening_shift
+from retailedge.cash_custody import MAX_LINK_RESULTS, _get_account, require_cash_custody_fields_installed
 from retailedge.cashier_context import get_current_cashier_context
 from retailedge.operating_context import resolve_operational_branch
 
@@ -55,12 +55,20 @@ def _own_open_shift():
 		frappe.throw(_("Your shift company or POS profile is unavailable."), frappe.PermissionError)
 	context = get_current_cashier_context(user=user, company=company)
 	_assert_shift_identity(shift, context, user)
-	branch = str(context.get("branch") or "").strip()
-	if not branch or resolve_operational_branch(company, branch, user=user).get("branch") != branch:
+	attribution = resolve_branch_from_opening_shift(shift["name"], company=company)
+	branch = str(attribution.get("branch") or "").strip()
+	if (
+		not branch
+		or attribution.get("company") != company
+		or branch != context.get("branch")
+		or resolve_operational_branch(company, branch, user=user).get("branch") != branch
+	):
 		frappe.throw(_("Your shift branch could not be verified."), frappe.PermissionError)
 	currency = frappe.db.get_value("Company", company, "default_currency")
 	if not currency or not context.get("payment_account"):
 		frappe.throw(_("Your shift cash account or currency is unavailable."), frappe.PermissionError)
+	if _get_account(company, context["payment_account"], expected_type="Cash")["account_currency"] != currency:
+		frappe.throw(_("Cash deposits require a company-currency till account."))
 	return {
 		"company": company,
 		"branch": branch,
