@@ -135,15 +135,15 @@ def get_own_cash_deposit_capability():
 @frappe.whitelist(methods=["GET"])
 def get_own_cash_deposit_context():
 	scope = _own_open_shift()
-	if _get_active_workflow(PAYMENT_ENTRY_DOCTYPE):
-		frappe.throw(_("Cash deposits are controlled by an approval workflow. Use the authorized payment process."))
+	editable = not _get_active_workflow(PAYMENT_ENTRY_DOCTYPE)
 	snapshot = get_cash_custody_snapshot(
 		opening_shift=scope["pos_opening_shift"], company=scope["company"],
 		pos_profile=scope["pos_profile"], cashier=scope["cashier"],
 	)
 	return {
 		"title": _("Deposit Cash"),
-		"subtitle": _("Save a cash deposit for authorized review."),
+		"subtitle": _("Save a cash deposit for authorized review.") if editable else _("Cash deposits require an authorized approval process."),
+		"editable": editable and bool(snapshot.get("cash_sales_verified")),
 		"submit_label": _("Save Draft"),
 		"defaults": {
 			**scope, "posting_date": nowdate(), "reference_date": nowdate(),
