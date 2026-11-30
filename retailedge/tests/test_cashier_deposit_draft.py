@@ -12,6 +12,7 @@ from retailedge.cashier_deposit_draft import (
 	_assert_expected_modified,
 	update_own_cash_deposit_draft,
 	_deposit_values,
+	get_own_cash_deposit_draft,
 	create_own_cash_deposit_draft,
 )
 
@@ -64,6 +65,77 @@ class TestCashierDepositDraft(unittest.TestCase):
 		):
 			update_own_cash_deposit_draft("PE-1", "OPEN-1", "old", {})
 		save.assert_not_called()
+
+	def test_existing_posting_date_is_preserved(self):
+		values = {"to_bank_account": "BANK-1", "amount": 2000, "reference_no": "T1"}
+		details = _deposit_values(values, original_posting_date="2026-11-27")
+		self.assertEqual(str(details["posting_date"]), "2026-11-27")
+		with self.assertRaises(frappe.ValidationError):
+			_deposit_values({**values, "posting_date": "2026-11-28"}, original_posting_date="2026-11-27")
+
+	def test_resume_returns_business_fields_only(self):
+		scope = {"pos_opening_shift": "OPEN-1", "cashier": "cashier"}
+		doc = frappe._dict(
+			name="PE-1", modified="version", bank_account="BANK-1", paid_amount=2000,
+			posting_date="2026-11-27", reference_no="T1", reference_date="2026-11-27",
+			custom_remarks=0, remarks="Generated internal remarks", paid_from="Cash GL",
+		)
+		with (
+			patch("retailedge.cashier_deposit_draft._own_open_shift", return_value=scope),
+			patch("retailedge.cashier_deposit_draft._load_owned_draft", return_value=doc),
+			patch("retailedge.cashier_deposit_draft._get_active_workflow", return_value={"name": "Approval"}),
+		):
+			result = get_own_cash_deposit_draft("PE-1")
+		self.assertFalse(result["editable"])
+		self.assertEqual(result["modified"], "version")
+		self.assertEqual(result["values"], {
+			"to_bank_account": "BANK-1", "amount": 2000, "posting_date": "2026-11-27",
+			"reference_no": "T1", "reference_date": "2026-11-27", "remarks": "",
+		})
+
+	def test_update_saves_same_native_draft_without_insert_or_submit(self):
+		scope = dict(company="Co", branch="Abuja", cashier="cashier", pos_profile="POS-1",
+			pos_opening_shift="OPEN-1", currency="NGN")
+		doc = frappe._dict(
+			name="PE-1", modified="version", docstatus=0, owner="cashier", company="Co",
+			retailedge_branch="Abuja", retailedge_cashier="cashier", retailedge_pos_opening_shift="OPEN-1",
+			retailedge_cash_custody_type="Cash Deposit", payment_type="Internal Transfer",
+			paid_from="Cash GL", paid_to="Old Bank", paid_amount=2000, received_amount=2000,
+			posting_date="2026-11-27", save=Mock(), insert=Mock(), submit=Mock(),
+		)
+		with (
+			patch("retailedge.cashier_deposit_draft._own_open_shift", return_value=scope),
+			patch("retailedge.cashier_deposit_draft._lock_shift") as lock,
+			patch("retailedge.cashier_deposit_draft._get_active_workflow", return_value=None),
+			patch("retailedge.cashier_deposit_draft._load_owned_draft", return_value=doc) as load,
+			patch("retailedge.cashier_deposit_draft.frappe.db.get_value", return_value={"name": "BANK-1", "account": "Bank GL"}),
+			patch("retailedge.cashier_deposit_draft._can_use_bank", return_value=True),
+			patch("retailedge.cashier_deposit_draft.resolve_cash_payment_account", return_value={"payment_account": "Cash GL"}),
+			patch("retailedge.cashier_deposit_draft._get_account", side_effect=[
+				{"account_currency": "NGN", "account_type": "Cash"},
+				{"account_currency": "NGN", "account_type": "Bank"},
+			]),
+			patch("retailedge.cashier_deposit_draft._assert_no_duplicate") as duplicate,
+			patch("retailedge.cashier_deposit_draft.get_cash_custody_snapshot", return_value={
+				"cash_sales_verified": True, "available_cash": 26000,
+			}),
+			patch("retailedge.cashier_deposit_draft._assert_draft_permission"),
+			patch("retailedge.cashier_deposit_draft.frappe.new_doc") as new_doc,
+		):
+			result = update_own_cash_deposit_draft("PE-1", "OPEN-1", "version", {
+				"to_bank_account": "BANK-1", "amount": 2500, "reference_no": "T1",
+			})
+		lock.assert_called_once_with(scope)
+		load.assert_called_once_with("PE-1", scope, for_update=True)
+		duplicate.assert_called_once_with(scope, "BANK-1", "T1", exclude_name="PE-1")
+		doc.save.assert_called_once_with(ignore_permissions=True)
+		doc.insert.assert_not_called()
+		doc.submit.assert_not_called()
+		new_doc.assert_not_called()
+		self.assertEqual(result["name"], "PE-1")
+		self.assertEqual(doc.paid_amount, 2500)
+		self.assertEqual(doc.received_amount, 2500)
+		self.assertEqual(str(doc.posting_date), "2026-11-27")
 
 	def test_create_rejects_changed_shift_before_lock_or_insert(self):
 		with (
