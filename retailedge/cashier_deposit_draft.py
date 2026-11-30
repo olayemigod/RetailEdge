@@ -118,6 +118,43 @@ def create_own_cash_deposit_draft(expected_shift: str, values=None):
 	return _save_deposit(scope, details)
 
 
+@frappe.whitelist(methods=["GET"])
+def get_own_cash_deposit_capability():
+	"""Quiet, fail-closed availability for the cashier's work surface."""
+	from retailedge.edgesuite_ui import _quiet_boolean_probe
+
+	scope = {}
+	def probe():
+		scope.update(_own_open_shift())
+		return not _get_active_workflow(PAYMENT_ENTRY_DOCTYPE)
+
+	available = _quiet_boolean_probe(probe)
+	return {"available": available, "scope": scope if available else {}}
+
+
+@frappe.whitelist(methods=["GET"])
+def get_own_cash_deposit_context():
+	scope = _own_open_shift()
+	if _get_active_workflow(PAYMENT_ENTRY_DOCTYPE):
+		frappe.throw(_("Cash deposits are controlled by an approval workflow. Use the authorized payment process."))
+	snapshot = get_cash_custody_snapshot(
+		opening_shift=scope["pos_opening_shift"], company=scope["company"],
+		pos_profile=scope["pos_profile"], cashier=scope["cashier"],
+	)
+	return {
+		"title": _("Deposit Cash"),
+		"subtitle": _("Save a cash deposit for authorized review."),
+		"submit_label": _("Save Draft"),
+		"defaults": {
+			**scope, "posting_date": nowdate(), "reference_date": nowdate(),
+		},
+		"custody": {
+			key: snapshot.get(key)
+			for key in ("opening_cash", "cash_sales", "cashier_expenses", "submitted_deposits", "available_cash")
+		},
+	}
+
+
 def _assert_owned_draft(doc, scope):
 	if (
 		cint(doc.get("docstatus")) != 0
