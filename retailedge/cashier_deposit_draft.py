@@ -1,4 +1,4 @@
-"""Cashier-only draft creation; no submission or generic accounting permission."""
+"""Cashier-only draft creation and editing; no submission or generic accounting permission."""
 from __future__ import annotations
 
 from math import isfinite
@@ -27,7 +27,7 @@ from retailedge.workflow_readiness import _get_active_workflow
 INPUT_FIELDS = {"to_bank_account", "amount", "reference_no", "reference_date", "posting_date", "remarks"}
 
 
-def _deposit_values(values):
+def _deposit_values(values, *, original_posting_date=None):
 	values = _coerce_values(values)
 	if set(values) - INPUT_FIELDS:
 		frappe.throw(_("Only deposit details may be entered. Shift and accounting fields are set automatically."))
@@ -43,10 +43,11 @@ def _deposit_values(values):
 		frappe.throw(_("Bank Account and Deposit Reference are required."))
 	if len(bank) > 140 or len(reference) > 140:
 		frappe.throw(_("Bank Account and Deposit Reference must not exceed 140 characters."))
-	posting_date = getdate(values.get("posting_date") or nowdate())
+	allowed_posting_date = getdate(original_posting_date or nowdate())
+	posting_date = getdate(values.get("posting_date") or allowed_posting_date)
 	reference_date = getdate(values.get("reference_date") or posting_date)
-	if posting_date != getdate(nowdate()) or reference_date > posting_date:
-		frappe.throw(_("Use today's posting date and a deposit reference date no later than today."))
+	if posting_date != allowed_posting_date or reference_date > posting_date:
+		frappe.throw(_("Keep the deposit posting date and use a reference date no later than that date."))
 	return {
 		"to_bank_account": bank,
 		"amount": amount,
@@ -77,29 +78,30 @@ def _lock_shift(scope):
 	)
 
 
-def _assert_no_duplicate(scope, bank, reference):
+def _assert_no_duplicate(scope, bank, reference, *, exclude_name=None):
 	# This check is serialized by the exact opening-shift lock. A repeated
 	# request with the same destination and teller reference must not create
 	# another draft, including when the previous HTTP response was lost.
-	rows = frappe.db.sql(
-		"""SELECT name FROM `tabPayment Entry`
+	query = """SELECT name FROM `tabPayment Entry`
 		WHERE company = %s AND retailedge_pos_opening_shift = %s
 		AND retailedge_cash_custody_type = 'Cash Deposit'
 		AND payment_type = 'Internal Transfer'
 		AND bank_account = %s AND reference_no = %s AND docstatus IN (0, 1)
-		FOR UPDATE""",
-		(scope["company"], scope["pos_opening_shift"], bank, reference),
-		as_dict=True,
-	)
+		"""
+	params = (scope["company"], scope["pos_opening_shift"], bank, reference)
+	if exclude_name:
+		query += " AND name != %s"
+		params += (exclude_name,)
+	rows = frappe.db.sql(query + " FOR UPDATE", params, as_dict=True)
 	if rows:
 		frappe.throw(_("A deposit with this bank and reference already exists for your shift. Check Cash Deposits before trying again."))
 
 
-def _assert_draft_permission(doc, user):
+def _assert_draft_permission(doc, user, ptype="create"):
 	# Only the missing native role-level create permission is intentionally
 	# substituted. Explicit user restrictions and controller denials remain.
-	if not has_user_permission(doc, user=user, ptype="create") or not has_controller_permissions(
-		doc, "create", user=user
+	if not has_user_permission(doc, user=user, ptype=ptype) or not has_controller_permissions(
+		doc, ptype, user=user
 	):
 		frappe.throw(_("You are not permitted to save this cash deposit."), frappe.PermissionError)
 
@@ -113,6 +115,94 @@ def create_own_cash_deposit_draft(expected_shift: str, values=None):
 	_lock_shift(scope)
 	if _get_active_workflow(PAYMENT_ENTRY_DOCTYPE):
 		frappe.throw(_("Cash deposits are controlled by an approval workflow. Use the authorized payment process."))
+	return _save_deposit(scope, details)
+
+
+def _assert_owned_draft(doc, scope):
+	if (
+		cint(doc.get("docstatus")) != 0
+		or doc.get("owner") != scope["cashier"]
+		or doc.get("retailedge_cashier") != scope["cashier"]
+		or doc.get("company") != scope["company"]
+		or doc.get("retailedge_branch") != scope["branch"]
+		or doc.get("retailedge_pos_opening_shift") != scope["pos_opening_shift"]
+		or doc.get("retailedge_cash_custody_type") != CASH_DEPOSIT_TYPE
+		or doc.get("payment_type") != "Internal Transfer"
+		or doc.get("party")
+		or doc.get("party_type")
+		or doc.get("references")
+		or doc.get("deductions")
+		or doc.get("taxes")
+		or doc.get("amended_from")
+		or flt(doc.get("paid_amount")) != flt(doc.get("received_amount"))
+	):
+		frappe.throw(_("This deposit is not an editable draft for your open shift."), frappe.PermissionError)
+
+
+def _load_owned_draft(name, scope, *, for_update=False):
+	# The same minimal denial is returned for foreign and nonexistent records.
+	filters = {
+		"name": name,
+		"company": scope["company"],
+		"retailedge_branch": scope["branch"],
+		"retailedge_cashier": scope["cashier"],
+		"retailedge_pos_opening_shift": scope["pos_opening_shift"],
+		"retailedge_cash_custody_type": CASH_DEPOSIT_TYPE,
+		"payment_type": "Internal Transfer",
+		"owner": scope["cashier"],
+		"docstatus": 0,
+	}
+	if not name or not frappe.db.exists(PAYMENT_ENTRY_DOCTYPE, filters):
+		frappe.throw(_("This deposit is not an editable draft for your open shift."), frappe.PermissionError)
+	doc = frappe.get_doc(PAYMENT_ENTRY_DOCTYPE, name, for_update=for_update)
+	_assert_owned_draft(doc, scope)
+	_assert_draft_permission(doc, scope["cashier"], "read")
+	return doc
+
+
+def _assert_expected_modified(doc, expected_modified):
+	if not expected_modified or str(expected_modified) != str(doc.get("modified")):
+		frappe.throw(_("This deposit changed. Reopen it before saving."), frappe.TimestampMismatchError)
+
+
+@frappe.whitelist(methods=["GET"])
+def get_own_cash_deposit_draft(name: str):
+	scope = _own_open_shift()
+	doc = _load_owned_draft(name, scope)
+	editable = not _get_active_workflow(PAYMENT_ENTRY_DOCTYPE)
+	return {
+		"name": doc.name,
+		"modified": str(doc.modified),
+		"docstatus": 0,
+		"editable": editable,
+		"scope": scope,
+		"values": {
+			"to_bank_account": doc.bank_account,
+			"amount": doc.paid_amount,
+			"posting_date": str(doc.posting_date),
+			"reference_no": doc.reference_no,
+			"reference_date": str(doc.reference_date or doc.posting_date),
+			"remarks": doc.remarks if doc.custom_remarks else "",
+		},
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+def update_own_cash_deposit_draft(name: str, expected_shift: str, expected_modified: str, values=None):
+	scope = _own_open_shift()
+	if not expected_shift or expected_shift != scope["pos_opening_shift"]:
+		frappe.throw(_("Your POS shift changed. Reopen Deposit Cash."), frappe.PermissionError)
+	_lock_shift(scope)
+	if _get_active_workflow(PAYMENT_ENTRY_DOCTYPE):
+		frappe.throw(_("Cash deposits are controlled by an approval workflow. Use the authorized payment process."))
+	doc = _load_owned_draft(name, scope, for_update=True)
+	_assert_expected_modified(doc, expected_modified)
+	_assert_draft_permission(doc, scope["cashier"], "write")
+	details = _deposit_values(values, original_posting_date=doc.posting_date)
+	return _save_deposit(scope, details, doc=doc)
+
+
+def _save_deposit(scope, details, *, doc=None):
 	company = scope["company"]
 	bank = frappe.db.get_value(
 		BANK_ACCOUNT_DOCTYPE,
@@ -129,7 +219,12 @@ def create_own_cash_deposit_draft(expected_shift: str, values=None):
 	to_details = _get_account(company, bank["account"], expected_type="Bank")
 	if from_details["account_currency"] != scope["currency"] or to_details["account_currency"] != scope["currency"]:
 		frappe.throw(_("Cash deposits require company-currency accounts."))
-	_assert_no_duplicate(scope, bank["name"], details["reference_no"])
+	if doc is None:
+		_assert_no_duplicate(scope, bank["name"], details["reference_no"])
+	else:
+		if doc.paid_from != from_account:
+			frappe.throw(_("The original till account no longer matches your shift. Ask an authorized reviewer."))
+		_assert_no_duplicate(scope, bank["name"], details["reference_no"], exclude_name=doc.name)
 	custody = get_cash_custody_snapshot(
 		opening_shift=scope["pos_opening_shift"], company=company,
 		pos_profile=scope["pos_profile"], cashier=scope["cashier"], for_spending_validation=True,
@@ -139,7 +234,9 @@ def create_own_cash_deposit_draft(expected_shift: str, values=None):
 	if details["amount"] > flt(custody.get("available_cash")):
 		frappe.throw(_("Deposit amount exceeds the available shift cash."))
 
-	doc = frappe.new_doc(PAYMENT_ENTRY_DOCTYPE)
+	is_new = doc is None
+	if is_new:
+		doc = frappe.new_doc(PAYMENT_ENTRY_DOCTYPE)
 	doc.update({
 		"payment_type": "Internal Transfer",
 		"company": company,
@@ -163,14 +260,21 @@ def create_own_cash_deposit_draft(expected_shift: str, values=None):
 		"retailedge_cashier": scope["cashier"],
 		"retailedge_pos_opening_shift": scope["pos_opening_shift"],
 	})
-	if details["remarks"]:
-		doc.custom_remarks = 1
-		doc.remarks = details["remarks"]
-	_assert_draft_permission(doc, scope["cashier"])
+	doc.custom_remarks = int(bool(details["remarks"]))
+	doc.remarks = details["remarks"] or None
+	if is_new:
+		_assert_draft_permission(doc, scope["cashier"])
+	else:
+		_assert_draft_permission(doc, scope["cashier"], "write")
 	# Preserve native validation, hooks, link checks, and request rollback.
 	# No elevated session, no ignore_account_permission, and no submit.
-	doc.insert(ignore_permissions=True)
-	_assert_draft_permission(doc, scope["cashier"])
+	if is_new:
+		doc.insert(ignore_permissions=True)
+		_assert_draft_permission(doc, scope["cashier"])
+	else:
+		doc.save(ignore_permissions=True)
+		_assert_draft_permission(doc, scope["cashier"], "write")
+		_assert_owned_draft(doc, scope)
 	if (
 		cint(doc.docstatus) != 0
 		or doc.company != company
@@ -187,6 +291,7 @@ def create_own_cash_deposit_draft(expected_shift: str, values=None):
 		frappe.throw(_("The deposit could not be saved with its original shift details."))
 	return {
 		"name": doc.name,
+		"modified": str(getattr(doc, "modified", "") or ""),
 		"docstatus": 0,
 		"status": _("Draft"),
 		"amount": doc.paid_amount,
