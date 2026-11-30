@@ -17,7 +17,10 @@
 		<EdgeErrorState v-if="error" :message="error" @retry="load(1)" />
 		<EdgeLoadingState v-else-if="loading" message="Loading cash deposits…" />
 		<template v-else-if="loaded">
-			<div class="deposit-totals">
+			<div v-if="ownActions.scope" class="deposit-actions">
+					<button class="edge-button edge-button--primary" type="button" @click="openOwnDeposit()">New Deposit</button>
+				</div>
+				<div class="deposit-totals">
 				<article v-for="state in ['submitted', 'draft', 'cancelled']" :key="state">
 					<h3>{{ stateLabel(state) }}</h3>
 					<p v-if="!totals[state]?.length">0 deposits</p>
@@ -38,7 +41,8 @@
 							<td class="deposit-detail">{{ row.reference_no || "—" }}</td><td class="deposit-amount deposit-nowrap">{{ money(row.paid_amount, row.paid_from_account_currency) }}</td>
 							<td class="deposit-nowrap"><EdgeStatusBadge :status="documentState(row.docstatus)" /></td>
 							<td class="deposit-nowrap">
-								<button v-if="nativeReview && Number(row.docstatus) === 0" class="edge-button edge-button--secondary" type="button" @click="review(row)">Review</button>
+								<button v-if="canEditOwn(row)" class="edge-button edge-button--secondary" type="button" @click="openOwnDeposit(row)">Edit Draft</button>
+								<button v-else-if="nativeReview && Number(row.docstatus) === 0" class="edge-button edge-button--secondary" type="button" @click="review(row)">Review</button>
 								<button v-else-if="nativeReview && canUseNativeDesk" class="edge-button edge-button--secondary" type="button" @click="advanced(row)">Advanced</button>
 								<span v-else-if="Number(row.docstatus) === 0">Awaiting authorized review</span>
 							</td>
@@ -53,11 +57,13 @@
 			</div>
 		</template>
 		<p v-else class="deposit-note">Apply filters to view cash deposits.</p>
+		<SimpleCashDepositDialog v-if="ownDeposit" :key="`${ownDeposit.shift}:${ownDeposit.name}`" :open="true" :own-shift="true" :expected-shift="ownDeposit.shift" :draft-name="ownDeposit.name" @close="ownDeposit = null" @saved="refreshAfterDeposit" />
 		<StandardInternalTransferCompletionDialog v-if="selected" :key="selected.name" :open="true" :document="selected" :canUseNativeDesk="canUseNativeDesk" @close="selected = null" @changed="refreshAfterReview" />
 	</section>
 </template>
 
 <script>
+import SimpleCashDepositDialog from "../retailedge_business_hub/SimpleCashDepositDialog.vue";
 import StandardInternalTransferCompletionDialog from "../retailedge_business_hub/StandardInternalTransferCompletionDialog.vue";
 
 const COMPONENTS = ["EdgeLinkField", "EdgeDropdown", "EdgeSmartDateRange", "EdgeInput", "EdgeErrorState", "EdgeLoadingState", "EdgeEmptyState", "EdgeStatusBadge"];
@@ -70,12 +76,12 @@ const initialFilters = () => ({ company: "", branch: "", cashier: "", bank_accou
 
 export default {
 	name: "CashDepositRegisterPanel",
-	components: { StandardInternalTransferCompletionDialog, ...Object.fromEntries(COMPONENTS.map(name => [name, window.EdgeSuiteUI?.components?.[name]])) },
+	components: { SimpleCashDepositDialog, StandardInternalTransferCompletionDialog, ...Object.fromEntries(COMPONENTS.map(name => [name, window.EdgeSuiteUI?.components?.[name]])) },
 	props: { canUseNativeDesk: { type: Boolean, default: false } },
 	data() {
 		return {
 			filters: initialFilters(), period: {}, companies: [], branches: [], rows: [], totals: {}, pagination: {},
-			loading: false, loaded: false, error: "", selected: null, nativeReview: false, requestVersion: 0, contextVersion: 0, filtersPending: false,
+			loading: false, loaded: false, error: "", selected: null, ownDeposit: null, ownActions: {}, nativeReview: false, requestVersion: 0, contextVersion: 0, filtersPending: false,
 			statusOptions: [{ value: "all", label: "All statuses" }, { value: "draft", label: "Draft" }, { value: "submitted", label: "Submitted" }, { value: "cancelled", label: "Cancelled" }],
 		};
 	},
@@ -187,6 +193,7 @@ export default {
 			this.rows = [];
 			this.totals = {};
 			this.nativeReview = false;
+			this.ownActions = {};
 			this.pagination = {};
 			this.loaded = false;
 			this.loading = false;
@@ -203,6 +210,7 @@ export default {
 				const result = await api("retailedge.cash_deposit_register.list_cash_deposits", { ...this.filters, page });
 				if (version !== this.requestVersion) return;
 				this.nativeReview = result.native_review === true;
+				this.ownActions = result.own_actions || {};
 				this.rows = result.rows || [];
 				this.totals = result.totals || {};
 				this.pagination = result.pagination || {};
@@ -216,6 +224,23 @@ export default {
 			} finally {
 				if (version === this.requestVersion) this.loading = false;
 			}
+		},
+		canEditOwn(row) {
+			return Number(row.docstatus) === 0 && (this.ownActions.editable_deposits || []).includes(row.name);
+		},
+		openOwnDeposit(row = null) {
+			const scope = this.ownActions.scope;
+			if (!scope || this.loading || (row && !this.canEditOwn(row))) return;
+			this.ownDeposit = { name: row?.name || "", shift: scope.pos_opening_shift, company: scope.company, branch: scope.branch };
+		},
+		refreshAfterDeposit(result) {
+			const target = this.ownDeposit;
+			this.ownDeposit = null;
+			if (!target) return;
+			frappe.show_alert?.({ message: Number(result?.docstatus) === 1 ? "Cash deposit submitted." : "Cash deposit draft saved.", indicator: "green" });
+			this.filters = { ...initialFilters(), company: target.company, branch: target.branch, opening_shift: target.shift };
+			this.period = {};
+			this.load(1);
 		},
 		review(row) { if (this.nativeReview && Number(row.docstatus) === 0) this.selected = { name: row.name }; },
 		advanced(row) { if (this.nativeReview && this.canUseNativeDesk) frappe.set_route("Form", "Payment Entry", row.name); },
