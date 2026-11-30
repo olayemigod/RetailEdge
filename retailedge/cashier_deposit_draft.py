@@ -1,4 +1,4 @@
-"""Cashier-only draft creation and editing; no submission or generic accounting permission."""
+"""Own-shift deposit lifecycle, with merchant-controlled direct submission."""
 from __future__ import annotations
 
 from math import isfinite
@@ -15,6 +15,11 @@ from retailedge.cash_custody import (
 	_coerce_values,
 	_get_account,
 	get_cash_custody_snapshot,
+)
+from retailedge.cash_deposit_approval import (
+	DIRECT_SUBMISSION,
+	assert_direct_submission_allowed,
+	get_cash_deposit_approval,
 )
 from retailedge.cashier_context import resolve_cash_payment_account
 from retailedge.cashier_deposit_scope import (
@@ -136,13 +141,20 @@ def get_own_cash_deposit_capability():
 def get_own_cash_deposit_context():
 	scope = _own_open_shift()
 	editable = not _get_active_workflow(PAYMENT_ENTRY_DOCTYPE)
+	approval = get_cash_deposit_approval()
 	snapshot = get_cash_custody_snapshot(
 		opening_shift=scope["pos_opening_shift"], company=scope["company"],
 		pos_profile=scope["pos_profile"], cashier=scope["cashier"],
 	)
 	return {
 		"title": _("Deposit Cash"),
-		"subtitle": _("Save a cash deposit for authorized review.") if editable else _("Cash deposits require an authorized approval process."),
+		"subtitle": (
+			_("Save or submit your cash deposit.") if editable and approval == DIRECT_SUBMISSION
+			else _("Save a cash deposit for authorized review.") if editable
+			else _("Cash deposits require an authorized approval process.")
+		),
+		"approval_mode": approval,
+		"can_submit": editable and approval == DIRECT_SUBMISSION and bool(snapshot.get("cash_sales_verified")),
 		"editable": editable and bool(snapshot.get("cash_sales_verified")),
 		"submit_label": _("Save Draft"),
 		"defaults": {
@@ -216,6 +228,9 @@ def get_own_cash_deposit_draft(name: str):
 		"modified": str(doc.modified),
 		"docstatus": 0,
 		"editable": editable,
+		"can_submit": editable and get_cash_deposit_approval() == DIRECT_SUBMISSION
+		and has_user_permission(doc, user=scope["cashier"], ptype="submit")
+		and has_controller_permissions(doc, "submit", user=scope["cashier"]),
 		"scope": scope,
 		"values": {
 			"to_bank_account": doc.bank_account,
@@ -241,6 +256,69 @@ def update_own_cash_deposit_draft(name: str, expected_shift: str, expected_modif
 	_assert_draft_permission(doc, scope["cashier"], "write")
 	details = _deposit_values(values, original_posting_date=doc.posting_date)
 	return _save_deposit(scope, details, doc=doc)
+
+
+@frappe.whitelist(methods=["POST"])
+def submit_own_cash_deposit(expected_shift: str, values=None, name: str = "", expected_modified: str = ""):
+	"""Save and submit as one transaction. A failed submit rolls back the save."""
+	scope = _own_open_shift()
+	if not expected_shift or expected_shift != scope["pos_opening_shift"]:
+		frappe.throw(_("Your POS shift changed. Reopen Deposit Cash."), frappe.PermissionError)
+	_lock_shift(scope)
+	assert_direct_submission_allowed()
+	if name:
+		doc = _load_owned_draft(name, scope, for_update=True)
+		_assert_expected_modified(doc, expected_modified)
+		_assert_draft_permission(doc, scope["cashier"], "write")
+		details = _deposit_values(values, original_posting_date=doc.posting_date)
+	else:
+		details = _deposit_values(values)
+		doc = None
+	saved = _save_deposit(scope, details, doc=doc)
+	payment = _load_owned_draft(saved["name"], scope, for_update=True)
+	_assert_draft_permission(payment, scope["cashier"], "submit")
+	# Narrow exception to the native role permission; before_submit repeats
+	# policy, ownership, amount and bank checks. Native GL posting is unchanged.
+	previous = payment.flags.ignore_permissions
+	try:
+		payment.flags.ignore_permissions = True
+		payment.submit()
+	finally:
+		payment.flags.ignore_permissions = previous
+	if cint(payment.docstatus) != 1:
+		frappe.throw(_("The cash deposit was not submitted. Refresh and try again."))
+	payment.add_comment("Info", _("Cash deposit submitted directly under the merchant's cash deposit approval setting."))
+	return {**saved, "docstatus": 1, "status": _("Submitted"), "modified": str(payment.modified)}
+
+
+def validate_own_cash_deposit_submission(doc, shift):
+	"""Revalidate exact selected bank for self-submission, including native calls."""
+	scope = _own_open_shift()
+	if (
+		doc.retailedge_cashier != scope["cashier"]
+		or doc.owner != scope["cashier"]
+		or doc.company != scope["company"]
+		or doc.retailedge_branch != scope["branch"]
+		or doc.retailedge_pos_opening_shift != scope["pos_opening_shift"]
+		or shift.get("pos_profile") != scope["pos_profile"]
+	):
+		frappe.throw(_("You may submit only a deposit belonging to your own open shift."), frappe.PermissionError)
+	# Validate the submitted shape using the same constraints as a draft.
+	shape = doc.as_dict()
+	shape["docstatus"] = 0
+	_assert_owned_draft(shape, scope)
+	_assert_draft_permission(doc, scope["cashier"], "submit")
+	bank = frappe.db.get_value(
+		BANK_ACCOUNT_DOCTYPE, doc.bank_account,
+		["name", "company", "account", "disabled", "is_company_account", BRANCH_FIELD],
+		as_dict=True,
+	)
+	if not bank or bank.get("account") != doc.paid_to or not _can_use_bank(bank, scope):
+		frappe.throw(_("The selected bank is not available for your shift."), frappe.PermissionError)
+	_get_account(scope["company"], doc.paid_from, expected_type="Cash")
+	if not str(doc.reference_no or "").strip():
+		frappe.throw(_("Deposit Reference is required."))
+	_assert_no_duplicate(scope, bank["name"], doc.reference_no, exclude_name=doc.name)
 
 
 def _save_deposit(scope, details, *, doc=None):
