@@ -15,17 +15,54 @@ from retailedge.cashier_deposit_draft import (
 	_deposit_values,
 	get_own_cash_deposit_draft,
 	get_own_cash_deposit_context,
+	submit_own_cash_deposit,
 	create_own_cash_deposit_draft,
 )
 
 
 class TestCashierDepositDraft(unittest.TestCase):
+	def test_direct_submission_denied_before_draft_mutation(self):
+		scope = {"pos_opening_shift": "OPEN-1", "cashier": "cashier"}
+		with (
+			patch("retailedge.cashier_deposit_draft._own_open_shift", return_value=scope),
+			patch("retailedge.cashier_deposit_draft._lock_shift") as lock,
+			patch("retailedge.cashier_deposit_draft.assert_direct_submission_allowed", side_effect=frappe.PermissionError),
+			patch("retailedge.cashier_deposit_draft._save_deposit") as save,
+			self.assertRaises(frappe.PermissionError),
+		):
+			submit_own_cash_deposit("OPEN-1", {"to_bank_account": "BANK-1", "amount": 2000, "reference_no": "T1"})
+		lock.assert_called_once_with(scope)
+		save.assert_not_called()
+
+	def test_direct_submission_calls_native_submit_and_restores_permissions_flag(self):
+		scope = {"pos_opening_shift": "OPEN-1", "cashier": "cashier"}
+		payment = SimpleNamespace(name="PE-1", modified="new", docstatus=0, flags=SimpleNamespace(ignore_permissions=False))
+		payment.submit = Mock(side_effect=lambda: setattr(payment, "docstatus", 1))
+		payment.add_comment = Mock()
+		with (
+			patch("retailedge.cashier_deposit_draft._own_open_shift", return_value=scope),
+			patch("retailedge.cashier_deposit_draft._lock_shift"),
+			patch("retailedge.cashier_deposit_draft.assert_direct_submission_allowed") as policy,
+			patch("retailedge.cashier_deposit_draft._save_deposit", return_value={"name": "PE-1", "docstatus": 0}) as save,
+			patch("retailedge.cashier_deposit_draft._load_owned_draft", return_value=payment),
+			patch("retailedge.cashier_deposit_draft._assert_draft_permission") as permission,
+		):
+			result = submit_own_cash_deposit("OPEN-1", {"to_bank_account": "BANK-1", "amount": 2000, "reference_no": "T1"})
+		policy.assert_called_once()
+		save.assert_called_once()
+		permission.assert_called_once_with(payment, "cashier", "submit")
+		payment.submit.assert_called_once()
+		payment.add_comment.assert_called_once()
+		self.assertFalse(payment.flags.ignore_permissions)
+		self.assertEqual(result["docstatus"], 1)
+
 	def test_own_context_returns_cash_policy_without_account_details(self):
 		scope = dict(company="Co", branch="Abuja", cashier="cashier", pos_profile="POS-1",
 			pos_opening_shift="OPEN-1", currency="NGN")
 		with (
 			patch("retailedge.cashier_deposit_draft._own_open_shift", return_value=scope),
 			patch("retailedge.cashier_deposit_draft._get_active_workflow", return_value=None),
+			patch("retailedge.cashier_deposit_draft.get_cash_deposit_approval", return_value="Require Approval"),
 			patch("retailedge.cashier_deposit_draft.get_cash_custody_snapshot", return_value={
 				"opening_cash": 0, "cash_sales": 63000, "cashier_expenses": 35000,
 				"submitted_deposits": 2000, "available_cash": 26000, "cash_sales_verified": True,
@@ -34,6 +71,7 @@ class TestCashierDepositDraft(unittest.TestCase):
 		):
 			result = get_own_cash_deposit_context()
 		self.assertTrue(result["editable"])
+		self.assertFalse(result["can_submit"])
 		self.assertEqual(result["defaults"]["pos_opening_shift"], "OPEN-1")
 		self.assertEqual(result["custody"]["available_cash"], 26000)
 		self.assertNotIn("paid_from", result["custody"])
