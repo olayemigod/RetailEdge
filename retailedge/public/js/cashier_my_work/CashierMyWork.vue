@@ -311,7 +311,7 @@ export default {
 		},
 		depositSaved(result) {
 			this.depositOpen = false;
-			frappe.show_alert?.({ message: result?.name ? "Cash deposit saved for review." : "Deposit saved.", indicator: "green" });
+			frappe.show_alert?.({ message: Number(result?.docstatus) === 1 ? "Cash deposit submitted." : "Cash deposit draft saved.", indicator: "green" });
 			this.load();
 		},
 		changeDate(value) {
