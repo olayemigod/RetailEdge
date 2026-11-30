@@ -311,6 +311,10 @@ def _customer_copy(value: Any) -> str:
 
 
 def _field_schema(df, value: Any) -> dict[str, Any]:
+	if df.fieldname == "cash_deposit_approval":
+		from retailedge.cash_deposit_approval import normalize_cash_deposit_approval
+
+		value = normalize_cash_deposit_approval(value)
 	fieldtype = df.fieldtype
 	read_only = bool(cint(df.read_only))
 	if df.fieldname in PRICE_LIST_PRIORITY_OPTIONS:
