@@ -285,6 +285,11 @@ def _build_preview(doc) -> dict[str, Any]:
 		doc=doc,
 	)
 	workflow_controlled = _clean(workflow_readiness.get("source")) == "frappe"
+	if deposit_context["is_cash_deposit"] and deposit_context.get("cashier") == frappe.session.user:
+		from retailedge.cash_deposit_approval import DIRECT_SUBMISSION, get_cash_deposit_approval
+
+		if workflow_controlled or get_cash_deposit_approval() != DIRECT_SUBMISSION:
+			blockers.append(_("Your cash deposit requires approval by an authorized reviewer."))
 	if (
 		not workflow_controlled
 		and not blockers
