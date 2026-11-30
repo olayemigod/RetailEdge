@@ -51,7 +51,7 @@
 			</fieldset>
 
 			<p class="cash-deposit-hint">
-				The source cash account is fixed to your shift. Only submitted deposits reduce available cash. Drafts are awaiting authorized review.
+				The source cash account is fixed to your shift. Only submitted deposits reduce available cash. {{ canSubmitDirectly ? "You may save a draft or submit this deposit." : "Drafts await authorized review." }}
 			</p>
 			<EdgeTextarea v-model="values.remarks" label="Remarks" :disabled="!editable || saving" rows="3" placeholder="Optional deposit note" />
 		</form>
@@ -61,8 +61,11 @@
 				<template v-if="nativeFallbackEnabled"><button v-if="!ownShift" type="button" class="edge-button" :disabled="saving" @click="openFullForm">Advanced</button></template>
 				<div class="cash-deposit-footer-actions">
 					<button type="button" class="edge-button" :disabled="saving" @click="requestClose">Cancel</button>
-					<button type="button" class="edge-button edge-button--primary" :disabled="saving || loading || !!loadError || !editable" @click="saveDraft">
+					<button type="button" class="edge-button" :class="canSubmitDirectly ? 'edge-button--secondary' : 'edge-button--primary'" :disabled="saving || loading || !!loadError || !editable" @click="saveDraft()">
 						{{ saving ? 'Saving...' : formContext.submit_label || 'Save Draft' }}
+					</button>
+					<button v-if="canSubmitDirectly" type="button" class="edge-button edge-button--primary" :disabled="saving || loading || !!loadError || !editable" @click="confirmSubmit">
+						Submit Deposit
 					</button>
 				</div>
 			</div>
@@ -80,6 +83,7 @@ const OWN_SEARCH_METHOD = "retailedge.cashier_deposit_scope.search_own_cash_depo
 const OWN_CREATE_METHOD = "retailedge.cashier_deposit_draft.create_own_cash_deposit_draft";
 const OWN_RESUME_METHOD = "retailedge.cashier_deposit_draft.get_own_cash_deposit_draft";
 const OWN_UPDATE_METHOD = "retailedge.cashier_deposit_draft.update_own_cash_deposit_draft";
+const OWN_SUBMIT_METHOD = "retailedge.cashier_deposit_draft.submit_own_cash_deposit";
 const runtimeComponents =
 	typeof window !== "undefined" && window.EdgeSuiteUI
 		? window.EdgeSuiteUI.components || window.EdgeSuiteUI
@@ -155,6 +159,9 @@ export default {
 		};
 	},
 	computed: {
+		canSubmitDirectly() {
+			return this.ownShift && this.editable && this.formContext.can_submit === true;
+		},
 		searchContext() {
 			return { ...this.values };
 		},
@@ -202,7 +209,7 @@ export default {
 					if (version !== this.contextVersion || !this.open) return;
 					if (draft.name !== this.draftName || draft.scope?.pos_opening_shift !== this.expectedShift) throw new Error("The selected deposit no longer matches your shift.");
 				}
-				this.formContext = { ...result, ...(draft ? { title: "Edit Cash Deposit" } : {}) };
+				this.formContext = { ...result, ...(draft ? { title: "Edit Cash Deposit", can_submit: result.can_submit === true && draft.can_submit === true } : {}) };
 				this.custody = result?.custody || {};
 				this.values = { ...emptyValues(), ...defaults, ...(draft?.values || {}) };
 				this.modified = draft?.modified || "";
@@ -249,8 +256,13 @@ export default {
 			}
 			confirmAboveEdgeModal("Discard the unsaved Deposit Cash changes and open the full ERPNext form?", openNative);
 		},
-		async saveDraft() {
+		confirmSubmit() {
+			if (!this.canSubmitDirectly || this.saving || this.loading || this.loadError) return;
+			confirmAboveEdgeModal("Submit this cash deposit? This records the transfer in your accounts and reduces the expected till cash.", () => this.saveDraft(true));
+		},
+		async saveDraft(submitDirect = false) {
 			if (this.saving || this.loading || this.loadError || !this.editable) return;
+			if (submitDirect === true && !this.canSubmitDirectly) return;
 			const amount = Number(this.values.amount || 0);
 			if (!this.values.to_bank_account || !Number.isFinite(amount) || amount <= 0 || !String(this.values.reference_no || "").trim()) {
 				this.saveError = "Bank Account, a positive Amount and Deposit Reference are required.";
@@ -268,7 +280,7 @@ export default {
 					const { to_bank_account, amount, reference_no, reference_date, posting_date, remarks } = this.values;
 					const args = { expected_shift: this.expectedShift, values: { to_bank_account, amount, reference_no, reference_date, posting_date, remarks } };
 					if (this.draftName) Object.assign(args, { name: this.draftName, expected_modified: this.modified });
-					result = await callMethod(this.draftName ? OWN_UPDATE_METHOD : OWN_CREATE_METHOD, args);
+					result = await callMethod(submitDirect === true ? OWN_SUBMIT_METHOD : this.draftName ? OWN_UPDATE_METHOD : OWN_CREATE_METHOD, args);
 				} else {
 					result = await callMethod(CREATE_METHOD, { values: { ...this.values } });
 				}
