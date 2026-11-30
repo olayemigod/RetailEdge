@@ -8,12 +8,63 @@ import frappe
 
 from retailedge.cashier_deposit_draft import (
 	_assert_no_duplicate,
+	_assert_owned_draft,
+	_assert_expected_modified,
+	update_own_cash_deposit_draft,
 	_deposit_values,
 	create_own_cash_deposit_draft,
 )
 
 
 class TestCashierDepositDraft(unittest.TestCase):
+	def test_edit_scope_requires_exact_owned_simple_draft(self):
+		scope = dict(company="Co", branch="Abuja", cashier="cashier", pos_opening_shift="OPEN-1")
+		doc = frappe._dict(
+			company="Co", retailedge_branch="Abuja", owner="cashier",
+			retailedge_cashier="cashier", retailedge_pos_opening_shift="OPEN-1",
+			retailedge_cash_custody_type="Cash Deposit", payment_type="Internal Transfer",
+			docstatus=0, paid_amount=2000, received_amount=2000,
+		)
+		_assert_owned_draft(doc, scope)
+		for key, value in (
+			("docstatus", 1), ("docstatus", 2), ("owner", "other"),
+			("retailedge_cashier", "other"), ("company", "Other"),
+			("retailedge_branch", "Lagos"), ("retailedge_pos_opening_shift", "OPEN-2"),
+			("payment_type", "Receive"), ("retailedge_cash_custody_type", ""),
+			("references", [{"name": "ref"}]), ("deductions", [{"name": "fee"}]),
+		):
+			with self.subTest(key=key), self.assertRaises(frappe.PermissionError):
+				_assert_owned_draft(frappe._dict({**doc, key: value}), scope)
+
+	def test_edit_requires_exact_modified_token(self):
+		doc = frappe._dict(modified="2026-11-27 10:00:00.123456")
+		_assert_expected_modified(doc, doc.modified)
+		for token in ("", None, "2026-11-27 10:00:00"):
+			with self.subTest(token=token), self.assertRaises(frappe.TimestampMismatchError):
+				_assert_expected_modified(doc, token)
+
+	def test_edit_cannot_reuse_a_reference_from_another_draft(self):
+		scope = {"company": "Co", "pos_opening_shift": "OPEN-1"}
+		with patch("retailedge.cashier_deposit_draft.frappe.db.sql", return_value=[{"name": "PE-2"}]) as query:
+			with self.assertRaises(frappe.ValidationError):
+				_assert_no_duplicate(scope, "BANK-1", "T1", exclude_name="PE-1")
+		self.assertIn("name != %s", query.call_args.args[0])
+		self.assertEqual(query.call_args.args[1], ("Co", "OPEN-1", "BANK-1", "T1", "PE-1"))
+
+	def test_update_refuses_stale_draft_before_any_save(self):
+		scope = {"pos_opening_shift": "OPEN-1", "cashier": "cashier"}
+		doc = frappe._dict(modified="new")
+		with (
+			patch("retailedge.cashier_deposit_draft._own_open_shift", return_value=scope),
+			patch("retailedge.cashier_deposit_draft._lock_shift"),
+			patch("retailedge.cashier_deposit_draft._get_active_workflow", return_value=None),
+			patch("retailedge.cashier_deposit_draft._load_owned_draft", return_value=doc),
+			patch("retailedge.cashier_deposit_draft._save_deposit") as save,
+			self.assertRaises(frappe.TimestampMismatchError),
+		):
+			update_own_cash_deposit_draft("PE-1", "OPEN-1", "old", {})
+		save.assert_not_called()
+
 	def test_create_rejects_changed_shift_before_lock_or_insert(self):
 		with (
 			patch("retailedge.cashier_deposit_draft._own_open_shift", return_value={"pos_opening_shift": "OPEN-1"}),
