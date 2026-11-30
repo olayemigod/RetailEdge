@@ -32,10 +32,7 @@
 			<p v-if="!editable" class="cash-deposit-hint">This deposit cannot be saved in your current context. Ask an authorized reviewer.</p>
 
 			<fieldset class="cash-deposit-grid" :disabled="!editable || saving">
-				<label class="cash-deposit-field">
-					<span>Posting Date <b>*</b></span>
-					<EdgeInput v-model="values.posting_date" type="date" :disabled="ownShift || !editable" required />
-				</label>
+				<EdgeInput v-model="values.posting_date" label="Posting Date" type="date" :disabled="ownShift || !editable" required />
 				<EdgeLinkField
 					:modelValue="values.to_bank_account"
 					label="Deposit To Bank Account"
@@ -48,27 +45,15 @@
 					:context="searchContext"
 					@update:modelValue="setBankAccount"
 				/>
-				<label class="cash-deposit-field">
-					<span>Amount <b>*</b></span>
-					<EdgeInput v-model="values.amount" type="number" min="0.01" :max="Number(custody.available_cash || 0)" step="0.01" :disabled="!editable || saving" required />
-				</label>
-				<label class="cash-deposit-field">
-					<span>Deposit / Teller Reference <b>*</b></span>
-					<EdgeInput v-model="values.reference_no" :disabled="!editable || saving" required />
-				</label>
-				<label class="cash-deposit-field">
-					<span>Reference Date <b>*</b></span>
-					<EdgeInput v-model="values.reference_date" type="date" :disabled="!editable || saving" required />
-				</label>
+				<EdgeInput v-model="values.amount" label="Amount" type="number" min="0.01" :max="Number(custody.available_cash || 0)" step="0.01" :disabled="!editable || saving" required />
+				<EdgeInput v-model="values.reference_no" label="Deposit / Teller Reference" :disabled="!editable || saving" required />
+				<EdgeInput v-model="values.reference_date" label="Reference Date" type="date" :disabled="!editable || saving" required />
 			</fieldset>
 
 			<p class="cash-deposit-hint">
 				The source cash account is fixed to your shift. Only submitted deposits reduce available cash. Drafts are awaiting authorized review.
 			</p>
-			<label class="cash-deposit-field cash-deposit-field--wide">
-				<span>Remarks</span>
-				<EdgeTextarea v-model="values.remarks" :disabled="!editable || saving" rows="3" placeholder="Optional deposit note" />
-			</label>
+			<EdgeTextarea v-model="values.remarks" label="Remarks" :disabled="!editable || saving" rows="3" placeholder="Optional deposit note" />
 		</form>
 
 		<template #footer>
