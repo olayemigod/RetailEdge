@@ -26,6 +26,8 @@ def get_cash_deposit_approval(*, for_update=False):
 		)
 		value = rows[0][0] if len(rows) == 1 else None
 	else:
+		if not frappe.get_meta(SETTINGS_DOCTYPE).has_field(FIELDNAME):
+			return REQUIRE_APPROVAL
 		value = frappe.db.get_single_value(SETTINGS_DOCTYPE, FIELDNAME, cache=False)
 	return normalize_cash_deposit_approval(value)
 
