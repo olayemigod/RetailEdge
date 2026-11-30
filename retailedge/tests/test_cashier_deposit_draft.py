@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -13,11 +14,49 @@ from retailedge.cashier_deposit_draft import (
 	update_own_cash_deposit_draft,
 	_deposit_values,
 	get_own_cash_deposit_draft,
+	get_own_cash_deposit_context,
 	create_own_cash_deposit_draft,
 )
 
 
 class TestCashierDepositDraft(unittest.TestCase):
+	def test_own_context_returns_cash_policy_without_account_details(self):
+		scope = dict(company="Co", branch="Abuja", cashier="cashier", pos_profile="POS-1",
+			pos_opening_shift="OPEN-1", currency="NGN")
+		with (
+			patch("retailedge.cashier_deposit_draft._own_open_shift", return_value=scope),
+			patch("retailedge.cashier_deposit_draft._get_active_workflow", return_value=None),
+			patch("retailedge.cashier_deposit_draft.get_cash_custody_snapshot", return_value={
+				"opening_cash": 0, "cash_sales": 63000, "cashier_expenses": 35000,
+				"submitted_deposits": 2000, "available_cash": 26000, "cash_sales_verified": True,
+				"paid_from": "Private ledger",
+			}),
+		):
+			result = get_own_cash_deposit_context()
+		self.assertTrue(result["editable"])
+		self.assertEqual(result["defaults"]["pos_opening_shift"], "OPEN-1")
+		self.assertEqual(result["custody"]["available_cash"], 26000)
+		self.assertNotIn("paid_from", result["custody"])
+
+	def test_dialog_and_my_work_bind_own_shift_and_hide_native_fallback(self):
+		root = Path(__file__).resolve().parents[1] / "public/js"
+		dialog = (root / "retailedge_business_hub/SimpleCashDepositDialog.vue").read_text()
+		work = (root / "cashier_my_work/CashierMyWork.vue").read_text()
+		for token in (
+			"OWN_CONTEXT_METHOD", "OWN_SEARCH_METHOD", "OWN_CREATE_METHOD", "OWN_UPDATE_METHOD",
+			"OWN_RESUME_METHOD", "expected_shift: this.expectedShift",
+			"expected_modified: this.modified", 'v-if="!ownShift"',
+			"version !== this.contextVersion", "EdgeTextarea", "EdgeLinkField",
+		):
+			self.assertIn(token, dialog)
+		for token in (
+			'v-if="canDepositCash"', ':own-shift="true"', ':expected-shift="depositShift"',
+			"get_own_cash_deposit_capability", "this.depositShift === this.shift.opening_shift",
+			"this.depositScope.company === this.company", "this.depositScope.branch === this.branch",
+			"depositSaved(result)", "this.load()",
+		):
+			self.assertIn(token, work)
+
 	def test_edit_scope_requires_exact_owned_simple_draft(self):
 		scope = dict(company="Co", branch="Abuja", cashier="cashier", pos_opening_shift="OPEN-1")
 		doc = frappe._dict(
