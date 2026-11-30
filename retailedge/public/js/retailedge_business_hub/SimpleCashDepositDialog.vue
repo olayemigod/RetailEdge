@@ -29,6 +29,7 @@
 			</div>
 
 			<div v-if="saveError" class="cash-deposit-error" role="alert">{{ saveError }}</div>
+			<p v-if="!editable" class="cash-deposit-hint">This deposit cannot be saved in your current context. Ask an authorized reviewer.</p>
 
 			<fieldset class="cash-deposit-grid" :disabled="!editable || saving">
 				<label class="cash-deposit-field">
@@ -66,13 +67,13 @@
 			</p>
 			<label class="cash-deposit-field cash-deposit-field--wide">
 				<span>Remarks</span>
-				<EdgeInput v-model="values.remarks" type="textarea" :disabled="!editable || saving" placeholder="Optional deposit note" />
+				<EdgeTextarea v-model="values.remarks" :disabled="!editable || saving" rows="3" placeholder="Optional deposit note" />
 			</label>
 		</form>
 
 		<template #footer>
 			<div class="cash-deposit-footer">
-				<button v-if="nativeFallbackEnabled && !ownShift" type="button" class="edge-button" :disabled="saving" @click="openFullForm">Advanced</button>
+				<template v-if="nativeFallbackEnabled"><button v-if="!ownShift" type="button" class="edge-button" :disabled="saving" @click="openFullForm">Advanced</button></template>
 				<div class="cash-deposit-footer-actions">
 					<button type="button" class="edge-button" :disabled="saving" @click="requestClose">Cancel</button>
 					<button type="button" class="edge-button edge-button--primary" :disabled="saving || loading || !!loadError || !editable" @click="saveDraft">
@@ -141,6 +142,7 @@ export default {
 		EdgeModal: runtimeComponents.EdgeModal,
 		EdgeLinkField: runtimeComponents.EdgeLinkField,
 		EdgeInput: runtimeComponents.EdgeInput,
+		EdgeTextarea: runtimeComponents.EdgeTextarea,
 		EdgeLoadingState: runtimeComponents.EdgeLoadingState,
 		EdgeErrorState: runtimeComponents.EdgeErrorState,
 	},
@@ -219,7 +221,7 @@ export default {
 				this.custody = result?.custody || {};
 				this.values = { ...emptyValues(), ...defaults, ...(draft?.values || {}) };
 				this.modified = draft?.modified || "";
-				this.editable = draft ? draft.editable === true && Boolean(this.modified) : result?.editable !== false;
+				this.editable = result?.editable !== false && (!draft || (draft.editable === true && Boolean(this.modified)));
 				this.initialValuesSnapshot = JSON.stringify(this.values);
 			} catch (error) {
 				if (version === this.contextVersion) this.loadError = errorMessage(error, "Unable to prepare Deposit Cash.");
@@ -265,7 +267,7 @@ export default {
 		async saveDraft() {
 			if (this.saving || this.loading || this.loadError || !this.editable) return;
 			const amount = Number(this.values.amount || 0);
-			if (!this.values.to_bank_account || amount <= 0 || !this.values.reference_no) {
+			if (!this.values.to_bank_account || !Number.isFinite(amount) || amount <= 0 || !String(this.values.reference_no || "").trim()) {
 				this.saveError = "Bank Account, a positive Amount and Deposit Reference are required.";
 				return;
 			}
