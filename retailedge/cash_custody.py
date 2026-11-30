@@ -204,7 +204,9 @@ def create_cash_deposit_draft(values: dict | str | None = None) -> dict[str, Any
 		).strip()
 	if not bank_account:
 		frappe.throw(_("Bank Account is required."))
-	bank_details = resolve_retailedge_bank_account(company=company, branch=branch, bank_account=bank_account)
+	bank_details = resolve_retailedge_bank_account(
+		company=company, branch=branch, bank_account=bank_account, allow_account_select=True
+	)
 	to_account = bank_details["account"]
 	to_details = _get_account(company, to_account, expected_type="Bank")
 	company_currency = frappe.db.get_value("Company", company, "default_currency")
@@ -309,6 +311,7 @@ def get_cash_custody_snapshot(
 		"cash_sales": flt(base.get("cash_sales")),
 		"cash_sales_verified": bool(base.get("cash_sales_verified", False)),
 		"cashier_expenses": flt(base.get("prior_expenses")),
+		"reserved_expenses": flt(base.get("reserved_expenses")),
 		"submitted_deposits": deposit_amount,
 		"submitted_deposit_count": len(deposits),
 		"available_before_deposits": available_before_deposits,
@@ -430,7 +433,15 @@ def validate_cash_deposit_before_submit(doc, method=None):
 		frappe.throw(_("A RetailEdge cash deposit must remain an Internal Transfer."))
 	_get_account(company, getattr(doc, "paid_from", None), expected_type="Cash")
 	_get_account(company, getattr(doc, "paid_to", None), expected_type="Bank")
-	validate_cash_deposit_bank_destination(doc)
+	if frappe.session.user == cashier:
+		from retailedge.cash_deposit_approval import assert_direct_submission_allowed
+		from retailedge.cashier_deposit_draft import validate_own_cash_deposit_submission
+
+		# The native form/API must not bypass the merchant's approval policy.
+		assert_direct_submission_allowed()
+		validate_own_cash_deposit_submission(doc, shift)
+	else:
+		validate_cash_deposit_bank_destination(doc)
 	amount = flt(getattr(doc, "paid_amount", None))
 	if amount <= 0 or flt(getattr(doc, "received_amount", None)) != amount:
 		frappe.throw(_("Cash deposit paid and received amounts must match and be greater than zero."))

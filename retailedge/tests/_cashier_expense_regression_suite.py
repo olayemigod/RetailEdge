@@ -368,10 +368,32 @@ class CashierExpenseControllerTests(unittest.TestCase):
 			opening_shift=opening_shift, expense_name="EXP-SELF", for_cash_validation=True,
 		)
 		self.assertEqual(position["prior_expenses"], 300)
+		self.assertEqual(position["reserved_expenses"], 100)
 		self.assertEqual(position["available_before"], 1200)
 		self.assertTrue(position["cash_sales_verified"])
 		self.assertIn("FOR UPDATE", mock_sql.call_args.args[0])
 		mock_get_all.assert_not_called()
+
+	@patch("retailedge.cashier_context.get_shift_cash_sales", return_value={"cash_sales": 63000, "source": "sales_invoice.payments", "message": None})
+	@patch("retailedge.cashier_context._safe_settings")
+	@patch("retailedge.cashier_context.frappe.get_all")
+	def test_draft_reservation_follows_policy_without_changing_disbursed_spending(self, get_all, settings, _sales):
+		opening_shift = SimpleNamespace(doctype="POS Opening Shift", name="OPEN-1", payments=[_Row(mode_of_payment="Cash", amount=0)])
+		paid = SimpleNamespace(amount=10000, expense_status="Submitted", cash_source="POS Till", cash_movement_status="Disbursed")
+		draft = SimpleNamespace(amount=25000, expense_status="Draft", cash_source="POS Till", cash_movement_status="Not Disbursed")
+		non_till = SimpleNamespace(amount=900, expense_status="Draft", cash_source="Other", cash_movement_status="Not Disbursed")
+		settings.return_value = _Settings(include_draft_cashier_expenses_in_cash_check=1)
+		get_all.return_value = [paid, draft, non_till]
+		position = get_shift_cash_snapshot(opening_shift=opening_shift)
+		self.assertEqual(position["prior_expenses"], 35000)
+		self.assertEqual(position["reserved_expenses"], 25000)
+		self.assertEqual(position["available_before"], 28000)
+		settings.return_value = _Settings(include_draft_cashier_expenses_in_cash_check=0)
+		get_all.return_value = [paid]
+		position = get_shift_cash_snapshot(opening_shift=opening_shift)
+		self.assertNotIn("Draft", get_all.call_args.kwargs["filters"]["expense_status"][1])
+		self.assertEqual(position["reserved_expenses"], 0)
+		self.assertEqual(position["available_before"], 53000)
 
 	def test_unverified_sales_cannot_be_used_to_authorise_till_spending(self):
 		doc = self._make_doc(
@@ -1083,7 +1105,7 @@ class CashierExpenseServiceTests(unittest.TestCase):
 		self.assertEqual(result["ledger_status"], "Not Applicable")
 
 	@patch("retailedge.cashier_expense.get_branch_query_filters", return_value={"filters": {}})
-	@patch("retailedge.cashier_expense.frappe.get_all")
+	@patch("retailedge.cashier_expense.frappe.get_list")
 	def test_summary_groups_by_status(self, mock_get_all, _mock_branch_filters):
 		mock_get_all.return_value = [
 			SimpleNamespace(expense_status="Submitted", amount=100),
@@ -1096,7 +1118,7 @@ class CashierExpenseServiceTests(unittest.TestCase):
 		self.assertEqual(result["Rejected"]["count"], 1)
 
 	@patch("retailedge.cashier_expense.get_retailedge_settings", return_value=_Settings())
-	@patch("retailedge.cashier_expense.frappe.get_all")
+	@patch("retailedge.cashier_expense.frappe.get_list")
 	def test_get_cashier_expenses_for_variance_excludes_cancelled_by_default(
 		self, mock_get_all, _mock_settings
 	):
@@ -1107,7 +1129,7 @@ class CashierExpenseServiceTests(unittest.TestCase):
 		self.assertEqual(filters["docstatus"], ["!=", 2])
 
 	@patch("retailedge.cashier_expense.get_retailedge_settings", return_value=_Settings())
-	@patch("retailedge.cashier_expense.frappe.get_all")
+	@patch("retailedge.cashier_expense.frappe.get_list")
 	def test_get_cashier_expenses_for_variance_includes_rejected_by_default(
 		self, mock_get_all, _mock_settings
 	):
@@ -1117,7 +1139,7 @@ class CashierExpenseServiceTests(unittest.TestCase):
 		self.assertEqual(filters["expense_status"], ["!=", "Cancelled"])
 
 	@patch("retailedge.cashier_expense.get_retailedge_settings", return_value=_Settings())
-	@patch("retailedge.cashier_expense.frappe.get_all")
+	@patch("retailedge.cashier_expense.frappe.get_list")
 	def test_get_cashier_expenses_for_variance_can_exclude_rejected(self, mock_get_all, _mock_settings):
 		mock_get_all.return_value = []
 		get_cashier_expenses_for_variance(include_rejected=False)
@@ -1125,7 +1147,7 @@ class CashierExpenseServiceTests(unittest.TestCase):
 		self.assertEqual(filters["expense_status"], ["not in", ["Cancelled", "Rejected"]])
 
 	@patch("retailedge.cashier_expense.get_retailedge_settings", return_value=_Settings())
-	@patch("retailedge.cashier_expense.frappe.get_all")
+	@patch("retailedge.cashier_expense.frappe.get_list")
 	def test_get_cashier_expenses_for_variance_supports_shift_filters(self, mock_get_all, _mock_settings):
 		mock_get_all.return_value = []
 		get_cashier_expenses_for_variance(
@@ -1144,7 +1166,7 @@ class CashierExpenseServiceTests(unittest.TestCase):
 		"retailedge.cashier_expense.get_retailedge_settings",
 		return_value=_Settings(include_draft_cashier_expenses_in_cash_check=0),
 	)
-	@patch("retailedge.cashier_expense.frappe.get_all")
+	@patch("retailedge.cashier_expense.frappe.get_list")
 	def test_get_cashier_expenses_for_variance_respects_draft_setting(self, mock_get_all, _mock_settings):
 		mock_get_all.return_value = []
 		get_cashier_expenses_for_variance()
@@ -1155,7 +1177,7 @@ class CashierExpenseServiceTests(unittest.TestCase):
 		"retailedge.cashier_expense.get_retailedge_settings",
 		return_value=_Settings(include_cashier_expenses_in_variance_report=0),
 	)
-	@patch("retailedge.cashier_expense.frappe.get_all")
+	@patch("retailedge.cashier_expense.frappe.get_list")
 	def test_get_cashier_expenses_for_variance_respects_variance_toggle(self, mock_get_all, _mock_settings):
 		result = get_cashier_expenses_for_variance()
 		self.assertEqual(result, [])
@@ -1420,7 +1442,7 @@ class CashierExpenseServiceTests(unittest.TestCase):
 			mark_cashier_expense_needs_clarification("RE-CE-0306", note="x")
 
 	@patch("retailedge.cashier_expense_audit.get_retailedge_settings", return_value=_Settings())
-	@patch("retailedge.cashier_expense_audit.frappe.get_all")
+	@patch("retailedge.cashier_expense_audit.frappe.get_list")
 	def test_daily_audit_helpers_do_not_mutate_other_docs(self, mock_get_all, _mock_settings):
 		mock_get_all.return_value = [
 			{
@@ -1439,7 +1461,7 @@ class CashierExpenseServiceTests(unittest.TestCase):
 		self.assertEqual(totals["included_count"], 1)
 
 	@patch("retailedge.cashier_expense_audit.get_retailedge_settings", return_value=_Settings())
-	@patch("retailedge.cashier_expense_audit.frappe.get_all")
+	@patch("retailedge.cashier_expense_audit.frappe.get_list")
 	def test_get_cashier_expenses_for_daily_audit_supports_filters(self, mock_get_all, _mock_settings):
 		mock_get_all.return_value = []
 		get_cashier_expenses_for_daily_audit(
@@ -1976,8 +1998,10 @@ class DailySalesAuditTests(unittest.TestCase):
 	@patch("retailedge.daily_sales_audit.get_shift_cash_snapshot")
 	@patch("retailedge.daily_sales_audit.get_retailedge_settings", return_value=_Settings())
 	@patch("retailedge.daily_sales_audit._has_doctype")
+	@patch("retailedge.daily_sales_audit.get_submitted_deposit_total", return_value=100)
 	def test_daily_sales_audit_context_executes_without_mutating_source_docs(
 		self,
+		mock_deposit_total,
 		mock_has_doctype,
 		_mock_settings,
 		mock_shift_snapshot,
@@ -2025,7 +2049,9 @@ class DailySalesAuditTests(unittest.TestCase):
 		self.assertEqual(context["opening_cash_amount"], 1000)
 		self.assertEqual(context["cash_sales_amount"], 300)
 		self.assertEqual(context["cashier_expense_amount"], 200)
-		self.assertEqual(context["expected_cash_amount"], 1100)
+		self.assertEqual(context["expected_cash_amount"], 1000)
+		self.assertEqual(context["cash_deposit_amount"], 100)
+		mock_deposit_total.assert_called_once_with("OPEN-1", company="Demo Company")
 		self.assertEqual(len(context["invoice_lines"]), 1)
 		self.assertEqual(len(context["payment_lines"]), 1)
 		self.assertEqual(len(context["cashier_expense_lines"]), 1)
@@ -2246,7 +2272,9 @@ class DailySalesAuditTests(unittest.TestCase):
 		}
 		doc = self._make_audit_doc(name="RE-DSA-2026-0001")
 		mock_new_doc.return_value = doc
-		name = create_daily_sales_audit_draft({"company": "Demo Company", "audit_date": "2026-05-14"})
+		# The fixture stubs native metadata and has no Payment Entry source rows.
+		with patch("retailedge.cash_deposit_audit.get_submitted_deposit_total", return_value=0):
+			name = create_daily_sales_audit_draft({"company": "Demo Company", "audit_date": "2026-05-14"})
 		self.assertEqual(name, "RE-DSA-2026-0001")
 		self.assertEqual(doc.company, "Demo Company")
 		self.assertEqual(doc.expected_cash_amount, 1100)
