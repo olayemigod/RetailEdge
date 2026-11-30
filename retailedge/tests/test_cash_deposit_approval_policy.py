@@ -20,6 +20,11 @@ class TestCashDepositApprovalPolicy(unittest.TestCase):
 			self.assertEqual(normalize_cash_deposit_approval(value), REQUIRE_APPROVAL)
 		self.assertEqual(normalize_cash_deposit_approval(DIRECT_SUBMISSION), DIRECT_SUBMISSION)
 
+	def test_pre_migration_metadata_defaults_to_approval(self):
+		with patch("retailedge.cash_deposit_approval.frappe.get_meta") as meta:
+			meta.return_value.has_field.return_value = False
+			self.assertEqual(get_cash_deposit_approval(), REQUIRE_APPROVAL)
+
 	def test_current_read_is_required_for_direct_submission(self):
 		with patch("retailedge.cash_deposit_approval.frappe.db.sql", return_value=[(DIRECT_SUBMISSION,)]) as query:
 			self.assertEqual(get_cash_deposit_approval(for_update=True), DIRECT_SUBMISSION)
