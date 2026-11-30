@@ -223,6 +223,46 @@ def search_cash_deposit_options(
 	]
 
 
+def _own_deposit_actions(rows, *, company, branch, cashier, opening_shift):
+	"""Expose cashier actions only for the exact permitted current shift."""
+	from retailedge.cashier_deposit_draft import (
+		_assert_draft_permission,
+		_load_owned_draft,
+		get_own_cash_deposit_capability,
+	)
+	from retailedge.edgesuite_ui import _quiet_boolean_probe
+
+	capability = get_own_cash_deposit_capability()
+	scope = capability.get("scope") or {}
+	if not capability.get("available") or scope.get("company") != _clean(company):
+		return {}
+	for value, key in ((branch, "branch"), (cashier, "cashier"), (opening_shift, "pos_opening_shift")):
+		if _clean(value) and _clean(value) != scope.get(key):
+			return {}
+	editable = []
+	for row in rows:
+		if (
+			cint(row.get("docstatus")) != 0
+			or row.get("company") != scope["company"]
+			or row.get("retailedge_branch") != scope["branch"]
+			or row.get("retailedge_cashier") != scope["cashier"]
+			or row.get("retailedge_pos_opening_shift") != scope["pos_opening_shift"]
+		):
+			continue
+
+		def probe(name=row["name"]):
+			doc = _load_owned_draft(name, scope)
+			_assert_draft_permission(doc, scope["cashier"], "write")
+			return True
+
+		if _quiet_boolean_probe(probe):
+			editable.append(row["name"])
+	return {
+		"scope": scope,
+		"editable_deposits": editable,
+	}
+
+
 @frappe.whitelist(methods=["GET"])
 def list_cash_deposits(
 	company: str,
@@ -256,6 +296,7 @@ def list_cash_deposits(
 		return {
 			"rows": [], "totals": {state: [] for state in STATE_NAMES.values()},
 			"native_review": mode == "native",
+			"own_actions": _own_deposit_actions([], company=company, branch=branch, cashier=cashier, opening_shift=opening_shift),
 			"pagination": {"page": page, "page_size": page_size, "has_previous": page > 1, "has_next": False},
 		}
 	reader = _register_reader(mode, filters)
@@ -298,6 +339,9 @@ def list_cash_deposits(
 		"rows": rows[:page_size],
 		"totals": totals,
 		"native_review": mode == "native",
+		"own_actions": _own_deposit_actions(
+			rows[:page_size], company=company, branch=branch, cashier=cashier, opening_shift=opening_shift,
+		),
 		"pagination": {
 			"page": page,
 			"page_size": page_size,
