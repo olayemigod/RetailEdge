@@ -98,7 +98,7 @@ def _assert_no_duplicate(scope, bank, reference, *, exclude_name=None):
 
 
 def _assert_draft_permission(doc, user, ptype="create"):
-	# Only the missing native role-level create permission is intentionally
+	# Only the missing native role-level permission is intentionally
 	# substituted. Explicit user restrictions and controller denials remain.
 	if not has_user_permission(doc, user=user, ptype=ptype) or not has_controller_permissions(
 		doc, ptype, user=user
@@ -169,7 +169,11 @@ def _assert_expected_modified(doc, expected_modified):
 def get_own_cash_deposit_draft(name: str):
 	scope = _own_open_shift()
 	doc = _load_owned_draft(name, scope)
-	editable = not _get_active_workflow(PAYMENT_ENTRY_DOCTYPE)
+	editable = (
+		not _get_active_workflow(PAYMENT_ENTRY_DOCTYPE)
+		and has_user_permission(doc, user=scope["cashier"], ptype="write")
+		and has_controller_permissions(doc, "write", user=scope["cashier"])
+	)
 	return {
 		"name": doc.name,
 		"modified": str(doc.modified),
