@@ -41,6 +41,7 @@
 					<button v-if="startPosItem" class="edge-button edge-button--primary" type="button" @click="openItem(startPosItem)">
 						Start POS
 					</button>
+					<button v-if="canDepositCash" class="edge-button edge-button--secondary" type="button" @click="depositOpen = true">Deposit Cash</button>
 				</div>
 			</section>
 
@@ -166,10 +167,13 @@
 				</section>
 			</template>
 		</div>
+		<SimpleCashDepositDialog v-if="depositOpen" :open="true" :own-shift="true" :expected-shift="depositShift" @close="depositOpen = false" @saved="depositSaved" />
 	</EdgeAppShell>
 </template>
 
 <script>
+import SimpleCashDepositDialog from "../retailedge_business_hub/SimpleCashDepositDialog.vue";
+
 const REQUIRED_COMPONENTS = ["EdgeAppShell", "EdgeInput"];
 const DEFAULT_PRODUCT_LOGO = "/assets/retailedge/images/processedge_retail/processedge-retail-mark.svg";
 
@@ -177,11 +181,12 @@ function runtimeComponents() {
 	return window.EdgeSuiteUI?.components || {};
 }
 
-function callMethod(method, args = {}) {
+function callMethod(method, args = {}, type = "POST") {
 	return new Promise((resolve, reject) => {
 		frappe.call({
 			method,
 			args,
+			type,
 			callback: (response) => resolve(response.message || {}),
 			error: (error) => reject(error),
 		});
@@ -194,7 +199,7 @@ function shellIdentity() {
 
 export default {
 	name: "CashierMyWork",
-	components: Object.fromEntries(REQUIRED_COMPONENTS.map((name) => [name, runtimeComponents()[name]])),
+	components: { SimpleCashDepositDialog, ...Object.fromEntries(REQUIRED_COMPONENTS.map((name) => [name, runtimeComponents()[name]])) },
 	data() {
 		return {
 			edgeUIValid: true,
@@ -212,6 +217,10 @@ export default {
 			menuItems: [],
 			summary: {},
 			shift: {},
+			depositOpen: false,
+			depositScope: {},
+			depositShift: "",
+			loadVersion: 0,
 			paymentBreakdown: [],
 			recentActivity: [],
 			activityTotal: 0,
@@ -223,6 +232,11 @@ export default {
 		};
 	},
 	computed: {
+		canDepositCash() {
+			return !this.loading && this.isToday && this.shift.open && Boolean(this.depositShift)
+				&& this.depositScope.company === this.company && this.depositScope.branch === this.branch
+				&& this.depositShift === this.shift.opening_shift;
+		},
 		greeting() {
 			if (this.isToday) return this.userName ? `Today, ${this.userName}` : "Today at a glance";
 			return this.userName ? `Work for ${this.userName}` : "Historical work";
@@ -248,18 +262,25 @@ export default {
 	},
 	methods: {
 		async load() {
+			const version = ++this.loadVersion;
+			this.depositScope = {};
+			this.depositShift = "";
 			this.loading = true;
 			this.error = "";
 			try {
 				const navigationPromise = typeof window.retailedgeGetBusinessHubContext === "function"
 					? window.retailedgeGetBusinessHubContext()
 					: callMethod("retailedge.edgesuite_ui.get_retailedge_business_hub_context");
-				const [activity, navigation] = await Promise.all([
+				const [activity, navigation, deposit] = await Promise.all([
 					callMethod("retailedge.cashier_self_service.get_my_cashier_activity", {
 						work_date: this.selectedDate,
 					}),
 					navigationPromise,
+					callMethod("retailedge.cashier_deposit_draft.get_own_cash_deposit_capability", {}, "GET").catch(() => ({})),
 				]);
+				if (version !== this.loadVersion) return;
+				this.depositScope = deposit?.available === true ? deposit.scope || {} : {};
+				this.depositShift = String(this.depositScope.pos_opening_shift || "");
 				const context = navigation?.context || {};
 				const identity = shellIdentity();
 				this.productLogo = identity.product_logo || DEFAULT_PRODUCT_LOGO;
@@ -283,10 +304,15 @@ export default {
 				this.emptyMessage = activity.empty_message || "";
 				this.menuItems = this.mapNavigationGroups(navigation.navigation_groups || []);
 			} catch (error) {
-				this.error = error?.message || error?.exc || "My Work could not be loaded.";
+				if (version === this.loadVersion) this.error = window.retailedge?.userErrorMessage?.(error, "My Work could not be loaded.") || "My Work could not be loaded.";
 			} finally {
-				this.loading = false;
+				if (version === this.loadVersion) this.loading = false;
 			}
+		},
+		depositSaved(result) {
+			this.depositOpen = false;
+			frappe.show_alert?.({ message: result?.name ? "Cash deposit saved for review." : "Deposit saved.", indicator: "green" });
+			this.load();
 		},
 		changeDate(value) {
 			if (!value || value === this.date) return;
