@@ -7,7 +7,13 @@ from unittest.mock import patch
 
 import frappe
 
-from retailedge.cash_deposit_register import _build_register_filters, _register_reader, list_cash_deposits, search_cash_deposit_options
+from retailedge.cash_deposit_register import (
+	_build_register_filters,
+	_own_deposit_actions,
+	_register_reader,
+	list_cash_deposits,
+	search_cash_deposit_options,
+)
 from retailedge.edgesuite_ui import _can_open_target
 
 
@@ -145,6 +151,47 @@ class TestCashDepositRegister(unittest.TestCase):
 		self.assertEqual(result["rows"], [])
 		get_all.assert_not_called()
 
+
+	def test_register_actions_only_allow_current_owned_editable_drafts(self):
+		scope = {"company": "Co", "branch": "Abuja", "cashier": "cashier", "pos_opening_shift": "OPEN-1"}
+		row = {
+			"company": "Co", "retailedge_branch": "Abuja", "retailedge_cashier": "cashier",
+			"retailedge_pos_opening_shift": "OPEN-1", "docstatus": 0,
+		}
+		rows = [
+			{**row, "name": "ELIGIBLE"},
+			{**row, "name": "REVIEWER-OWNED"},
+			{**row, "name": "SUBMITTED", "docstatus": 1},
+			{**row, "name": "OTHER-SHIFT", "retailedge_pos_opening_shift": "OPEN-2"},
+			{**row, "name": "OTHER-BRANCH", "retailedge_branch": "Lagos"},
+			{**row, "name": "OTHER-CASHIER", "retailedge_cashier": "other"},
+		]
+		with (
+			patch("retailedge.cashier_deposit_draft.get_own_cash_deposit_capability", return_value={"available": True, "scope": scope}),
+			patch("retailedge.cashier_deposit_draft._load_owned_draft", side_effect=[frappe._dict(name="ELIGIBLE"), frappe.PermissionError]) as load,
+			patch("retailedge.cashier_deposit_draft._assert_draft_permission"),
+		):
+			result = _own_deposit_actions(rows, company="Co", branch="Abuja", cashier="", opening_shift="")
+			self.assertEqual(result["scope"], scope)
+			self.assertEqual(result["editable_deposits"], ["ELIGIBLE"])
+			self.assertEqual(load.call_count, 2)
+			self.assertEqual(_own_deposit_actions(rows, company="Co", branch="Lagos", cashier="", opening_shift=""), {})
+			self.assertEqual(_own_deposit_actions(rows, company="Co", branch="Abuja", cashier="", opening_shift="OPEN-2"), {})
+			self.assertEqual(load.call_count, 2)
+
+	def test_no_register_creation_or_edit_when_scope_unavailable(self):
+		with patch("retailedge.cashier_deposit_draft.get_own_cash_deposit_capability", return_value={"available": False, "scope": {}}):
+			self.assertEqual(_own_deposit_actions([], company="Co", branch="", cashier="", opening_shift=""), {})
+
+	def test_register_actions_reuse_governed_dialog_and_refresh_exact_shift(self):
+		panel = (Path(__file__).resolve().parents[1] / "public/js/cash_deposit_register/CashDepositRegisterPanel.vue").read_text()
+		for token in (
+			"SimpleCashDepositDialog", "New Deposit", "Edit Draft", "canEditOwn(row)",
+			"result.own_actions", "editable_deposits", ':expected-shift="ownDeposit.shift"',
+			':draft-name="ownDeposit.name"', "@saved=\"refreshAfterDeposit\"",
+			"opening_shift: target.shift", "this.load(1)",
+		):
+			self.assertIn(token, panel)
 
 	def test_own_reader_rejects_unscoped_query(self):
 		with self.assertRaises(frappe.PermissionError):
