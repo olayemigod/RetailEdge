@@ -136,6 +136,17 @@ SETTINGS_GROUPS = (
 		),
 	},
 	{
+		"key": "cash-deposits",
+		"label": "Cash Deposits",
+		"description": "Choose whether cashiers submit their own deposits or require approval.",
+		"sections": (
+			{
+				"label": "Deposit Approval",
+				"fields": ("cash_deposit_approval",),
+			},
+		),
+	},
+	{
 		"key": "business-expenses",
 		"label": "Business Expenses",
 		"description": "Direct non-POS expense capture, evidence, approval and accounting posting.",
