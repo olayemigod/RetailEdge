@@ -22,18 +22,18 @@
 
 			<div class="cash-deposit-summary" aria-label="Cash custody summary">
 				<div><span>Opening Cash</span><strong>{{ money(custody.opening_cash) }}</strong></div>
-				<div><span>Cash Sales</span><strong>{{ money(custody.cash_sales) }}</strong></div>
-				<div><span>Cashier Expenses</span><strong>{{ money(custody.cashier_expenses) }}</strong></div>
+				<div><span>Cash Receipts</span><strong>{{ money(custody.cash_sales) }}</strong></div>
+				<div><span>Expenses under cash policy</span><strong>{{ money(custody.cashier_expenses) }}</strong></div>
 				<div><span>Deposited Already</span><strong>{{ money(custody.submitted_deposits) }}</strong></div>
-				<div class="cash-deposit-summary-total"><span>Available Cash</span><strong>{{ money(custody.available_cash) }}</strong></div>
+				<div class="cash-deposit-summary-total"><span>Available under expense policy</span><strong>{{ money(custody.available_cash) }}</strong></div>
 			</div>
 
 			<div v-if="saveError" class="cash-deposit-error" role="alert">{{ saveError }}</div>
 
-			<div class="cash-deposit-grid">
+			<fieldset class="cash-deposit-grid" :disabled="!editable || saving">
 				<label class="cash-deposit-field">
 					<span>Posting Date <b>*</b></span>
-					<input v-model="values.posting_date" class="form-control" type="date" required />
+					<EdgeInput v-model="values.posting_date" type="date" :disabled="ownShift || !editable" required />
 				</label>
 				<EdgeLinkField
 					:modelValue="values.to_bank_account"
@@ -41,47 +41,41 @@
 					placeholder="Search bank, account or branch"
 					description="Shared bank accounts and accounts for your current branch are shown."
 					:required="true"
+					:disabled="!editable || saving"
+					:selectedLabel="values.to_bank_account"
 					:searcher="searchBankAccount"
 					:context="searchContext"
 					@update:modelValue="setBankAccount"
 				/>
 				<label class="cash-deposit-field">
 					<span>Amount <b>*</b></span>
-					<input
-						v-model.number="values.amount"
-						class="form-control"
-						type="number"
-						min="0.01"
-						:max="Number(custody.available_cash || 0) || undefined"
-						step="0.01"
-						required
-					/>
+					<EdgeInput v-model="values.amount" type="number" min="0.01" :max="Number(custody.available_cash || 0)" step="0.01" :disabled="!editable || saving" required />
 				</label>
 				<label class="cash-deposit-field">
 					<span>Deposit / Teller Reference <b>*</b></span>
-					<input v-model="values.reference_no" class="form-control" type="text" required />
+					<EdgeInput v-model="values.reference_no" :disabled="!editable || saving" required />
 				</label>
 				<label class="cash-deposit-field">
 					<span>Reference Date <b>*</b></span>
-					<input v-model="values.reference_date" class="form-control" type="date" required />
+					<EdgeInput v-model="values.reference_date" type="date" :disabled="!editable || saving" required />
 				</label>
-			</div>
+			</fieldset>
 
 			<p class="cash-deposit-hint">
-				The source Cash account is controlled by your active shift and cannot be changed here. Only submitted deposits reduce available shift cash.
+				The source cash account is fixed to your shift. Only submitted deposits reduce available cash. Drafts are awaiting authorized review.
 			</p>
 			<label class="cash-deposit-field cash-deposit-field--wide">
 				<span>Remarks</span>
-				<textarea v-model="values.remarks" class="form-control" rows="3" placeholder="Optional deposit note"></textarea>
+				<EdgeInput v-model="values.remarks" type="textarea" :disabled="!editable || saving" placeholder="Optional deposit note" />
 			</label>
 		</form>
 
 		<template #footer>
 			<div class="cash-deposit-footer">
-				<button v-if="nativeFallbackEnabled" type="button" class="edge-button" :disabled="saving" @click="openFullForm">Open Full Form</button>
+				<button v-if="nativeFallbackEnabled && !ownShift" type="button" class="edge-button" :disabled="saving" @click="openFullForm">Advanced</button>
 				<div class="cash-deposit-footer-actions">
 					<button type="button" class="edge-button" :disabled="saving" @click="requestClose">Cancel</button>
-					<button type="button" class="edge-button edge-button--primary" :disabled="saving || loading" @click="saveDraft">
+					<button type="button" class="edge-button edge-button--primary" :disabled="saving || loading || !!loadError || !editable" @click="saveDraft">
 						{{ saving ? 'Saving...' : formContext.submit_label || 'Save Draft' }}
 					</button>
 				</div>
@@ -95,6 +89,11 @@ import { confirmAboveEdgeModal } from "./guidedEntryUtils";
 const CONTEXT_METHOD = "retailedge.cash_custody.get_cash_deposit_context";
 const SEARCH_METHOD = "retailedge.cash_custody.search_cash_deposit_options";
 const CREATE_METHOD = "retailedge.cash_custody.create_cash_deposit_draft";
+const OWN_CONTEXT_METHOD = "retailedge.cashier_deposit_draft.get_own_cash_deposit_context";
+const OWN_SEARCH_METHOD = "retailedge.cashier_deposit_scope.search_own_cash_deposit_banks";
+const OWN_CREATE_METHOD = "retailedge.cashier_deposit_draft.create_own_cash_deposit_draft";
+const OWN_RESUME_METHOD = "retailedge.cashier_deposit_draft.get_own_cash_deposit_draft";
+const OWN_UPDATE_METHOD = "retailedge.cashier_deposit_draft.update_own_cash_deposit_draft";
 const runtimeComponents =
 	typeof window !== "undefined" && window.EdgeSuiteUI
 		? window.EdgeSuiteUI.components || window.EdgeSuiteUI
@@ -116,11 +115,12 @@ function emptyValues() {
 	};
 }
 
-function callMethod(method, args = {}) {
+function callMethod(method, args = {}, type = "POST") {
 	return new Promise((resolve, reject) =>
 		frappe.call({
 			method,
 			args,
+			type,
 			callback: (response) => resolve(response.message || {}),
 			error: reject,
 		})
@@ -128,7 +128,7 @@ function callMethod(method, args = {}) {
 }
 
 function errorMessage(error, fallback) {
-	return error?.message || error?.exc_type || fallback;
+	return window.retailedge?.userErrorMessage?.(error, fallback) || fallback;
 }
 
 function optionValue(option) {
@@ -140,12 +140,16 @@ export default {
 	components: {
 		EdgeModal: runtimeComponents.EdgeModal,
 		EdgeLinkField: runtimeComponents.EdgeLinkField,
+		EdgeInput: runtimeComponents.EdgeInput,
 		EdgeLoadingState: runtimeComponents.EdgeLoadingState,
 		EdgeErrorState: runtimeComponents.EdgeErrorState,
 	},
 	props: {
 		open: { type: Boolean, default: false },
 		nativeFallbackEnabled: { type: Boolean, default: false },
+		ownShift: { type: Boolean, default: false },
+		expectedShift: { type: String, default: "" },
+		draftName: { type: String, default: "" },
 	},
 	emits: ["close", "saved", "open-native"],
 	data() {
@@ -158,6 +162,9 @@ export default {
 			custody: {},
 			values: emptyValues(),
 			initialValuesSnapshot: "",
+			editable: false,
+			modified: "",
+			contextVersion: 0,
 		};
 	},
 	computed: {
@@ -179,6 +186,9 @@ export default {
 	},
 	methods: {
 		reset() {
+			this.contextVersion++;
+			this.editable = false;
+			this.modified = "";
 			this.loading = false;
 			this.saving = false;
 			this.loadError = "";
@@ -189,29 +199,44 @@ export default {
 			this.initialValuesSnapshot = "";
 		},
 		async loadContext() {
+			const version = ++this.contextVersion;
+			this.editable = false;
 			this.loading = true;
 			this.loadError = "";
 			this.saveError = "";
 			try {
-				const result = await callMethod(CONTEXT_METHOD);
-				this.formContext = result || {};
+				const result = await callMethod(this.ownShift ? OWN_CONTEXT_METHOD : CONTEXT_METHOD, {}, this.ownShift ? "GET" : "POST");
+				if (version !== this.contextVersion || !this.open) return;
+				const defaults = result?.defaults || {};
+				if (this.ownShift && defaults.pos_opening_shift !== this.expectedShift) throw new Error("Your POS shift changed. Reopen Deposit Cash.");
+				let draft = null;
+				if (this.ownShift && this.draftName) {
+					draft = await callMethod(OWN_RESUME_METHOD, { name: this.draftName }, "GET");
+					if (version !== this.contextVersion || !this.open) return;
+					if (draft.name !== this.draftName || draft.scope?.pos_opening_shift !== this.expectedShift) throw new Error("The selected deposit no longer matches your shift.");
+				}
+				this.formContext = { ...result, ...(draft ? { title: "Edit Cash Deposit" } : {}) };
 				this.custody = result?.custody || {};
-				this.values = { ...emptyValues(), ...(result?.defaults || {}) };
+				this.values = { ...emptyValues(), ...defaults, ...(draft?.values || {}) };
+				this.modified = draft?.modified || "";
+				this.editable = draft ? draft.editable === true && Boolean(this.modified) : result?.editable !== false;
 				this.initialValuesSnapshot = JSON.stringify(this.values);
 			} catch (error) {
-				this.loadError = errorMessage(error, "Unable to prepare Deposit Cash.");
+				if (version === this.contextVersion) this.loadError = errorMessage(error, "Unable to prepare Deposit Cash.");
 			} finally {
-				this.loading = false;
+				if (version === this.contextVersion) this.loading = false;
 			}
 		},
 		async searchBankAccount(txt) {
-			const result = await callMethod(SEARCH_METHOD, {
+			const version = this.contextVersion;
+			if (!this.editable) return [];
+			const result = this.ownShift ? await callMethod(OWN_SEARCH_METHOD, { txt: txt || "", limit: 20 }, "GET") : await callMethod(SEARCH_METHOD, {
 				fieldname: "to_bank_account",
 				txt: txt || "",
 				values: { ...this.values },
 				limit: 20,
 			});
-			return Array.isArray(result) ? result : [];
+			return version === this.contextVersion && this.open && Array.isArray(result) ? result : [];
 		},
 		setBankAccount(option) {
 			this.values.to_bank_account = optionValue(option);
@@ -229,7 +254,7 @@ export default {
 			confirmAboveEdgeModal("Discard the unsaved Deposit Cash changes?", () => this.$emit("close"));
 		},
 		openFullForm() {
-			if (this.saving || !this.nativeFallbackEnabled) return;
+			if (this.saving || this.ownShift || !this.nativeFallbackEnabled) return;
 			const openNative = () => this.$emit("open-native", this.formContext.full_form_doctype || "Payment Entry");
 			if (!this.hasUnsavedChanges) {
 				openNative();
@@ -238,7 +263,7 @@ export default {
 			confirmAboveEdgeModal("Discard the unsaved Deposit Cash changes and open the full ERPNext form?", openNative);
 		},
 		async saveDraft() {
-			if (this.saving || this.loading) return;
+			if (this.saving || this.loading || this.loadError || !this.editable) return;
 			const amount = Number(this.values.amount || 0);
 			if (!this.values.to_bank_account || amount <= 0 || !this.values.reference_no) {
 				this.saveError = "Bank Account, a positive Amount and Deposit Reference are required.";
@@ -251,7 +276,16 @@ export default {
 			this.saving = true;
 			this.saveError = "";
 			try {
-				const result = await callMethod(CREATE_METHOD, { values: { ...this.values } });
+				let result;
+				if (this.ownShift) {
+					const { to_bank_account, amount, reference_no, reference_date, posting_date, remarks } = this.values;
+					const args = { expected_shift: this.expectedShift, values: { to_bank_account, amount, reference_no, reference_date, posting_date, remarks } };
+					if (this.draftName) Object.assign(args, { name: this.draftName, expected_modified: this.modified });
+					result = await callMethod(this.draftName ? OWN_UPDATE_METHOD : OWN_CREATE_METHOD, args);
+				} else {
+					result = await callMethod(CREATE_METHOD, { values: { ...this.values } });
+				}
+				this.initialValuesSnapshot = JSON.stringify(this.values);
 				this.$emit("saved", result);
 			} catch (error) {
 				this.saveError = errorMessage(error, "Cash deposit could not be saved.");
@@ -276,9 +310,9 @@ export default {
 .cash-deposit-summary span,
 .cash-deposit-field span { font-size: .78rem; color: var(--edge-text-muted, #667085); }
 .cash-deposit-summary-total strong { font-size: 1.08rem; }
-.cash-deposit-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.cash-deposit-grid { border: 0; padding: 0; margin: 0; min-width: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .cash-deposit-field--wide { grid-column: 1 / -1; }
-.cash-deposit-error { padding: 10px 12px; border-radius: 8px; background: #fef3f2; color: #b42318; }
+.cash-deposit-error { padding: 10px 12px; border-radius: 8px; background: var(--fg-color); color: var(--red-600, var(--text-color)); border: 1px solid var(--border-color); }
 .cash-deposit-hint { margin: 0; color: var(--edge-text-muted, #667085); font-size: .83rem; }
 .cash-deposit-footer,
 .cash-deposit-footer-actions { display: flex; align-items: center; gap: 10px; }
