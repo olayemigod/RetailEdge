@@ -432,7 +432,15 @@ def validate_cash_deposit_before_submit(doc, method=None):
 		frappe.throw(_("A RetailEdge cash deposit must remain an Internal Transfer."))
 	_get_account(company, getattr(doc, "paid_from", None), expected_type="Cash")
 	_get_account(company, getattr(doc, "paid_to", None), expected_type="Bank")
-	validate_cash_deposit_bank_destination(doc)
+	if frappe.session.user == cashier:
+		from retailedge.cash_deposit_approval import assert_direct_submission_allowed
+		from retailedge.cashier_deposit_draft import validate_own_cash_deposit_submission
+
+		# The native form/API must not bypass the merchant's approval policy.
+		assert_direct_submission_allowed()
+		validate_own_cash_deposit_submission(doc, shift)
+	else:
+		validate_cash_deposit_bank_destination(doc)
 	amount = flt(getattr(doc, "paid_amount", None))
 	if amount <= 0 or flt(getattr(doc, "received_amount", None)) != amount:
 		frappe.throw(_("Cash deposit paid and received amounts must match and be greater than zero."))
