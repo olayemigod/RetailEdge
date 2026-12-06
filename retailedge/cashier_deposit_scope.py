@@ -50,7 +50,7 @@ def _own_open_shift():
 	shift = rows[0]
 	company = shift.get("company")
 	if not company or not shift.get("pos_profile") or not frappe.has_permission(
-		"Company", "read", doc=company, print_logs=False
+		"Company", "read", doc=company, throw=False
 	):
 		frappe.throw(_("Your shift company or POS profile is unavailable."), frappe.PermissionError)
 	context = get_current_cashier_context(user=user, company=company)
@@ -123,8 +123,8 @@ def _can_use_bank(bank, scope):
 		if allowed and value not in allowed:
 			return False
 	if not account or not (
-		frappe.has_permission("Account", "select", doc=account, print_logs=False)
-		or frappe.has_permission("Account", "read", doc=account, print_logs=False)
+		frappe.has_permission("Account", "select", doc=account, throw=False)
+		or frappe.has_permission("Account", "read", doc=account, throw=False)
 	):
 		return False
 	fields = ["company", "is_group", "account_type", "account_currency"]
