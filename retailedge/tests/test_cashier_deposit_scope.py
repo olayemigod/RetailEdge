@@ -38,6 +38,52 @@ class TestCashierDepositScope(unittest.TestCase):
 			_own_open_shift()
 		self.assertEqual(query.call_args.kwargs["filters"], {"user": "cashier", "docstatus": 1, "status": "Open"})
 
+	def test_own_shift_uses_supported_native_permission_signature(self):
+		shift = dict(name="OPEN-1", company="Co", user="cashier", pos_profile="POS-1",
+			status="Open", docstatus=1)
+		context = dict(linked_pos_opening_shift="OPEN-1", company="Co", pos_profile="POS-1",
+			branch="Abuja", payment_account="Cash GL")
+		with (
+			patch.object(frappe, "session", SimpleNamespace(user="cashier")),
+			patch("retailedge.cashier_deposit_scope.frappe.get_roles", return_value=["RetailEdgeCashier"]),
+			patch("retailedge.cashier_deposit_scope.require_cash_custody_fields_installed"),
+			patch("retailedge.cashier_deposit_scope.frappe.get_list", return_value=[shift]),
+			patch("retailedge.cashier_deposit_scope.frappe.has_permission", autospec=True, return_value=True) as native,
+			patch("retailedge.cashier_deposit_scope.get_current_cashier_context", return_value=context),
+			patch("retailedge.cashier_deposit_scope.resolve_branch_from_opening_shift", return_value={"branch": "Abuja", "company": "Co"}),
+			patch("retailedge.cashier_deposit_scope.resolve_operational_branch", return_value={"branch": "Abuja"}),
+			patch("retailedge.cashier_deposit_scope.frappe.db.get_value", return_value="NGN"),
+			patch("retailedge.cashier_deposit_scope._get_account", return_value={"account_currency": "NGN"}),
+		):
+			self.assertEqual(_own_open_shift()["pos_opening_shift"], "OPEN-1")
+			native.assert_called_once_with("Company", "read", doc="Co", throw=False)
+			native.return_value = False
+			with self.assertRaises(frappe.PermissionError):
+				_own_open_shift()
+
+	def test_eligible_bank_checks_native_select_then_read_with_supported_signature(self):
+		bank = dict(name="BANK-1", company="Co", is_company_account=1,
+			disabled=0, account="Bank GL", retailedge_branch="Abuja")
+		ledger = dict(company="Co", is_group=0, disabled=0, account_type="Bank", account_currency="NGN")
+		scope = dict(cashier="cashier", company="Co", branch="Abuja", currency="NGN")
+		with (
+			patch("retailedge.cashier_deposit_scope.frappe.get_doc"),
+			patch("retailedge.cashier_deposit_scope.has_user_permission", return_value=True),
+			patch("retailedge.cashier_deposit_scope.has_controller_permissions", return_value=True),
+			patch("retailedge.cashier_deposit_scope.get_user_permissions", return_value={}),
+			patch("retailedge.cashier_deposit_scope.frappe.has_permission", autospec=True) as native,
+			patch("retailedge.cashier_deposit_scope.has_field", return_value=True),
+			patch("retailedge.cashier_deposit_scope.frappe.db.get_value", return_value=ledger),
+		):
+			for select, read, expected in ((True, False, True), (False, True, True), (False, False, False)):
+				with self.subTest(select=select, read=read):
+					native.reset_mock()
+					native.side_effect = [select, read]
+					self.assertEqual(_can_use_bank(bank, scope), expected)
+					native.assert_any_call("Account", "select", doc="Bank GL", throw=False)
+					if not select:
+						native.assert_any_call("Account", "read", doc="Bank GL", throw=False)
+
 	def test_bank_restricted_by_payment_entry_user_permission_is_not_exposed(self):
 		bank = dict(name="BANK-1", account="Bank GL")
 		scope = dict(cashier="cashier", company="Co", branch="Abuja", currency="NGN")
