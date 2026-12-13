@@ -59,15 +59,32 @@ async function openProductPage(page, route, title) {
 
 async function assertMultiColumnGrid(locator) {
 	await expect(locator).toBeVisible();
-	const layout = await locator.evaluate((node) => {
-		const style = getComputedStyle(node);
-		return {
-			display: style.display,
-			columns: style.gridTemplateColumns.split(/\s+/).filter(Boolean),
-		};
-	});
-	expect(layout.display).toBe("grid");
-	expect(layout.columns.length).toBeGreaterThan(1);
+	// Visibility alone does not mean the shared shell has finished sizing.
+	// Keep the desktop multi-column requirement; report actual geometry if it never settles.
+	await expect.poll(
+		() => locator.evaluate((node) => {
+			const style = getComputedStyle(node);
+			const columns = style.gridTemplateColumns.split(/\s+/).filter(Boolean);
+			const ancestors = [];
+			for (let parent = node.parentElement; parent && ancestors.length < 8; parent = parent.parentElement) {
+				ancestors.push({
+					element: parent.tagName,
+					className: parent.className,
+					width: parent.getBoundingClientRect().width,
+					grid: getComputedStyle(parent).gridTemplateColumns,
+				});
+			}
+			return {
+				display: style.display,
+				multiColumn: columns.length > 1,
+				columns,
+				width: node.getBoundingClientRect().width,
+				viewport: window.innerWidth,
+				ancestors,
+			};
+		}),
+		{ message: "Desktop customer filters must settle into a multi-column grid", timeout: 15_000 },
+	).toMatchObject({ display: "grid", multiColumn: true });
 }
 
 test("old audit: Accounts User can apply Unmatched Bank Payment filters", async ({ browser }) => {
