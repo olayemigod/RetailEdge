@@ -126,7 +126,37 @@ class TestBankAccountPolicy(unittest.TestCase):
 		self.assertIn('"Bank Account": "public/js/bank_account.js"', hooks)
 		self.assertIn('"validate": "retailedge.bank_account_policy.validate_bank_account_branch"', hooks)
 		self.assertIn('frm.set_query("retailedge_branch"', client)
-		self.assertIn('{ company: frm.doc.company }', client)
+		self.assertIn("retailedge.bank_account_policy.bank_account_branch_query", client)
+		self.assertIn("retailedge.bank_account_policy.bank_account_branch_is_allowed", client)
+		self.assertNotIn('frappe.db.get_value("Branch"', client)
+
+	def test_bank_account_branch_query_requires_explicit_company(self):
+		from retailedge.bank_account_policy import bank_account_branch_query
+
+		with patch("retailedge.stock_movement_filters.branch_query") as query:
+			self.assertEqual(bank_account_branch_query("Branch", "", "name", 0, 20, {}), [])
+			query.assert_not_called()
+
+	def test_bank_account_branch_query_reuses_governed_search(self):
+		from retailedge.bank_account_policy import bank_account_branch_query
+
+		with patch("retailedge.stock_movement_filters.branch_query", return_value=[["Awka"]]) as query:
+			self.assertEqual(bank_account_branch_query("Branch", "Aw", "name", 0, 20, {"company": "Demo Company"}), [["Awka"]])
+			query.assert_called_once_with("Branch", "Aw", "name", 0, 20, {"company": "Demo Company"})
+
+	def test_bank_account_branch_membership_checks_native_visibility_and_scope(self):
+		from retailedge.bank_account_policy import bank_account_branch_is_allowed
+
+		with (
+			patch("retailedge.bank_account_policy.frappe.has_permission", return_value=True),
+			patch("retailedge.operating_context.get_allowed_operating_branches", return_value=["Awka"]),
+			patch("retailedge.bank_account_policy.frappe.get_list", return_value=[["Awka"]]) as get_list,
+		):
+			self.assertTrue(bank_account_branch_is_allowed("Demo Company", "Awka"))
+			self.assertFalse(bank_account_branch_is_allowed("Demo Company", "Abuja"))
+			get_list.return_value = []
+			self.assertFalse(bank_account_branch_is_allowed("Demo Company", "Awka"))
+
 
 
 	def test_cash_deposit_bank_ledger_accepts_select_without_widening_other_workflows(self):
