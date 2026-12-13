@@ -70,6 +70,37 @@ def validate_bank_account_branch(doc, method=None):
 
 
 @frappe.whitelist()
+@frappe.validate_and_sanitize_search_inputs
+def bank_account_branch_query(doctype, txt, searchfield, start, page_len, filters=None):
+	"""Use the shared governed Branch search with an explicit Bank Account company."""
+	from retailedge.stock_movement_filters import branch_query
+
+	filters = frappe.parse_json(filters) if isinstance(filters, str) else filters
+	company = str((filters or {}).get("company") or "").strip()
+	if doctype != "Branch" or not company:
+		return []
+	return branch_query("Branch", txt, searchfield, start, page_len, {"company": company})
+
+
+@frappe.whitelist()
+def bank_account_branch_is_allowed(company: str, branch: str) -> bool:
+	"""Check exact selection membership without relying on optional Branch fields."""
+	from retailedge.operating_context import get_allowed_operating_branches
+
+	company = str(company or "").strip()
+	branch = str(branch or "").strip()
+	if not company or not branch:
+		return False
+	if not frappe.has_permission("Company", "read", doc=company):
+		frappe.throw(_("You do not have permission to use Company {0}.").format(company), frappe.PermissionError)
+	if branch not in get_allowed_operating_branches(company=company, user=frappe.session.user):
+		return False
+	return bool(
+		frappe.get_list("Branch", filters={"name": branch}, fields=["name"], limit_page_length=1, as_list=True)
+	)
+
+
+@frappe.whitelist()
 def search_retailedge_bank_accounts(
 	company: str,
 	branch: str = "",
