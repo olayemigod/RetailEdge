@@ -239,6 +239,42 @@ class TestCashierMyWork(unittest.TestCase):
 		self.assertNotIn("posting_date", filters)
 		self.assertEqual(get_all.call_args.kwargs["limit_page_length"], 0)
 
+	@patch("retailedge.cashier_self_service._has_field", return_value=True)
+	@patch("retailedge.cashier_self_service.frappe.get_all")
+	def test_shift_invoice_statuses_use_complete_exact_scope_and_native_status(self, get_all, _has_field):
+		get_all.return_value = [
+			{"name": "SETTLED", "status": "Paid", "outstanding_amount": 0},
+			{"name": "PARTIAL", "status": "Partly Paid", "outstanding_amount": 5000},
+			{"name": "RETURN", "status": "Return", "outstanding_amount": -1000, "is_return": 1},
+		] + [
+			{"name": f"SI-{i}", "status": "Paid", "outstanding_amount": 0}
+			for i in range(51)
+		]
+		result = _shift_outstanding(user="cashier", company="Co", branch="Main",
+			opening_shift="SHIFT-1", include_invoice_statuses=True)
+		self.assertEqual(result["outstanding_total"], 5000)
+		self.assertEqual(result["outstanding_count"], 1)
+		self.assertEqual(len(result["invoice_statuses"]), 54)
+		self.assertEqual(result["invoice_statuses"][:3], [
+			{"reference": "SETTLED", "status": "Paid", "outstanding_amount": 0},
+			{"reference": "PARTIAL", "status": "Partly Paid", "outstanding_amount": 5000},
+			{"reference": "RETURN", "status": "Return", "outstanding_amount": -1000},
+		])
+		self.assertEqual(get_all.call_args.kwargs["filters"], {
+			"docstatus": 1, "owner": "cashier", "company": "Co",
+			"retailedge_branch": "Main", "posa_pos_opening_shift": "SHIFT-1",
+		})
+		self.assertEqual(get_all.call_args.kwargs["limit_page_length"], 0)
+		self.assertIn("status", get_all.call_args.kwargs["fields"])
+
+	@patch("retailedge.cashier_self_service.frappe.get_all")
+	def test_shift_invoice_statuses_fail_closed_without_branch(self, get_all):
+		result = _shift_outstanding(user="cashier", company="Co", branch="",
+			opening_shift="SHIFT-1", include_invoice_statuses=True)
+		self.assertIsNone(result["invoice_statuses"])
+		self.assertIsNone(result["outstanding_total"])
+		get_all.assert_not_called()
+
 	@patch("retailedge.navigation_consolidation.user_has_retailedge_role", return_value=True)
 	def test_ready_cashier_gets_my_work_as_first_home_navigation(self, _cashier_role):
 		context = {
