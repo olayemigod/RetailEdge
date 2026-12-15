@@ -86,6 +86,15 @@ class RetailEdgeThemeCompatibilityTests(unittest.TestCase):
 		self.assertIn("border-color: var(--edge-color-border-strong);", rule)
 		self.assertNotIn("color: var(--edge-color-brand-700)", rule)
 
+	def test_guided_cashier_expense_summary_uses_theme_surface_and_ink(self):
+		component = BUSINESS_HUB.with_name("SimpleCashierExpenseDialog.vue").read_text(encoding="utf-8")
+		style = component.split("<style scoped>", 1)[1]
+		for legacy in ("var(--edge-surface-muted,", "var(--edge-text-muted,", "var(--edge-text,", "var(--edge-danger-subtle,"):
+			self.assertNotIn(legacy, style)
+		for token in ("var(--edge-color-surface-muted)", "var(--edge-color-ink-950)", "var(--edge-color-ink-700)", "var(--edge-color-border)", "var(--edge-color-danger)"):
+			self.assertIn(token, style)
+		self.assertIn(".guided-cash-summary strong", style)
+
 	def test_dark_retail_accent_text_is_separate_from_action_fill(self):
 		css = IDENTITY_CSS.read_text(encoding="utf-8")
 		self.assertIn("--retailedge-accent-ink: var(--edge-color-info);", css)
