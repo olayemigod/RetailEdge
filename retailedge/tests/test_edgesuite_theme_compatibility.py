@@ -86,6 +86,21 @@ class RetailEdgeThemeCompatibilityTests(unittest.TestCase):
 		self.assertIn("border-color: var(--edge-color-border-strong);", rule)
 		self.assertNotIn("color: var(--edge-color-brand-700)", rule)
 
+	def test_dark_retail_accent_text_is_separate_from_action_fill(self):
+		css = IDENTITY_CSS.read_text(encoding="utf-8")
+		self.assertIn("--retailedge-accent-ink: var(--edge-color-info);", css)
+		self.assertIn("--edge-color-brand-600: var(--retailedge-brand);", css)
+		for selector in (
+			".edge-smart-date__period-label",
+			".edge-smart-date__confirm",
+			".retailedge-topbar-branch-trigger__icon",
+			".hub-chart-card__eyebrow",
+			".hub-chart-card__details",
+		):
+			self.assertIn(selector, css)
+		self.assertIn("color: var(--retailedge-accent-ink)", css)
+		self.assertIn("color-scheme: dark;", css)
+
 	def test_navigation_shell_compat_uses_only_edgesuite_theme_tokens(self):
 		css = NAV_COMPAT_CSS.read_text(encoding="utf-8")
 		for expected in (
