@@ -76,6 +76,16 @@ class RetailEdgeThemeCompatibilityTests(unittest.TestCase):
 		):
 			self.assertNotIn(forbidden, css)
 
+	def test_dark_context_chip_uses_readable_theme_pair(self):
+		css = IDENTITY_CSS.read_text(encoding="utf-8")
+		selector = ':root[data-edge-appearance="dark"] [data-edge-product="retailedge"] .edge-context-chip'
+		self.assertIn(selector, css)
+		rule = css.split(selector, 1)[1].split("}", 1)[0]
+		self.assertIn("background: var(--edge-color-surface);", rule)
+		self.assertIn("color: var(--edge-color-ink-950);", rule)
+		self.assertIn("border-color: var(--edge-color-border-strong);", rule)
+		self.assertNotIn("color: var(--edge-color-brand-700)", rule)
+
 	def test_navigation_shell_compat_uses_only_edgesuite_theme_tokens(self):
 		css = NAV_COMPAT_CSS.read_text(encoding="utf-8")
 		for expected in (
