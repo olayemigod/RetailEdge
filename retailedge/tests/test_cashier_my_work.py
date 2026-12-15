@@ -340,6 +340,14 @@ class TestCashierMyWork(unittest.TestCase):
 		finally:
 			frappe.set_user(previous_user)
 
+	def test_my_work_status_pills_use_theme_foreground_and_background_pair(self):
+		component = COMPONENT.read_text(encoding="utf-8")
+		self.assertIn('shift.open ? "Shift open" : "No open shift"', component)
+		self.assertIn("row.type", component)
+		self.assertNotIn("background: var(--green-50", component)
+		self.assertNotIn("background: var(--red-50", component)
+		self.assertIn("background: var(--card-bg, var(--fg-color)); color: var(--text-color);", component)
+
 	def test_page_contract_uses_product_brand_historical_date_and_real_empty_state(self):
 		page_json = PAGE_JSON.read_text(encoding="utf-8")
 		page_js = PAGE_JS.read_text(encoding="utf-8")
