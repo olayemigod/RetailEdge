@@ -404,8 +404,7 @@ export default {
 .cashier-work-hero p, .cashier-work-panel-heading p { margin: .35rem 0 0; color: var(--text-muted); }
 .cashier-work-eyebrow { font-size: .75rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--text-muted); margin-bottom: .25rem; }
 .cashier-work-hero-actions { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap; justify-content: flex-end; }
-.cashier-work-shift-pill, .cashier-work-type { border: 1px solid var(--border-color); border-radius: 999px; padding: .35rem .6rem; font-size: .8rem; font-weight: 600; }
-.cashier-work-shift-pill.is-open { background: var(--green-50, var(--subtle-fg)); }
+.cashier-work-shift-pill, .cashier-work-type { border: 1px solid var(--border-color); border-radius: 999px; padding: .35rem .6rem; font-size: .8rem; font-weight: 600; background: var(--card-bg, var(--fg-color)); color: var(--text-color); }
 .cashier-work-date-bar { display: flex; align-items: end; justify-content: space-between; gap: 1rem; padding: .85rem 1rem; }
 .cashier-work-date-bar :deep(.edge-input) { width: min(18rem, 100%); }
 .cashier-work-date-actions { display: flex; align-items: center; justify-content: flex-end; gap: .75rem; color: var(--text-muted); font-size: .82rem; }
@@ -427,7 +426,6 @@ export default {
 .cashier-work-table { width: 100%; border-collapse: collapse; }
 .cashier-work-table th, .cashier-work-table td { padding: .7rem; text-align: left; white-space: nowrap; border-bottom: 1px solid var(--border-color); }
 .cashier-work-table th { color: var(--text-muted); font-size: .78rem; font-weight: 600; }
-.cashier-work-type.is-return { background: var(--red-50, var(--subtle-fg)); }
 .cashier-work-empty { display: grid; justify-items: start; gap: .5rem; padding: 1.5rem 0 .5rem; color: var(--text-muted); }
 .cashier-work-empty.compact { padding: 1rem 0 0; }
 .cashier-work-empty p { margin: 0; }
