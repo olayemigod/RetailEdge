@@ -13,6 +13,7 @@ body.edge-suite-product-retailedge,
 	--retailedge-ink-soft: #395168;
 	--retailedge-brand: #0056A6;
 	--retailedge-brand-strong: #003E73;
+	--retailedge-accent-ink: var(--retailedge-brand-strong);
 	--retailedge-brand-soft: #E8F2FB;
 	--retailedge-money: #1C9C5D;
 	--retailedge-warning: #b96800;
@@ -465,6 +466,7 @@ body.edge-suite-product-retailedge[data-edge-appearance="dark"],
 	--retailedge-surface-muted: #0d1b24;
 	--retailedge-border: #2a414e;
 	--retailedge-brand-soft: #102B44;
+	--retailedge-accent-ink: var(--edge-color-info);
 	--edge-color-surface: var(--retailedge-surface);
 	--edge-color-surface-muted: var(--retailedge-surface-muted);
 	--edge-color-border: var(--retailedge-border);
@@ -630,4 +632,30 @@ html[data-edge-appearance="dark"] body.edge-suite-product-retailedge .edge-repor
 	[data-edge-product="retailedge"] .edge-stat-card {
 		padding: 0.8rem;
 	}
+}
+
+/* RetailEdge's brand colours also fill primary buttons. Use a separate
+   readable foreground for text and icons, without brightening action fills
+   or changing the shared EdgeSuite component contract. */
+:root[data-edge-appearance="dark"] :is(body.edge-suite-product-retailedge, [data-edge-product="retailedge"]) :is(
+	.retailedge-business-hub .hub-eyebrow,
+	.retailedge-business-hub .section-kicker,
+	.retailedge-business-hub .hub-chart-card__eyebrow,
+	.retailedge-business-hub .hub-chart-card__details,
+	.retailedge-business-hub .home-link,
+	.retailedge-business-hub .home-quick-action-icon,
+	.retailedge-business-hub .home-signal-icon,
+	.retailedge-business-hub .home-kpi-card-icon,
+	.edge-smart-date__period-label,
+	.edge-smart-date__confirm,
+	.retailedge-topbar-branch-trigger__icon,
+	.retailedge-branch-popover__option.is-active small
+) {
+	color: var(--retailedge-accent-ink) !important;
+}
+
+/* Native date controls should render their calendar indicator for the
+   active theme even when embedded in an independently styled shell. */
+:root[data-edge-appearance="dark"] :is(body.edge-suite-product-retailedge, [data-edge-product="retailedge"]) input[type="date"] {
+	color-scheme: dark;
 }
