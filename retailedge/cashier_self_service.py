@@ -146,7 +146,8 @@ def _outstanding_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
 	}
 
 
-def _shift_outstanding(*, user: str, company: str, branch: str, opening_shift: str) -> dict[str, Any]:
+def _shift_outstanding(*, user: str, company: str, branch: str, opening_shift: str,
+	include_invoice_statuses: bool = False) -> dict[str, Any]:
 	# Do not substitute a day or POS Profile for the exact opening-shift link.
 	shift_field = next((
 		field for field in ("posa_pos_opening_shift", "pos_opening_shift", "opening_shift")
@@ -156,16 +157,30 @@ def _shift_outstanding(*, user: str, company: str, branch: str, opening_shift: s
 		field for field in ("retailedge_branch", "branch") if _has_field("Sales Invoice", field)
 	), None)
 	if not (shift_field and branch_field and company and branch and opening_shift):
-		return {"outstanding_total": None, "outstanding_count": None}
+		result = {"outstanding_total": None, "outstanding_count": None}
+		if include_invoice_statuses:
+			result["invoice_statuses"] = None
+		return result
+	fields = ["name", "outstanding_amount", "currency", "party_account_currency",
+		"conversion_rate", "is_return", "return_against"]
+	if include_invoice_statuses:
+		fields.append("status")
 	rows = frappe.get_all(
 		"Sales Invoice",
 		filters={"docstatus": 1, "owner": user, "company": company,
 				 branch_field: branch, shift_field: opening_shift},
-		fields=["name", "outstanding_amount", "currency", "party_account_currency",
-				"conversion_rate", "is_return", "return_against"],
+		fields=fields,
 		limit_page_length=0,
 	)
-	return _outstanding_summary(rows)
+	result = _outstanding_summary(rows)
+	if include_invoice_statuses:
+		# Exact shift, not the capped daily display. No customer or ledger details.
+		result["invoice_statuses"] = [
+			{"reference": row["name"], "status": row.get("status") or "Submitted",
+			 "outstanding_amount": _outstanding_in_company_currency(row)}
+			for row in rows
+		]
+	return result
 
 
 def _payment_breakdown(
@@ -380,7 +395,7 @@ def _current_shift_payload(*, cashier_context: dict[str, Any], company: str, use
 
 
 @frappe.whitelist()
-def get_my_cashier_activity(work_date: str = "") -> dict[str, Any]:
+def get_my_cashier_activity(work_date: str = "", include_shift_invoice_statuses: bool = False) -> dict[str, Any]:
 	"""Return the signed-in cashier's own operational activity for one selected day.
 
 	The provider deliberately does not grant Sales Invoice or Payment Entry read access.
@@ -422,6 +437,7 @@ def get_my_cashier_activity(work_date: str = "") -> dict[str, Any]:
 		if shift.get("open"):
 			shift.update(_shift_outstanding(
 				user=user, company=company, branch=branch, opening_shift=shift["opening_shift"],
+				include_invoice_statuses=include_shift_invoice_statuses is True,
 			))
 	else:
 		shift = {
