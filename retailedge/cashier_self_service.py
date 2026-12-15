@@ -148,6 +148,12 @@ def _outstanding_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 def _shift_outstanding(*, user: str, company: str, branch: str, opening_shift: str,
 	include_invoice_statuses: bool = False) -> dict[str, Any]:
+	# Reject incomplete identity before even resolving DocType metadata.
+	unknown = {"outstanding_total": None, "outstanding_count": None}
+	if include_invoice_statuses:
+		unknown["invoice_statuses"] = None
+	if not (user and company and branch and opening_shift):
+		return unknown
 	# Do not substitute a day or POS Profile for the exact opening-shift link.
 	shift_field = next((
 		field for field in ("posa_pos_opening_shift", "pos_opening_shift", "opening_shift")
@@ -156,11 +162,8 @@ def _shift_outstanding(*, user: str, company: str, branch: str, opening_shift: s
 	branch_field = next((
 		field for field in ("retailedge_branch", "branch") if _has_field("Sales Invoice", field)
 	), None)
-	if not (shift_field and branch_field and company and branch and opening_shift):
-		result = {"outstanding_total": None, "outstanding_count": None}
-		if include_invoice_statuses:
-			result["invoice_statuses"] = None
-		return result
+	if not (shift_field and branch_field):
+		return unknown
 	fields = ["name", "outstanding_amount", "currency", "party_account_currency",
 		"conversion_rate", "is_return", "return_against"]
 	if include_invoice_statuses:
