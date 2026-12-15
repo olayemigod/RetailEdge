@@ -477,6 +477,16 @@ body.edge-suite-product-retailedge[data-edge-appearance="dark"] .edge-topbar,
 }
 
 
+/* Product-local light brand text is not a dark-theme foreground.
+   Keep the shared context chip readable without changing branch selection. */
+html[data-edge-appearance="dark"] body.edge-suite-product-retailedge .edge-context-chip,
+body.edge-suite-product-retailedge[data-edge-appearance="dark"] .edge-context-chip,
+:root[data-edge-appearance="dark"] [data-edge-product="retailedge"] .edge-context-chip {
+	background: var(--edge-color-surface);
+	border-color: var(--edge-color-border-strong);
+	color: var(--edge-color-ink-950);
+}
+
 /* Frappe's FileUploader is mounted outside the EdgeAppShell. In EdgeSuite dark
    appearance it must inherit the Retail product surface/text tokens instead of
    falling back to Frappe's light upload-area variables. */
