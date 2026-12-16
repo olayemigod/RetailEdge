@@ -29,6 +29,7 @@ BUYING_PRICE_LIST_SOURCES = set(BUYING_PRICE_LIST_DEFAULT)
 class RetailEdgeSettings(Document):
 	def validate(self):
 		self._sync_cashier_expense_posting_policy()
+		self._validate_cash_deposit_approval()
 		self._validate_cashier_expense_posting_workflow_state()
 		self._validate_cashier_expense_posting_roles()
 		self._validate_price_list_governance()
@@ -38,6 +39,14 @@ class RetailEdgeSettings(Document):
 	def on_update(self):
 		clear_retailedge_settings_cache()
 
+
+	def _validate_cash_deposit_approval(self):
+		from retailedge.cash_deposit_approval import DIRECT_SUBMISSION, REQUIRE_APPROVAL
+
+		mode = str(self.get("cash_deposit_approval") or REQUIRE_APPROVAL).strip()
+		if mode not in {REQUIRE_APPROVAL, DIRECT_SUBMISSION}:
+			frappe.throw(_("Select a valid Cash Deposit Approval option."))
+		self.cash_deposit_approval = mode
 
 	def _sync_cashier_expense_posting_policy(self):
 		mode = str(getattr(self, "cashier_expense_posting_mode", None) or "Controlled Posting").strip()

@@ -38,9 +38,11 @@
 					<span v-if="isToday" class="cashier-work-shift-pill" :class="{ 'is-open': shift.open }">
 						{{ shift.open ? "Shift open" : "No open shift" }}
 					</span>
+					<button v-if="cashDepositItem" class="edge-button edge-button--secondary" type="button" @click="openCashDeposits">Cash Deposits</button>
 					<button v-if="startPosItem" class="edge-button edge-button--primary" type="button" @click="openItem(startPosItem)">
 						Start POS
 					</button>
+					<button v-if="canDepositCash" class="edge-button edge-button--secondary" type="button" @click="depositOpen = true">Deposit Cash</button>
 				</div>
 			</section>
 
@@ -77,7 +79,12 @@
 					<article class="cashier-work-card">
 						<span>Payments recorded</span>
 						<strong>{{ money(summary.payments_total) }}</strong>
-						<small>Across your sales for this day</small>
+						<small>Net payments against these sales</small>
+					</article>
+					<article class="cashier-work-card">
+						<span>Outstanding</span>
+						<strong>{{ money(summary.outstanding_total) }}</strong>
+						<small>{{ summary.outstanding_count || 0 }} invoice{{ Number(summary.outstanding_count || 0) === 1 ? "" : "s" }} with a balance due</small>
 					</article>
 					<article class="cashier-work-card">
 						<span>Returns</span>
@@ -102,15 +109,19 @@
 						</div>
 						<div v-if="shift.open" class="cashier-work-metrics">
 							<div><span>Opening cash</span><strong>{{ money(shift.opening_cash) }}</strong></div>
-							<div><span>Cash sales</span><strong>{{ money(shift.cash_sales) }}</strong></div>
-							<div><span>Expenses</span><strong>{{ money(shift.prior_expenses) }}</strong></div>
+							<div><span>Cash receipts</span><strong>{{ money(shift.cash_sales) }}</strong></div>
+							<div><span>Disbursed expenses</span><strong>{{ money(shift.disbursed_expenses) }}</strong></div>
 							<div><span>Cash deposits</span><strong>{{ money(shift.cash_deposits) }}</strong></div>
-							<div><span>Available cash</span><strong>{{ money(shift.available_cash) }}</strong></div>
+							<div><span>Expected cash in till</span><strong>{{ shift.expected_physical_cash == null ? "Unavailable" : money(shift.expected_physical_cash) }}</strong></div>
+							<div><span>Reserved for pending expenses</span><strong>{{ money(shift.reserved_expenses) }}</strong></div>
+							<div><span>Available under expense policy</span><strong>{{ money(shift.available_cash) }}</strong></div>
+							<div><span>Outstanding on shift sales</span><strong>{{ shift.outstanding_total == null ? "Unavailable" : money(shift.outstanding_total) }}</strong></div>
 						</div>
 						<div v-else class="cashier-work-empty compact">
 							<p>Open your POS shift to start selling and see live shift totals here.</p>
 							<button v-if="startPosItem" class="edge-button edge-button--primary" type="button" @click="openItem(startPosItem)">Start POS</button>
 						</div>
+						<p v-if="shift.open &amp;&amp; shift.cash_policy_difference" class="cashier-work-note">Expense policy availability differs from expected till cash less reservations. Ask a manager to reconcile before spending or closing.</p>
 						<p v-if="shift.message" class="cashier-work-note">{{ shift.message }}</p>
 					</article>
 
@@ -118,7 +129,7 @@
 						<div class="cashier-work-panel-heading">
 							<div>
 								<div class="cashier-work-eyebrow">Payments</div>
-								<h3>Payment mix</h3>
+								<h3>Payments against these sales</h3>
 							</div>
 						</div>
 						<div v-if="paymentBreakdown.length" class="cashier-work-payment-list">
@@ -136,14 +147,14 @@
 						<div>
 							<div class="cashier-work-eyebrow">Work activity</div>
 							<h3>My sales and returns</h3>
-							<p>Only transactions recorded by your account are shown.</p>
+							<p>Only sales and returns recorded by your account are shown. Paid and outstanding amounts reflect current allocations, not just payments on the selected date.</p>
 						</div>
 						<span v-if="activityTruncated" class="cashier-work-muted">Showing latest {{ activityLimit }} of {{ activityTotal }}</span>
 					</div>
 					<div v-if="recentActivity.length" class="cashier-work-table-wrap">
 						<table class="cashier-work-table">
 							<thead>
-								<tr><th>Time</th><th>Reference</th><th>Type</th><th>Customer</th><th>Total</th><th>Paid</th><th>Status</th></tr>
+								<tr><th>Time</th><th>Reference</th><th>Type</th><th>Customer</th><th>Total</th><th>Paid</th><th>Outstanding</th><th>Status</th></tr>
 							</thead>
 							<tbody>
 								<tr v-for="row in recentActivity" :key="row.reference">
@@ -153,6 +164,7 @@
 									<td>{{ row.customer || "—" }}</td>
 									<td>{{ money(row.total) }}</td>
 									<td>{{ money(row.paid_amount) }}</td>
+									<td>{{ money(row.outstanding_amount) }}</td>
 									<td>{{ row.status || "Submitted" }}</td>
 								</tr>
 							</tbody>
@@ -166,10 +178,13 @@
 				</section>
 			</template>
 		</div>
+		<SimpleCashDepositDialog v-if="depositOpen" :open="true" :own-shift="true" :expected-shift="depositShift" @close="depositOpen = false" @saved="depositSaved" />
 	</EdgeAppShell>
 </template>
 
 <script>
+import SimpleCashDepositDialog from "../retailedge_business_hub/SimpleCashDepositDialog.vue";
+
 const REQUIRED_COMPONENTS = ["EdgeAppShell", "EdgeInput"];
 const DEFAULT_PRODUCT_LOGO = "/assets/retailedge/images/processedge_retail/processedge-retail-mark.svg";
 
@@ -177,11 +192,12 @@ function runtimeComponents() {
 	return window.EdgeSuiteUI?.components || {};
 }
 
-function callMethod(method, args = {}) {
+function callMethod(method, args = {}, type = "POST") {
 	return new Promise((resolve, reject) => {
 		frappe.call({
 			method,
 			args,
+			type,
 			callback: (response) => resolve(response.message || {}),
 			error: (error) => reject(error),
 		});
@@ -194,7 +210,7 @@ function shellIdentity() {
 
 export default {
 	name: "CashierMyWork",
-	components: Object.fromEntries(REQUIRED_COMPONENTS.map((name) => [name, runtimeComponents()[name]])),
+	components: { SimpleCashDepositDialog, ...Object.fromEntries(REQUIRED_COMPONENTS.map((name) => [name, runtimeComponents()[name]])) },
 	data() {
 		return {
 			edgeUIValid: true,
@@ -212,6 +228,10 @@ export default {
 			menuItems: [],
 			summary: {},
 			shift: {},
+			depositOpen: false,
+			depositScope: {},
+			depositShift: "",
+			loadVersion: 0,
 			paymentBreakdown: [],
 			recentActivity: [],
 			activityTotal: 0,
@@ -223,6 +243,11 @@ export default {
 		};
 	},
 	computed: {
+		canDepositCash() {
+			return !this.loading && this.isToday && this.shift.open && Boolean(this.depositShift)
+				&& this.depositScope.company === this.company && this.depositScope.branch === this.branch
+				&& this.depositShift === this.shift.opening_shift;
+		},
 		greeting() {
 			if (this.isToday) return this.userName ? `Today, ${this.userName}` : "Today at a glance";
 			return this.userName ? `Work for ${this.userName}` : "Historical work";
@@ -234,6 +259,9 @@ export default {
 			} catch (_error) {
 				return this.date;
 			}
+		},
+		cashDepositItem() {
+			return this.menuItems.flatMap(group => group.items || []).find(item => item.target === "cash-deposit-register") || null;
 		},
 		startPosItem() {
 			return this.menuItems.flatMap((group) => group.items || []).find((item) => item.label === "Start POS" || item.target === "/pos/") || null;
@@ -248,18 +276,25 @@ export default {
 	},
 	methods: {
 		async load() {
+			const version = ++this.loadVersion;
+			this.depositScope = {};
+			this.depositShift = "";
 			this.loading = true;
 			this.error = "";
 			try {
 				const navigationPromise = typeof window.retailedgeGetBusinessHubContext === "function"
 					? window.retailedgeGetBusinessHubContext()
 					: callMethod("retailedge.edgesuite_ui.get_retailedge_business_hub_context");
-				const [activity, navigation] = await Promise.all([
+				const [activity, navigation, deposit] = await Promise.all([
 					callMethod("retailedge.cashier_self_service.get_my_cashier_activity", {
 						work_date: this.selectedDate,
 					}),
 					navigationPromise,
+					callMethod("retailedge.cashier_deposit_draft.get_own_cash_deposit_capability", {}, "GET").catch(() => ({})),
 				]);
+				if (version !== this.loadVersion) return;
+				this.depositScope = deposit?.available === true ? deposit.scope || {} : {};
+				this.depositShift = String(this.depositScope.pos_opening_shift || "");
 				const context = navigation?.context || {};
 				const identity = shellIdentity();
 				this.productLogo = identity.product_logo || DEFAULT_PRODUCT_LOGO;
@@ -283,10 +318,15 @@ export default {
 				this.emptyMessage = activity.empty_message || "";
 				this.menuItems = this.mapNavigationGroups(navigation.navigation_groups || []);
 			} catch (error) {
-				this.error = error?.message || error?.exc || "My Work could not be loaded.";
+				if (version === this.loadVersion) this.error = window.retailedge?.userErrorMessage?.(error, "My Work could not be loaded.") || "My Work could not be loaded.";
 			} finally {
-				this.loading = false;
+				if (version === this.loadVersion) this.loading = false;
 			}
+		},
+		depositSaved(result) {
+			this.depositOpen = false;
+			frappe.show_alert?.({ message: Number(result?.docstatus) === 1 ? "Cash deposit submitted." : "Cash deposit draft saved.", indicator: "green" });
+			this.load();
 		},
 		changeDate(value) {
 			if (!value || value === this.date) return;
@@ -316,6 +356,11 @@ export default {
 		handleNavigation(route) {
 			const item = this.menuItems.flatMap((group) => group.items || []).find((candidate) => candidate.route === route);
 			if (item) this.openItem(item);
+		},
+		openCashDeposits() {
+			if (!this.cashDepositItem) return;
+			frappe.route_options = { cash_deposit_register: 1, company: this.company, branch: this.branch, opening_shift: this.isToday ? this.shift.opening_shift : "" };
+			frappe.set_route("cash-deposit-register");
 		},
 		openItem(item) {
 			if (!item) return;
@@ -359,12 +404,11 @@ export default {
 .cashier-work-hero p, .cashier-work-panel-heading p { margin: .35rem 0 0; color: var(--text-muted); }
 .cashier-work-eyebrow { font-size: .75rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--text-muted); margin-bottom: .25rem; }
 .cashier-work-hero-actions { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap; justify-content: flex-end; }
-.cashier-work-shift-pill, .cashier-work-type { border: 1px solid var(--border-color); border-radius: 999px; padding: .35rem .6rem; font-size: .8rem; font-weight: 600; }
-.cashier-work-shift-pill.is-open { background: var(--green-50, var(--subtle-fg)); }
+.cashier-work-shift-pill, .cashier-work-type { border: 1px solid var(--border-color); border-radius: 999px; padding: .35rem .6rem; font-size: .8rem; font-weight: 600; background: var(--card-bg, var(--fg-color)); color: var(--text-color); }
 .cashier-work-date-bar { display: flex; align-items: end; justify-content: space-between; gap: 1rem; padding: .85rem 1rem; }
 .cashier-work-date-bar :deep(.edge-input) { width: min(18rem, 100%); }
 .cashier-work-date-actions { display: flex; align-items: center; justify-content: flex-end; gap: .75rem; color: var(--text-muted); font-size: .82rem; }
-.cashier-work-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .85rem; }
+.cashier-work-summary { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: .85rem; }
 .cashier-work-card { display: grid; gap: .25rem; padding: 1rem; min-width: 0; }
 .cashier-work-card > span, .cashier-work-metrics span, .cashier-work-payment-list span { color: var(--text-muted); font-size: .82rem; }
 .cashier-work-card strong { font-size: 1.35rem; overflow: hidden; text-overflow: ellipsis; }
@@ -382,7 +426,6 @@ export default {
 .cashier-work-table { width: 100%; border-collapse: collapse; }
 .cashier-work-table th, .cashier-work-table td { padding: .7rem; text-align: left; white-space: nowrap; border-bottom: 1px solid var(--border-color); }
 .cashier-work-table th { color: var(--text-muted); font-size: .78rem; font-weight: 600; }
-.cashier-work-type.is-return { background: var(--red-50, var(--subtle-fg)); }
 .cashier-work-empty { display: grid; justify-items: start; gap: .5rem; padding: 1.5rem 0 .5rem; color: var(--text-muted); }
 .cashier-work-empty.compact { padding: 1rem 0 0; }
 .cashier-work-empty p { margin: 0; }

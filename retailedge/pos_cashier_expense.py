@@ -424,6 +424,19 @@ def _get_submitted_shift_deposit_summary(opening_shift: str) -> dict[str, Any]:
 	return {"total": sum(flt(row["paid_amount"]) for row in rows), "count": len(rows)}
 
 
+def is_physical_till_expense(row) -> bool:
+	"""Identify actual till movements independently of audit/approval policy."""
+	if cint(row.get("docstatus")) == 2 or row.get("expense_status") == "Cancelled":
+		return False
+	cash_source = str(row.get("cash_source") or POS_CASH_SOURCE).strip()
+	movement = str(row.get("cash_movement_status") or "").strip()
+	status = str(row.get("expense_status") or "").strip()
+	# Preserve the existing legacy fallback for pre-migration submitted history.
+	return cash_source == POS_CASH_SOURCE and (
+		movement == "Disbursed" or (not movement and status not in {"", "Draft"})
+	)
+
+
 def _build_pos_closing_cashier_expense_summary(
 	opening_shift: str,
 	*,
@@ -458,14 +471,9 @@ def _build_pos_closing_cashier_expense_summary(
 		"rejected": 0.0,
 	}
 	for row in rows:
-		# Blank values are accepted only for pre-migration submitted history.
-		cash_source = str(row.get("cash_source") or POS_CASH_SOURCE).strip()
-		movement = str(row.get("cash_movement_status") or "").strip()
+		if not is_physical_till_expense(row):
+			continue
 		status = str(row.get("expense_status") or "").strip()
-		if cash_source != POS_CASH_SOURCE:
-			continue
-		if movement != "Disbursed" and not (not movement and status not in {"", "Draft"}):
-			continue
 		amount = flt(row.get("amount"))
 		result["total"] += amount
 		result["count"] += 1

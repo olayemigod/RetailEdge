@@ -70,6 +70,37 @@ def validate_bank_account_branch(doc, method=None):
 
 
 @frappe.whitelist()
+@frappe.validate_and_sanitize_search_inputs
+def bank_account_branch_query(doctype, txt, searchfield, start, page_len, filters=None):
+	"""Use the shared governed Branch search with an explicit Bank Account company."""
+	from retailedge.stock_movement_filters import branch_query
+
+	filters = frappe.parse_json(filters) if isinstance(filters, str) else filters
+	company = str((filters or {}).get("company") or "").strip()
+	if doctype != "Branch" or not company:
+		return []
+	return branch_query("Branch", txt, searchfield, start, page_len, {"company": company})
+
+
+@frappe.whitelist()
+def bank_account_branch_is_allowed(company: str, branch: str) -> bool:
+	"""Check exact selection membership without relying on optional Branch fields."""
+	from retailedge.operating_context import get_allowed_operating_branches
+
+	company = str(company or "").strip()
+	branch = str(branch or "").strip()
+	if not company or not branch:
+		return False
+	if not frappe.has_permission("Company", "read", doc=company):
+		frappe.throw(_("You do not have permission to use Company {0}.").format(company), frappe.PermissionError)
+	if branch not in get_allowed_operating_branches(company=company, user=frappe.session.user):
+		return False
+	return bool(
+		frappe.get_list("Branch", filters={"name": branch}, fields=["name"], limit_page_length=1, as_list=True)
+	)
+
+
+@frappe.whitelist()
 def search_retailedge_bank_accounts(
 	company: str,
 	branch: str = "",
@@ -135,6 +166,7 @@ def resolve_retailedge_bank_account(
 	branch: str = "",
 	bank_account: str,
 	strict_branch_scope: bool = False,
+	allow_account_select: bool = False,
 ) -> dict[str, Any]:
 	"""Resolve one permitted Bank Account to its ERPNext Bank ledger account.
 
@@ -185,7 +217,7 @@ def resolve_retailedge_bank_account(
 				frappe.ValidationError,
 			)
 
-	_account_must_be_company_bank_account(row.account, company)
+	_account_must_be_company_bank_account(row.account, company, allow_account_select=allow_account_select)
 	return {
 		"bank_account": row.name,
 		"account": row.account,
@@ -222,7 +254,7 @@ def validate_cash_deposit_bank_destination(doc, method=None):
 				paid_to
 			)
 		)
-	resolve_retailedge_bank_account(company=company, branch=branch, bank_account=bank_account)
+	resolve_retailedge_bank_account(company=company, branch=branch, bank_account=bank_account, allow_account_select=True)
 
 
 def _bank_account_branch_filters(branch: str, *, strict_branch_scope: bool = False) -> list[dict[str, Any]]:
@@ -280,10 +312,13 @@ def _assert_branch_belongs_to_company(branch: str, company: str) -> None:
 			frappe.throw(_("Branch {0} does not belong to Company {1}.").format(branch, company))
 
 
-def _account_must_be_company_bank_account(account: str, company: str) -> None:
+def _account_must_be_company_bank_account(account: str, company: str, *, allow_account_select: bool = False) -> None:
 	if not frappe.db.exists("Account", account):
 		frappe.throw(_("Linked Bank ledger Account {0} does not exist.").format(account))
-	if not frappe.has_permission("Account", "read", doc=account):
+	if not (
+		(allow_account_select and frappe.has_permission("Account", "select", doc=account))
+		or frappe.has_permission("Account", "read", doc=account)
+	):
 		frappe.throw(_("You do not have permission to use linked Bank ledger Account {0}.").format(account), frappe.PermissionError)
 	fields = ["company", "is_group", "account_type"]
 	if has_field("Account", "disabled"):

@@ -7,6 +7,10 @@ import frappe
 from frappe.utils import flt, getdate, now_datetime
 
 from retailedge.branch_context import has_field, resolve_retailedge_branch_context
+from retailedge.cash_deposit_audit import (
+	apply_submitted_deposits_to_daily_sales_audit,
+	get_submitted_deposit_total,
+)
 from retailedge.cashier_context import (
 	_coerce_doc,
 	_get_doc_value,
@@ -23,6 +27,7 @@ from retailedge.daily_sales_audit_read_scope import (
 	get_daily_sales_audit_reader,
 	validate_daily_sales_audit_read_context,
 )
+from retailedge.pos_cashier_expense import is_physical_till_expense
 from retailedge.utils.settings import get_retailedge_settings
 
 DEFAULT_DAILY_SALES_AUDIT_REVIEWER_ROLES = {
@@ -406,10 +411,14 @@ def get_daily_sales_audit_context(filters=None):
 		if cint_int(row.get("include_in_expected_cash"))
 	)
 
+	context["cash_deposit_amount"] = get_submitted_deposit_total(
+		context.get("pos_opening_shift"), company=context.get("company"),
+	)
 	context["expected_cash_amount"] = (
 		flt(context["opening_cash_amount"])
 		+ flt(context["cash_sales_amount"])
 		- flt(context["cashier_expense_amount"])
+		- flt(context["cash_deposit_amount"])
 	)
 	context["cash_variance_amount"] = flt(context["actual_closing_cash_amount"]) - flt(
 		context["expected_cash_amount"]
@@ -512,9 +521,10 @@ def calculate_daily_sales_audit_variance(doc):
 	has_expense_basis = False
 	line_statuses = []
 	for row in getattr(doc, "cashier_expense_lines", []) or []:
-		included = _row_value(row, "included_in_audit")
+		included = _row_value(row, "include_in_expected_cash")
 		if included in (None, ""):
-			included = _row_value(row, "include_in_expected_cash", 1)
+			# Legacy audit snapshots may have only the earlier inclusion flag.
+			included = _row_value(row, "included_in_audit", 1)
 		raw_amount = _row_value(row, "amount")
 		amount_is_defined = raw_amount not in (None, "")
 		amount = flt(raw_amount) if amount_is_defined else 0.0
@@ -536,17 +546,10 @@ def calculate_daily_sales_audit_variance(doc):
 	doc.cashier_expense_amount = (
 		flt(included_expenses) if has_expense_basis else flt(getattr(doc, "cashier_expense_amount", 0))
 	)
-	doc.expected_cash_amount = (
-		flt(doc.opening_cash_amount) + flt(doc.cash_sales_amount) - flt(doc.cashier_expense_amount)
-	)
-	doc.cash_variance_amount = flt(doc.actual_closing_cash_amount) - flt(doc.expected_cash_amount)
-	doc.net_variance_amount = flt(doc.cash_variance_amount)
-	doc.shortage_amount = abs(flt(doc.cash_variance_amount)) if flt(doc.cash_variance_amount) < 0 else 0.0
-	doc.overage_amount = flt(doc.cash_variance_amount) if flt(doc.cash_variance_amount) > 0 else 0.0
 	doc.variance_tolerance_used = flt(settings.get("variance_tolerance"))
-	doc.variance_within_tolerance = (
-		1 if abs(flt(doc.cash_variance_amount)) <= flt(doc.variance_tolerance_used) else 0
-	)
+	# Apply submitted deposits before classification on every calculation, including
+	# review refresh and submit. The adapter recomputes from the original inputs.
+	apply_submitted_deposits_to_daily_sales_audit(doc)
 	doc.clarification_required = (
 		1
 		if "Requires Clarification" in line_statuses
@@ -1488,9 +1491,10 @@ def _filter_cashier_expense_lines(rows, include_rejected=True):
 		status = row.get("expense_status") or "Draft"
 		if status == "Cancelled":
 			continue
-		if status == "Rejected" and not include_rejected:
+		physical = int(is_physical_till_expense(row))
+		if status == "Rejected" and not include_rejected and not physical:
 			continue
-		should_include = 1 if row.get("daily_audit_should_include", 1) else 0
+		should_include = int(bool(row.get("daily_audit_should_include", 1)) and (status != "Rejected" or include_rejected))
 		lines.append(
 			{
 				"cashier_expense": row.get("name"),
@@ -1500,10 +1504,10 @@ def _filter_cashier_expense_lines(rows, include_rejected=True):
 				"expense_status": status,
 				"daily_audit_inclusion_status": row.get("daily_audit_inclusion_status"),
 				"classification": row.get("daily_audit_classification"),
-				"include_in_expected_cash": should_include,
+				"include_in_expected_cash": physical,
 				"included_in_audit": should_include,
 				"review_status": "Pending Review",
-				"variance_impact": flt(row.get("amount")) if should_include else 0,
+				"variance_impact": flt(row.get("amount")) if physical else 0,
 				"reviewer_note": None,
 				"excluded_from_review": 0,
 				"reviewed_by": None,

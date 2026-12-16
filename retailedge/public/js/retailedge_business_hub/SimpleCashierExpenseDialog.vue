@@ -35,11 +35,11 @@
 			<div class="guided-expense-context">
 				<div>
 					<span>Cashier</span>
-					<strong>{{ businessContext.cashier || 'Not resolved' }}</strong>
+					<strong>{{ businessContext.cashier || 'Not available' }}</strong>
 				</div>
 				<div>
 					<span>Company</span>
-					<strong>{{ businessContext.company || 'Not resolved' }}</strong>
+					<strong>{{ businessContext.company || 'Not available' }}</strong>
 				</div>
 				<div v-if="businessContext.branch">
 					<span>Branch</span>
@@ -435,9 +435,9 @@ export default {
 	display: grid;
 	gap: 8px;
 	padding: 10px 12px;
-	border: 1px solid var(--edge-border, #e5e7eb);
+	border: 1px solid var(--edge-color-border);
 	border-radius: 8px;
-	background: var(--edge-surface-muted, #f8fafc);
+	background: var(--edge-color-surface-muted);
 }
 .guided-expense-context,
 .guided-cash-summary {
@@ -450,16 +450,22 @@ export default {
 	display: grid;
 	gap: 3px;
 	padding: 9px 12px;
-	border: 1px solid var(--edge-border, #e5e7eb);
+	border: 1px solid var(--edge-color-border);
 	border-radius: 8px;
-	background: var(--edge-surface-muted, #f8fafc);
+	background: var(--edge-color-surface-muted);
+}
+.guided-expense-context strong,
+.guided-cash-summary strong,
+.guided-expense-saved-heading strong {
+	color: var(--edge-color-ink-950);
+	overflow-wrap: anywhere;
 }
 .guided-expense-context span,
 .guided-cash-summary span,
 .guided-field > span,
 .guided-expense-saved-heading span {
 	font-size: 0.78rem;
-	color: var(--edge-text-muted, #667085);
+	color: var(--edge-color-ink-700);
 }
 .guided-expense-saved-heading {
 	display: flex;
@@ -473,13 +479,13 @@ export default {
 }
 .guided-expense-policy {
 	padding: 5px 9px;
-	border: 1px solid var(--edge-border, #e5e7eb);
+	border: 1px solid var(--edge-color-border);
 	border-radius: 999px;
 	white-space: nowrap;
 }
 .guided-expense-saved p {
 	margin: 0;
-	color: var(--edge-text-muted, #667085);
+	color: var(--edge-color-ink-700);
 }
 .guided-expense-grid {
 	display: grid;
@@ -492,7 +498,7 @@ export default {
 }
 .guided-field > span {
 	font-weight: 600;
-	color: var(--edge-text, #344054);
+	color: var(--edge-color-ink-950);
 }
 .guided-field--wide {
 	grid-column: 1 / -1;
@@ -505,29 +511,29 @@ export default {
 }
 .guided-expense-block,
 .guided-expense-error {
-	border: 1px solid var(--edge-danger, #d92d20);
-	color: var(--edge-danger, #b42318);
-	background: var(--edge-danger-subtle, #fef3f2);
+	border: 1px solid var(--edge-color-danger);
+	color: var(--edge-color-danger);
+	background: color-mix(in srgb, var(--edge-color-danger) 10%, var(--edge-color-surface));
 }
 .guided-expense-block ul {
 	margin: 6px 0 0 18px;
 	padding: 0;
 }
 .guided-expense-note {
-	border: 1px solid var(--edge-border, #e5e7eb);
-	color: var(--edge-text-muted, #667085);
-	background: var(--edge-surface-muted, #f8fafc);
+	border: 1px solid var(--edge-color-border);
+	color: var(--edge-color-ink-700);
+	background: var(--edge-color-surface-muted);
 }
 .guided-cash-summary {
 	grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 .guided-cash-summary .has-warning strong {
-	color: var(--edge-danger, #b42318);
+	color: var(--edge-color-danger);
 }
 .guided-expense-hint {
 	margin: -8px 0 0;
 	font-size: 0.8rem;
-	color: var(--edge-text-muted, #667085);
+	color: var(--edge-color-ink-700);
 }
 .guided-expense-footer,
 .guided-expense-footer-actions {

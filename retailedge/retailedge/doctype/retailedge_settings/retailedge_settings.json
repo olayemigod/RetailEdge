@@ -43,6 +43,9 @@
   "include_draft_cashier_expenses_in_cash_check",
   "include_rejected_cashier_expenses_in_cash_check",
   "allow_cashier_expense_without_cash_account",
+  "cash_deposit_tab",
+  "cash_deposit_controls_section",
+  "cash_deposit_approval",
   "cashier_expense_posting_tab",
   "cashier_expense_ledger_controls_section",
   "cashier_expense_posting_document_type",
@@ -394,6 +397,25 @@
    "fieldname": "allow_cashier_expense_without_cash_account",
    "fieldtype": "Check",
    "label": "Allow Cashier Expense Without Cash Account"
+  },
+  {
+   "fieldname": "cash_deposit_tab",
+   "fieldtype": "Tab Break",
+   "label": "Cash Deposit"
+  },
+  {
+   "fieldname": "cash_deposit_controls_section",
+   "fieldtype": "Section Break",
+   "label": "Cash Deposit Controls"
+  },
+  {
+   "fieldname": "cash_deposit_approval",
+   "fieldtype": "Select",
+   "label": "Cash Deposit Approval",
+   "options": "Require Approval\nCashier Direct Submission",
+   "default": "Require Approval",
+   "reqd": 1,
+   "description": "Applies to all companies on this site. Require Approval keeps cashier deposits as drafts for an authorized reviewer. Cashier Direct Submission allows cashiers to submit their own open-shift deposits. Existing payment approval workflows take precedence."
   },
   {
    "fieldname": "cashier_expense_posting_tab",

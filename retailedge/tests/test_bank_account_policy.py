@@ -126,7 +126,83 @@ class TestBankAccountPolicy(unittest.TestCase):
 		self.assertIn('"Bank Account": "public/js/bank_account.js"', hooks)
 		self.assertIn('"validate": "retailedge.bank_account_policy.validate_bank_account_branch"', hooks)
 		self.assertIn('frm.set_query("retailedge_branch"', client)
-		self.assertIn('{ company: frm.doc.company }', client)
+		self.assertIn("retailedge.bank_account_policy.bank_account_branch_query", client)
+		self.assertIn("retailedge.bank_account_policy.bank_account_branch_is_allowed", client)
+		self.assertNotIn('frappe.db.get_value("Branch"', client)
+
+	def test_bank_account_branch_query_requires_explicit_company(self):
+		from retailedge.bank_account_policy import bank_account_branch_query
+
+		with patch("retailedge.stock_movement_filters.branch_query") as query:
+			self.assertEqual(bank_account_branch_query("Branch", "", "name", 0, 20, {}), [])
+			query.assert_not_called()
+
+	def test_bank_account_branch_query_reuses_governed_search(self):
+		from retailedge.bank_account_policy import bank_account_branch_query
+
+		with patch("retailedge.stock_movement_filters.branch_query", return_value=[["Awka"]]) as query:
+			self.assertEqual(bank_account_branch_query("Branch", "Aw", "name", 0, 20, {"company": "Demo Company"}), [["Awka"]])
+			query.assert_called_once_with("Branch", "Aw", "name", 0, 20, {"company": "Demo Company"})
+
+	def test_bank_account_branch_membership_checks_native_visibility_and_scope(self):
+		from retailedge.bank_account_policy import bank_account_branch_is_allowed
+
+		with (
+			patch("retailedge.bank_account_policy.frappe.has_permission", return_value=True),
+			patch("retailedge.operating_context.get_allowed_operating_branches", return_value=["Awka"]),
+			patch("retailedge.bank_account_policy.frappe.get_list", return_value=[["Awka"]]) as get_list,
+		):
+			self.assertTrue(bank_account_branch_is_allowed("Demo Company", "Awka"))
+			self.assertFalse(bank_account_branch_is_allowed("Demo Company", "Abuja"))
+			get_list.return_value = []
+			self.assertFalse(bank_account_branch_is_allowed("Demo Company", "Awka"))
+
+
+
+	def test_cash_deposit_bank_ledger_accepts_select_without_widening_other_workflows(self):
+		from retailedge.bank_account_policy import _account_must_be_company_bank_account
+
+		with (
+			patch("retailedge.bank_account_policy.frappe.db.exists", return_value=True),
+			patch("retailedge.bank_account_policy.frappe.db.get_value", return_value=frappe._dict(
+				company="Demo Company", is_group=0, account_type="Bank", disabled=0
+			)),
+			patch("retailedge.bank_account_policy.has_field", return_value=True),
+			patch("retailedge.bank_account_policy.frappe.has_permission",
+				side_effect=lambda doctype, ptype, **kwargs: ptype == "select"),
+		):
+			_account_must_be_company_bank_account("Bank - DC", "Demo Company", allow_account_select=True)
+			with self.assertRaises(frappe.PermissionError):
+				_account_must_be_company_bank_account("Bank - DC", "Demo Company")
+
+	def test_cash_deposit_bank_ledger_select_does_not_bypass_company_or_account_type(self):
+		from retailedge.bank_account_policy import _account_must_be_company_bank_account
+
+		with (
+			patch("retailedge.bank_account_policy.frappe.db.exists", return_value=True),
+			patch("retailedge.bank_account_policy.has_field", return_value=True),
+			patch("retailedge.bank_account_policy.frappe.has_permission", return_value=True),
+			patch("retailedge.bank_account_policy.frappe.db.get_value") as get_value,
+		):
+			for override in (
+				{"company": "Other Company"}, {"is_group": 1},
+				{"account_type": "Cash"}, {"disabled": 1},
+			):
+				row = frappe._dict(company="Demo Company", is_group=0, account_type="Bank", disabled=0)
+				row.update(override)
+				get_value.return_value = row
+				with self.assertRaises(frappe.ValidationError):
+					_account_must_be_company_bank_account("Bank - DC", "Demo Company", allow_account_select=True)
+
+	def test_cash_deposit_bank_ledger_rejects_no_account_permission(self):
+		from retailedge.bank_account_policy import _account_must_be_company_bank_account
+
+		with (
+			patch("retailedge.bank_account_policy.frappe.db.exists", return_value=True),
+			patch("retailedge.bank_account_policy.frappe.has_permission", return_value=False),
+		):
+			with self.assertRaises(frappe.PermissionError):
+				_account_must_be_company_bank_account("Bank - DC", "Demo Company", allow_account_select=True)
 
 
 if __name__ == "__main__":
