@@ -77,6 +77,9 @@ An idempotent `POS Closing Shift.validate` hook:
 
 This makes repeated save/validate calls safe and allows new eligible expenses recorded before final closing submission to be included.
 
+Submitted RetailEdge Cash Deposits are actual transfers out of the till and must reduce expected closing cash independently of the Cashier Expense integration settings. Both the POS closing preview and the native closing validation reconcile the exact opening shift's submitted deposits, restore previously applied adjustments before recalculating, and reject nonzero movements when the cash reconciliation row is missing. Draft deposits do not reduce closing cash. Disabling expense integration excludes expense adjustments; it does not disable submitted deposit reconciliation or change the merchant's deposit approval policy.
+
+
 ## POSNext screen action
 
 The RetailEdge backend bridge is ready for a POSNext action/button. RetailEdge intentionally does not monkey-patch or copy the POSNext frontend. The currently inspected public POSNext develop branch does not expose a stable Cashier Expense extension hook, so the button should be connected through the ProcessEdge POSNext extension layer when that hook/version is available.
