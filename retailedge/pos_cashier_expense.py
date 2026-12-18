@@ -238,8 +238,7 @@ def apply_retailedge_cashier_expenses_to_closing_data(
 		return closing_data
 
 	settings = get_retailedge_settings()
-	if not _cashier_expense_closing_integration_enabled(settings):
-		return closing_data
+	integration_enabled = _cashier_expense_closing_integration_enabled(settings)
 
 	resolved_opening_shift = str(
 		opening_shift or closing_data.get("pos_opening_shift") or ""
@@ -248,10 +247,14 @@ def apply_retailedge_cashier_expenses_to_closing_data(
 	if not resolved_opening_shift:
 		return closing_data
 
-	summary = _build_pos_closing_cashier_expense_summary(
-		resolved_opening_shift,
-		pos_profile=pos_profile or None,
-	)
+	# The expense policy only governs expense adjustments, not posted cash deposits.
+	# Match the native closing validation even when expense integration is disabled.
+	summary = {"total": 0.0, "count": 0}
+	if integration_enabled:
+		summary = _build_pos_closing_cashier_expense_summary(
+			resolved_opening_shift,
+			pos_profile=pos_profile or None,
+		)
 	current_total = flt(summary["total"])
 	previous_total = flt(closing_data.get("retailedge_cashier_expense_total", 0))
 	deposit = _get_submitted_shift_deposit_summary(resolved_opening_shift)
