@@ -335,5 +335,120 @@ class TestCashierExpensePOSPolicyContract(unittest.TestCase):
 		)
 
 
+	@patch("retailedge.pos_cashier_expense.frappe.get_cached_value", return_value=3)
+	@patch("retailedge.pos_cashier_expense._get_submitted_shift_deposit_summary", return_value={"total": 1, "count": 1})
+	@patch("retailedge.pos_cashier_expense._find_cash_reconciliation_row")
+	@patch("retailedge.pos_cashier_expense._find_cash_reconciliation_row_from_rows")
+	@patch("retailedge.pos_cashier_expense._build_pos_closing_cashier_expense_summary")
+	@patch("retailedge.pos_cashier_expense.get_retailedge_settings")
+	@patch("retailedge.pos_cashier_expense.frappe.get_meta")
+	def test_preview_deposits_match_validation_when_expense_integration_is_disabled(
+		self, meta, settings, expenses, preview_cash_row, native_cash_row, deposits, _precision
+	):
+		meta.return_value.has_field.return_value = True
+		for flags in ((1, 0, 0), (0, 1, 1), (1, 0, 1), (1, 1, 0)):
+			with self.subTest(expense_settings=flags):
+				settings.return_value = SimpleNamespace(
+					enable_cashier_expense_workflow=flags[0],
+					enable_cashier_expense_pos_integration=flags[1],
+					include_cashier_expenses_in_pos_closing=flags[2],
+				)
+				row = {"mode_of_payment": "Cash", "expected_amount": 10, "closing_amount": 9}
+				bank = {"mode_of_payment": "Bank", "expected_amount": 0, "closing_amount": 0}
+				preview_cash_row.return_value = row
+				payload = {
+					"pos_opening_shift": "OPEN-1",
+					"pos_profile": "POS-1",
+					"payment_reconciliation": [row, bank],
+					"retailedge_cashier_expense_total": 0,
+					"retailedge_cash_deposit_total": 0,
+				}
+				native_row = frappe._dict(expected_amount=10, closing_amount=9)
+				native_cash_row.return_value = native_row
+				doc = SimpleNamespace(
+					doctype="POS Closing Shift",
+					pos_opening_shift="OPEN-1",
+					pos_profile="POS-1",
+					retailedge_cashier_expense_total=0,
+					retailedge_cash_deposit_total=0,
+				)
+				for _ in range(2):
+					apply_retailedge_cashier_expenses_to_closing_data(payload)
+					apply_retailedge_cashier_expenses_to_closing_shift(doc)
+					self.assertEqual(row["expected_amount"], 9)
+					self.assertEqual(row["expected_amount"], native_row.expected_amount)
+					self.assertEqual(row["difference"], 0)
+					self.assertEqual(native_row.difference, 0)
+					self.assertEqual(payload["retailedge_cash_deposit_total"], 1)
+					self.assertEqual(doc.retailedge_cash_deposit_total, 1)
+					self.assertEqual(payload["retailedge_cash_deposit_count"], 1)
+					self.assertEqual(payload["retailedge_cashier_expense_total"], 0)
+					self.assertEqual(bank["expected_amount"], 0)
+		expenses.assert_not_called()
+		deposits.assert_called_with("OPEN-1")
+
+	@patch("retailedge.pos_cashier_expense.frappe.get_cached_value", return_value=3)
+	@patch("retailedge.pos_cashier_expense._get_submitted_shift_deposit_summary")
+	@patch("retailedge.pos_cashier_expense._find_cash_reconciliation_row_from_rows")
+	@patch("retailedge.pos_cashier_expense._build_pos_closing_cashier_expense_summary")
+	@patch("retailedge.pos_cashier_expense.get_retailedge_settings")
+	@patch("retailedge.pos_cashier_expense.frappe.get_meta")
+	def test_preview_restores_previous_expense_adjustment_when_disabled(
+		self, meta, settings, expenses, cash_row, deposits, _precision
+	):
+		meta.return_value.has_field.return_value = True
+		settings.return_value = SimpleNamespace(
+			enable_cashier_expense_workflow=1,
+			enable_cashier_expense_pos_integration=0,
+			include_cashier_expenses_in_pos_closing=0,
+		)
+		deposits.return_value = {"total": 1, "count": 1}
+		row = {"mode_of_payment": "Cash", "expected_amount": 7, "closing_amount": 9}
+		cash_row.return_value = row
+		payload = {
+			"pos_opening_shift": "OPEN-1",
+			"pos_profile": "POS-1",
+			"payment_reconciliation": [row],
+			"retailedge_cashier_expense_total": 2,
+			"retailedge_cash_deposit_total": 1,
+		}
+		for _ in range(2):
+			apply_retailedge_cashier_expenses_to_closing_data(payload)
+			self.assertEqual(row["expected_amount"], 9)
+			self.assertEqual(payload["retailedge_cashier_expense_total"], 0)
+			self.assertEqual(payload["retailedge_cash_deposit_total"], 1)
+
+		deposits.return_value = {"total": 0, "count": 0}
+		for _ in range(2):
+			apply_retailedge_cashier_expenses_to_closing_data(payload)
+			self.assertEqual(row["expected_amount"], 10)
+			self.assertEqual(payload["retailedge_cash_deposit_total"], 0)
+			self.assertEqual(payload["retailedge_cash_deposit_count"], 0)
+		expenses.assert_not_called()
+
+	@patch("retailedge.pos_cashier_expense._get_submitted_shift_deposit_summary", return_value={"total": 1, "count": 1})
+	@patch("retailedge.pos_cashier_expense._find_cash_reconciliation_row_from_rows", return_value=None)
+	@patch("retailedge.pos_cashier_expense._build_pos_closing_cashier_expense_summary")
+	@patch("retailedge.pos_cashier_expense.get_retailedge_settings")
+	@patch("retailedge.pos_cashier_expense.frappe.get_meta")
+	def test_preview_rejects_deposit_without_cash_row_when_expenses_disabled(
+		self, meta, settings, expenses, _cash_row, _deposits
+	):
+		meta.return_value.has_field.return_value = True
+		settings.return_value = SimpleNamespace(
+			enable_cashier_expense_workflow=1,
+			enable_cashier_expense_pos_integration=0,
+			include_cashier_expenses_in_pos_closing=0,
+		)
+		payload = {
+			"pos_opening_shift": "OPEN-1",
+			"pos_profile": "POS-1",
+			"payment_reconciliation": [],
+		}
+		with self.assertRaises(frappe.ValidationError):
+			apply_retailedge_cashier_expenses_to_closing_data(payload)
+		expenses.assert_not_called()
+
+
 if __name__ == "__main__":
 	unittest.main()
