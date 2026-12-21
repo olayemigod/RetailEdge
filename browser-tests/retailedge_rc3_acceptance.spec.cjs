@@ -672,3 +672,77 @@ test("RC3 representative Home remains usable at narrow width", async ({ browser 
 		await context.close();
 	}
 });
+
+test("RC3 payment analysis and invoice register reconcile actual split tender by mode", async ({ browser }) => {
+	if (
+		process.env.RETAILEDGE_CASHIER_POSTING_QA !== "ephemeral-ci-only"
+		|| new URL(BASE_URL).hostname !== "retail-browser.localhost"
+	) {
+		test.skip(true, "Split tender fixture is restricted to the disposable CI site.");
+	}
+	const mode = "RetailEdge Browser Split Tender";
+	const { context, page } = await newPersona(browser, USERS.manager);
+	try {
+		const metadata = await apiGet(context, "retailedge.payment_settlement_analysis.get_payment_settlement_context");
+		expect(metadata.response.ok(), metadata.text).toBeTruthy();
+		const defaults = metadata.payload.message.default_filters;
+		const filters = {
+			company: COMPANY, branch: LAGOS, from_date: defaults.from_date, to_date: defaults.to_date,
+			mode_of_payment: mode, group_by: "Payment Document",
+		};
+		const report = await apiGet(context, "retailedge.payment_settlement_analysis.get_payment_settlement_analysis", {
+			filters: JSON.stringify(filters),
+		});
+		expect(report.response.ok(), report.text).toBeTruthy();
+		const rows = report.payload.message.rows;
+		expect(rows).toHaveLength(1);
+		expect(rows[0].group_key).toMatch(/^Sales Invoice:/);
+		expect(Number(rows[0].invoice_tender_net)).toBeCloseTo(750, 2);
+		expect(Number(rows[0].money_in)).toBeCloseTo(750, 2);
+		expect(Number(rows[0].payment_entry_count)).toBe(0);
+		const invoice = rows[0].group_key.slice("Sales Invoice:".length);
+
+		const register = await apiGet(context, "retailedge.sales_reporting.get_sales_invoice_register", {
+			filters: JSON.stringify(filters),
+		});
+		expect(register.response.ok(), register.text).toBeTruthy();
+		expect(register.payload.message.rows).toHaveLength(1);
+		const row = register.payload.message.rows[0];
+		expect(row.invoice).toBe(invoice);
+		expect(Number(row.grand_total)).toBeCloseTo(2500, 2);
+		expect(Number(row.matching_payment_amount)).toBeCloseTo(750, 2);
+		expect(row.payment_methods).toContain(mode);
+		expect(row.payment_methods).toContain("RetailEdge Browser Cash Receipt");
+
+		for (const [key, expected] of [
+			["payment-settlement-analysis", rows],
+			["sales-invoice-register", register.payload.message.rows],
+		]) {
+			const exported = await apiGet(context, "retailedge.reporting_actions.get_report_export_data", {
+				report_key: key, filters: JSON.stringify(filters),
+			});
+			expect(exported.response.ok(), exported.text).toBeTruthy();
+			expect(exported.payload.message.rows).toEqual(expected);
+		}
+
+		await openProductPage(page, "payment-settlement-analysis", "Payment & Settlement Analysis");
+		await expect(page.getByText(mode, { exact: true }).last()).toBeVisible({ timeout: 25_000 });
+		await page.screenshot({ path: test.info().outputPath("payment-settlement-real-tender.png") });
+
+		await openProductPage(page, "sales-invoice-register", "Sales Invoice Register");
+		await expect(page.getByText(invoice, { exact: true }).last()).toBeVisible({ timeout: 25_000 });
+		await page.screenshot({ path: test.info().outputPath("invoice-register-real-tender.png") });
+
+		const denied = await newPersona(browser, USERS.cashier);
+		try {
+			const direct = await apiGet(denied.context, "retailedge.payment_settlement_analysis.get_payment_settlement_analysis", {
+				filters: JSON.stringify(filters),
+			});
+			expect(direct.response.ok()).toBeFalsy();
+		} finally {
+			await denied.context.close();
+		}
+	} finally {
+		await context.close();
+	}
+});

@@ -28,6 +28,7 @@ CASHIER_USER = "browser-cashier@example.com"
 CASHIER_UNFINISHED_MARKER = "RetailEdge browser cashier unfinished sale fixture"
 CASHIER_RECEIPT_MARKER = "RetailEdge browser cashier unpaid receipt fixture"
 CASHIER_TEST_MODE = "RetailEdge Browser Cash Receipt"
+REPORT_TENDER_MODE = "RetailEdge Browser Split Tender"
 SECOND_ITEM = "RE-UPGRADE-SERVICE-SECOND"
 
 EXTRA_PERSONAS = {
@@ -347,7 +348,7 @@ def _ensure_cashier_receivable_invoice(branch_name: str) -> str:
 	return str(invoice.name)
 
 
-def _ensure_cashier_test_mode() -> str:
+def _ensure_cashier_test_mode(mode_name: str = CASHIER_TEST_MODE) -> str:
 	"""CI-only cash mode bound to a real native Company cash ledger account.
 
 	This helper runs exclusively inside the browser-persona fixture on an
@@ -360,18 +361,18 @@ def _ensure_cashier_test_mode() -> str:
 	)
 	if not cash_account:
 		frappe.throw(f"Browser receipt fixture: no enabled Cash ledger account in {COMPANY}.")
-	if frappe.db.exists("Mode of Payment", CASHIER_TEST_MODE):
-		mode = frappe.get_doc("Mode of Payment", CASHIER_TEST_MODE)
+	if frappe.db.exists("Mode of Payment", mode_name):
+		mode = frappe.get_doc("Mode of Payment", mode_name)
 	else:
 		mode = frappe.get_doc(
 		{
 			"doctype": "Mode of Payment",
-			"mode_of_payment": CASHIER_TEST_MODE,
+			"mode_of_payment": mode_name,
 			"type": "Cash",
 			"enabled": 1,
 		}
 		)
-	changed = bool(not mode.name or not frappe.db.exists("Mode of Payment", CASHIER_TEST_MODE))
+	changed = bool(not mode.name or not frappe.db.exists("Mode of Payment", mode_name))
 	if int(mode.enabled or 0) != 1:
 		mode.enabled = 1
 		changed = True
@@ -390,7 +391,46 @@ def _ensure_cashier_test_mode() -> str:
 			mode.insert(ignore_permissions=True)
 		else:
 			mode.save(ignore_permissions=True)
-	return CASHIER_TEST_MODE
+	return mode_name
+
+
+def _ensure_report_tender_invoice(branch_name: str) -> str:
+	"""Create a genuine submitted split-payment invoice in the disposable browser site."""
+	marker = f"RetailEdge browser split tender: {branch_name}"
+	if existing := frappe.db.get_value(
+		"Sales Invoice",
+		{"company": COMPANY, "remarks": marker, "retailedge_branch": branch_name, "docstatus": 1},
+		"name",
+	):
+		return str(existing)
+
+	_ensure_cashier_test_mode(REPORT_TENDER_MODE)
+	_ensure_cashier_test_mode()
+	account = frappe.db.get_value(
+		"Mode of Payment Account",
+		{"parent": REPORT_TENDER_MODE, "company": COMPANY},
+		"default_account",
+	)
+	values = _sales_invoice_values(branch_name, marker)
+	values.update(
+		is_pos=1,
+		is_created_using_pos=0,
+		account_for_change_amount=account,
+		payments=[
+			{"mode_of_payment": REPORT_TENDER_MODE, "account": account, "amount": 750},
+			{"mode_of_payment": CASHIER_TEST_MODE, "account": account, "amount": 1750},
+		],
+	)
+	invoice = frappe.get_doc(values)
+	if invoice.meta.has_field("branch"):
+		invoice.branch = branch_name
+	invoice.flags.ignore_pos_profile = True
+	invoice.flags.ignore_permissions = True
+	invoice.insert(ignore_permissions=True)
+	invoice.submit()
+	if invoice.docstatus != 1 or invoice.paid_amount != 2500 or invoice.outstanding_amount:
+		frappe.throw("The browser split-payment invoice did not submit with the expected settlement.")
+	return str(invoice.name)
 
 
 def _ensure_expense_category() -> str:
@@ -504,6 +544,12 @@ def seed_rc3_personas() -> dict:
 	cashier_unfinished_sale = _ensure_cashier_unfinished_sale(BRANCHES[0])
 	cashier_receivable_invoice = _ensure_cashier_receivable_invoice(BRANCHES[0])
 	cashier_receipt_mode = _ensure_cashier_test_mode()
+	report_tender_invoices = {}
+	if frappe.local.site == "retail-browser.localhost" and frappe.conf.allow_tests:
+		report_tender_invoices = {
+			branch_name: _ensure_report_tender_invoice(branch_name)
+			for branch_name in (BRANCHES[0], BRANCHES[2])
+		}
 	branch_cashier_expenses = {
 		branch_name: _ensure_branch_cashier_expense(branch_name) for branch_name in (BRANCHES[0], BRANCHES[1])
 	}
@@ -519,6 +565,7 @@ def seed_rc3_personas() -> dict:
 		"cashier_unfinished_sale": cashier_unfinished_sale,
 		"cashier_receivable_invoice": cashier_receivable_invoice,
 		"cashier_receipt_mode": cashier_receipt_mode,
+		"report_tender_invoices": report_tender_invoices,
 		"branch_cashier_expenses": branch_cashier_expenses,
 		"extra_users": {email: list(roles) for email, (_name, roles) in EXTRA_PERSONAS.items()},
 		"active_assignments": {
