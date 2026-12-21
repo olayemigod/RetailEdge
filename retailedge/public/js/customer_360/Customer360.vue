@@ -115,13 +115,13 @@
 					<h3>Recent Invoices</h3>
 					<div class="customer-360-table-wrap">
 						<table class="customer-360-table">
-							<thead><tr><th>Invoice</th><th>Date</th><th>Type</th><th>Net Amount</th><th>Outstanding</th><th>Status</th></tr></thead>
+							<thead><tr><th>Invoice</th><th>Date</th><th>Type</th><th>Net Amount</th><th>Outstanding</th><th>Status</th><th>Payment Methods</th><th>Payment Status</th></tr></thead>
 							<tbody>
 								<tr v-for="row in data.recent_invoices || []" :key="row.invoice">
 									<td><button v-if="canUseNativeDesk" class="customer-360-link" type="button" @click="openDoc('Sales Invoice', row.invoice)">{{ row.invoice }}</button><span v-else>{{ row.invoice }}</span></td>
-									<td>{{ formatDate(row.posting_date) }}</td><td>{{ row.type }}</td><td>{{ formatCurrency(row.net_amount) }}</td><td>{{ formatCurrency(row.outstanding) }}</td><td>{{ row.status || "—" }}</td>
+									<td>{{ formatDate(row.posting_date) }}</td><td>{{ row.type }}</td><td>{{ formatCurrency(row.net_amount) }}</td><td>{{ formatCurrency(row.outstanding) }}</td><td>{{ row.status || "—" }}</td><td>{{ row.payment_methods || "—" }}</td><td>{{ row.payment_status || "—" }}</td>
 								</tr>
-								<tr v-if="!(data.recent_invoices || []).length"><td colspan="6">No submitted invoices in this period.</td></tr>
+								<tr v-if="!(data.recent_invoices || []).length"><td colspan="8">No submitted invoices in this period.</td></tr>
 							</tbody>
 						</table>
 					</div>

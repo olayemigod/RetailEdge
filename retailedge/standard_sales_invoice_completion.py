@@ -3,9 +3,11 @@ from __future__ import annotations
 from typing import Any
 
 import frappe
+from erpnext.accounts.doctype.sales_invoice.sales_invoice import (
+	make_sales_return as erpnext_make_sales_return,
+)
 from frappe import _
 from frappe.utils import cint, flt, get_datetime, getdate
-from erpnext.accounts.doctype.sales_invoice.sales_invoice import make_sales_return as erpnext_make_sales_return
 
 from retailedge.guided_entry_context import resolve_branch_warehouse_selection
 from retailedge.guided_pricing import resolve_price_list_context, resolve_sales_item_pricing
@@ -21,7 +23,6 @@ from retailedge.professional_selling import (
 )
 from retailedge.workflow_actions import apply_document_workflow_action
 from retailedge.workflow_readiness import get_workflow_readiness
-
 
 SALES_INVOICE_DOCTYPE = "Sales Invoice"
 DELIVERY_NOTE_DOCTYPE = "Delivery Note"
@@ -79,9 +80,9 @@ def _validate_invoice_context(doc) -> tuple[str, str]:
 	operating_branch = _clean(operating.get("branch"))
 	if operating_company and operating_company != company:
 		frappe.throw(
-			_("Sales Invoice {0} belongs to another Company. Change Operating Context before completing it.").format(
-				doc.name
-			),
+			_(
+				"Sales Invoice {0} belongs to another Company. Change Operating Context before completing it."
+			).format(doc.name),
 			frappe.PermissionError,
 		)
 	if operating_branch and invoice_branch and operating_branch != invoice_branch:
@@ -106,7 +107,11 @@ def _standard_invoice_blockers(
 	is_return = bool(cint(doc.get("is_return")) or _clean(doc.get("return_against")))
 	if source_mode == SOURCE_MODE_SALES_RETURN:
 		if not cint(doc.get("is_return")) or not _clean(doc.get("return_against")):
-			blockers.append(_("Sales Return completion requires a Return / Credit Note draft linked to its source Sales Invoice."))
+			blockers.append(
+				_(
+					"Sales Return completion requires a Return / Credit Note draft linked to its source Sales Invoice."
+				)
+			)
 	elif is_return:
 		blockers.append(_("Return / Credit Note completion requires the governed Sales Return workflow."))
 	if cint(doc.get("is_pos")):
@@ -129,7 +134,9 @@ def _standard_invoice_blockers(
 	if include_date_validation and posting_date and due_date:
 		try:
 			if getdate(due_date) < getdate(posting_date):
-				blockers.append(_("Due Date cannot be before Posting Date. Edit the draft dates before completing."))
+				blockers.append(
+					_("Due Date cannot be before Posting Date. Edit the draft dates before completing.")
+				)
 		except Exception:
 			blockers.append(_("Sales Invoice Posting Date or Due Date is invalid."))
 
@@ -157,11 +164,7 @@ def _validate_sales_item_access(doc) -> list[str]:
 
 
 def _reference_names(doc, fieldname: str) -> set[str]:
-	return {
-		_clean(row.get(fieldname))
-		for row in list(doc.get("items") or [])
-		if _clean(row.get(fieldname))
-	}
+	return {_clean(row.get(fieldname)) for row in list(doc.get("items") or []) if _clean(row.get(fieldname))}
 
 
 def _validate_source_context(
@@ -269,7 +272,9 @@ def _validate_sales_return_context(doc, *, company: str, invoice_branch: str) ->
 	if cint(source.docstatus) != 1:
 		blockers.append(_("Source Sales Invoice {0} is not submitted.").format(source_name))
 	if cint(source.get("is_return")):
-		blockers.append(_("Create the Return / Credit Note from the original Sales Invoice, not from another return."))
+		blockers.append(
+			_("Create the Return / Credit Note from the original Sales Invoice, not from another return.")
+		)
 	if cint(source.get("is_consolidated")):
 		blockers.append(_("Consolidated POS Sales Invoice returns require the native POS return workflow."))
 	if _clean(source.get("company")) != company:
@@ -287,7 +292,9 @@ def _validate_sales_return_context(doc, *, company: str, invoice_branch: str) ->
 
 	rows = list(doc.get("items") or [])
 	if any(flt(row.get("qty")) >= 0 for row in rows):
-		blockers.append(_("Standard Sales Return completion requires negative return quantities on every item row."))
+		blockers.append(
+			_("Standard Sales Return completion requires negative return quantities on every item row.")
+		)
 
 	if cint(doc.docstatus) == 0:
 		try:
@@ -299,10 +306,14 @@ def _validate_sales_return_context(doc, *, company: str, invoice_branch: str) ->
 			if not cint(canonical.get("is_return")) or _clean(canonical.get("return_against")) != source.name:
 				blockers.append(_("The source Sales Return linkage no longer matches this draft."))
 			if bool(cint(canonical.get("update_stock"))) != bool(cint(doc.get("update_stock"))):
-				blockers.append(_("Return / Credit Note Update Stock no longer matches the source Sales Return mapping."))
+				blockers.append(
+					_("Return / Credit Note Update Stock no longer matches the source Sales Return mapping.")
+				)
 			if _return_item_signature(rows) != _return_item_signature(list(canonical.get("items") or [])):
 				blockers.append(
-					_("This Return / Credit Note no longer matches the remaining return quantities from the source invoice. Use advanced review for a partial or customised return.")
+					_(
+						"This Return / Credit Note no longer matches the remaining return quantities from the source invoice. Use advanced review for a partial or customised return."
+					)
 				)
 
 	return {
@@ -348,9 +359,7 @@ def _validate_stock_context(
 		)
 
 	if list(doc.get("packed_items") or []):
-		blockers.append(
-			_("Product Bundle / packed-item stock posting requires advanced review.")
-		)
+		blockers.append(_("Product Bundle / packed-item stock posting requires advanced review."))
 
 	resolved_branches: set[str] = set()
 	for row in list(doc.get("items") or []):
@@ -369,15 +378,9 @@ def _validate_stock_context(
 			)
 
 		_assert_read("Warehouse", warehouse)
-		warehouse_company = _clean(
-			frappe.db.get_value("Warehouse", warehouse, "company")
-		)
+		warehouse_company = _clean(frappe.db.get_value("Warehouse", warehouse, "company"))
 		if warehouse_company and warehouse_company != company:
-			blockers.append(
-				_("Warehouse {0} does not belong to Company {1}.").format(
-					warehouse, company
-				)
-			)
+			blockers.append(_("Warehouse {0} does not belong to Company {1}.").format(warehouse, company))
 			continue
 
 		try:
@@ -406,9 +409,7 @@ def _validate_stock_context(
 		resolved_branches.add(warehouse_branch)
 
 	if len(resolved_branches) > 1:
-		blockers.append(
-			_("The Sales Invoice spans Warehouses from multiple operational Branches.")
-		)
+		blockers.append(_("The Sales Invoice spans Warehouses from multiple operational Branches."))
 
 	warehouse_branch = next(iter(resolved_branches), "") if len(resolved_branches) == 1 else ""
 	effective_branch = invoice_branch or source_branch or warehouse_branch
@@ -474,7 +475,9 @@ def _build_preview(doc, *, source_mode: str = SOURCE_MODE_STANDARD) -> dict[str,
 	edit_blockers = _standard_invoice_blockers(doc, include_date_validation=False, source_mode=source_mode)
 	edit_blockers.extend(source_context["blockers"])
 	if source_mode == SOURCE_MODE_SALES_RETURN:
-		edit_blockers.append(_("Sales Return quantities must remain aligned with the source invoice return mapping."))
+		edit_blockers.append(
+			_("Sales Return quantities must remain aligned with the source invoice return mapping.")
+		)
 	edit_blockers.extend(stock_context["blockers"])
 	edit_blockers = list(dict.fromkeys(edit_blockers))
 
@@ -494,7 +497,11 @@ def _build_preview(doc, *, source_mode: str = SOURCE_MODE_STANDARD) -> dict[str,
 	default_warehouse = _clean(doc.get("set_warehouse"))
 	if not default_warehouse:
 		default_warehouse = next(
-			(_clean(row.get("warehouse")) for row in list(doc.get("items") or []) if _clean(row.get("warehouse"))),
+			(
+				_clean(row.get("warehouse"))
+				for row in list(doc.get("items") or [])
+				if _clean(row.get("warehouse"))
+			),
 			"",
 		)
 
@@ -544,8 +551,7 @@ def _build_preview(doc, *, source_mode: str = SOURCE_MODE_STANDARD) -> dict[str,
 			and frappe.has_permission(SALES_INVOICE_DOCTYPE, "write", doc=doc)
 		),
 		"can_edit_update_stock": bool(
-			cint(doc.docstatus) == 0
-			and frappe.has_permission(SALES_INVOICE_DOCTYPE, "write", doc=doc)
+			cint(doc.docstatus) == 0 and frappe.has_permission(SALES_INVOICE_DOCTYPE, "write", doc=doc)
 		),
 		"update_stock": bool(cint(doc.get("update_stock"))),
 		"completion_mode": stock_context["mode"],
@@ -556,17 +562,9 @@ def _build_preview(doc, *, source_mode: str = SOURCE_MODE_STANDARD) -> dict[str,
 		"items": _item_summary(doc),
 		"editable_items": editable_items(doc),
 		"blockers": blockers,
-		"can_submit": bool(
-			not blockers
-			and not workflow_controlled
-			and cint(doc.docstatus) == 0
-		),
+		"can_submit": bool(not blockers and not workflow_controlled and cint(doc.docstatus) == 0),
 		"workflow_readiness": workflow_readiness,
-		"workflow_eligible": bool(
-			workflow_controlled
-			and not blockers
-			and cint(doc.docstatus) == 0
-		),
+		"workflow_eligible": bool(workflow_controlled and not blockers and cint(doc.docstatus) == 0),
 		"persistence": "none",
 		"source_of_truth": "ERPNext",
 		"route": f"/app/sales-invoice/{doc.name}",
@@ -652,7 +650,11 @@ def get_standard_sales_invoice_completion_preview(
 ) -> dict[str, Any]:
 	"""Return a persistence-free completion review for one governed Sales Invoice."""
 	doc = _get_sales_invoice(name)
-	return _build_preview(doc, source_mode=source_mode)
+	preview = _build_preview(doc, source_mode=source_mode)
+	from retailedge.invoice_payment_summary import invoice_payment_summaries
+
+	preview["payment_summary"] = invoice_payment_summaries([doc])[doc.name]
+	return preview
 
 
 @frappe.whitelist()
@@ -667,7 +669,9 @@ def get_standard_sales_invoice_completion_item_pricing(
 	doc = _get_sales_invoice(name)
 	company, branch = _validate_invoice_context(doc)
 	if cint(doc.docstatus) != 0 or not frappe.has_permission(SALES_INVOICE_DOCTYPE, "write", doc=doc):
-		frappe.throw(_("Only editable draft Sales Invoices can price additional items here."), frappe.PermissionError)
+		frappe.throw(
+			_("Only editable draft Sales Invoices can price additional items here."), frappe.PermissionError
+		)
 	item_code = _clean(item_code)
 	_assert_read("Item", item_code)
 	warehouse = _clean(warehouse or doc.get("set_warehouse"))
@@ -799,7 +803,10 @@ def update_standard_sales_invoice_dates(
 	_assert_expected_modified(doc, expected_modified)
 	_validate_invoice_context(doc)
 	if cint(doc.get("is_return")) or _clean(doc.get("return_against")):
-		frappe.throw(_("Return / Credit Note dates remain owned by the governed Sales Return workflow."), frappe.ValidationError)
+		frappe.throw(
+			_("Return / Credit Note dates remain owned by the governed Sales Return workflow."),
+			frappe.ValidationError,
+		)
 	if cint(doc.docstatus) != 0:
 		frappe.throw(_("Only draft Sales Invoices can have dates edited here."), frappe.ValidationError)
 	if not frappe.has_permission(SALES_INVOICE_DOCTYPE, "write", doc=doc):
@@ -893,7 +900,11 @@ def submit_standard_sales_invoice(
 	# source billing status and Stock Ledger/valuation when update_stock is enabled.
 	doc.submit()
 	if cint(doc.docstatus) != 1:
-		frappe.throw(_("Sales Invoice {0} was not submitted. Refresh and review the document before retrying.").format(name))
+		frappe.throw(
+			_("Sales Invoice {0} was not submitted. Refresh and review the document before retrying.").format(
+				name
+			)
+		)
 	doc.reload()
 	return {
 		"doctype": SALES_INVOICE_DOCTYPE,
@@ -969,9 +980,15 @@ def apply_standard_sales_invoice_workflow_action(
 
 	if source_mode == SOURCE_MODE_SALES_RETURN:
 		source = frappe.get_doc(SALES_INVOICE_DOCTYPE, source_context["source_name"])
-		previous_update_outstanding = cint(doc.get("update_outstanding_for_self")) if doc.meta.has_field("update_outstanding_for_self") else 0
+		previous_update_outstanding = (
+			cint(doc.get("update_outstanding_for_self"))
+			if doc.meta.has_field("update_outstanding_for_self")
+			else 0
+		)
 		policy = apply_sales_return_outstanding_policy(source, doc)
-		if doc.meta.has_field("update_outstanding_for_self") and previous_update_outstanding != cint(policy["update_outstanding_for_self"]):
+		if doc.meta.has_field("update_outstanding_for_self") and previous_update_outstanding != cint(
+			policy["update_outstanding_for_self"]
+		):
 			doc.save()
 			doc.reload()
 			expected_modified = _clean(doc.get("modified"))

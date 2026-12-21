@@ -62,7 +62,8 @@
 						</div>
 						<div class="edge-portal-row-value">
 							{% if row.grand_total %}{{ frappe.utils.fmt_money(row.grand_total, currency=row.currency or None) }}{% elif row.project_name %}{{ row.percent_complete or 0 }}%{% elif row.percent_complete %}{{ row.percent_complete }}%{% endif %}
-							{% if row.outstanding_amount %}<small>Outstanding {{ frappe.utils.fmt_money(row.outstanding_amount, currency=row.currency or None) }}</small>{% endif %}
+							{% if row.payment_status %}<small>{{ row.payment_status }}{% if row.payment_methods %} · {{ row.payment_methods }}{% endif %}</small>{% endif %}
+							{% if row.outstanding_amount %}<small>Outstanding {{ frappe.utils.fmt_money(row.outstanding_amount, currency=row.outstanding_currency or row.currency or None) }}</small>{% endif %}
 						</div>
 					</a>
 					{% if row.download_url or row.can_pay_online or row.can_respond_to_quotation or row.can_message_quotation or row.project_updates_url %}

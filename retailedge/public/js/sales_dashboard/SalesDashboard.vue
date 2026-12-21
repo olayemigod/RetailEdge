@@ -53,11 +53,11 @@
 					<div v-if="recentInvoices.length" class="sales-list">
 						<template v-for="row in recentInvoices" :key="row.invoice">
 							<button v-if="nativeFallbackEnabled" type="button" class="sales-list-row" @click="openInvoice(row.invoice)">
-								<span><strong>{{ row.invoice }}</strong><small>{{ row.customer_name || row.customer }} · {{ formatDate(row.posting_date) }}</small></span>
+								<span><strong>{{ row.invoice }}</strong><small>{{ row.customer_name || row.customer }} · {{ formatDate(row.posting_date) }}</small><small>{{ row.payment_methods || "—" }} · {{ row.payment_status || "—" }}</small></span>
 								<strong>{{ formatCurrency(row.grand_total) }}</strong>
 							</button>
 							<div v-else class="sales-list-row sales-list-row--static">
-								<span><strong>{{ row.invoice }}</strong><small>{{ row.customer_name || row.customer }} · {{ formatDate(row.posting_date) }}</small></span>
+								<span><strong>{{ row.invoice }}</strong><small>{{ row.customer_name || row.customer }} · {{ formatDate(row.posting_date) }}</small><small>{{ row.payment_methods || "—" }} · {{ row.payment_status || "—" }}</small></span>
 								<strong>{{ formatCurrency(row.grand_total) }}</strong>
 							</div>
 						</template>

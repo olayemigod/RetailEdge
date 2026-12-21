@@ -154,17 +154,21 @@
 					<div v-if="recentActivity.length" class="cashier-work-table-wrap">
 						<table class="cashier-work-table">
 							<thead>
-								<tr><th>Time</th><th>Reference</th><th>Type</th><th>Customer</th><th>Total</th><th>Paid</th><th>Outstanding</th><th>Status</th></tr>
+								<tr><th>Time</th><th>Reference</th><th>Type</th><th>Customer</th><th>Total</th><th>Paid</th><th>Outstanding</th><th>Payment</th><th>Status</th></tr>
 							</thead>
 							<tbody>
-								<tr v-for="row in recentActivity" :key="row.reference">
+								<tr v-for="row in recentActivity" :key="`${row.doctype}:${row.reference}`">
 									<td>{{ timeLabel(row.posting_time) }}</td>
-									<td>{{ row.reference }}</td>
+									<td>
+										<button type="button" class="edge-link-button cashier-work-reference" @click="invoiceReference = { name: row.reference, doctype: row.doctype }">{{ row.reference }}</button>
+										<small class="cashier-work-mobile-payment">{{ row.payment_methods || "—" }} · {{ row.payment_status }}</small>
+									</td>
 									<td><span class="cashier-work-type" :class="{ 'is-return': row.type === 'Return' }">{{ row.type }}</span></td>
 									<td>{{ row.customer || "—" }}</td>
 									<td>{{ money(row.total) }}</td>
 									<td>{{ money(row.paid_amount) }}</td>
-									<td>{{ money(row.outstanding_amount) }}</td>
+									<td>{{ row.outstanding_amount == null ? "Unavailable" : money(row.outstanding_amount) }}</td>
+									<td class="cashier-work-payment-cell"><strong>{{ row.payment_status }}</strong><small>{{ row.payment_methods || "—" }}</small></td>
 									<td>{{ row.status || "Submitted" }}</td>
 								</tr>
 							</tbody>
@@ -178,14 +182,16 @@
 				</section>
 			</template>
 		</div>
+		<CashierInvoiceDetails v-if="invoiceReference" :key="`${invoiceReference.doctype}:${invoiceReference.name}`" :reference="invoiceReference" @close="invoiceReference = null" />
 		<SimpleCashDepositDialog v-if="depositOpen" :open="true" :own-shift="true" :expected-shift="depositShift" @close="depositOpen = false" @saved="depositSaved" />
 	</EdgeAppShell>
 </template>
 
 <script>
+import CashierInvoiceDetails from "./CashierInvoiceDetails.vue";
 import SimpleCashDepositDialog from "../retailedge_business_hub/SimpleCashDepositDialog.vue";
 
-const REQUIRED_COMPONENTS = ["EdgeAppShell", "EdgeInput"];
+const REQUIRED_COMPONENTS = ["EdgeAppShell", "EdgeInput", "EdgeModal", "EdgeLoadingState", "EdgeStatusBadge"];
 const DEFAULT_PRODUCT_LOGO = "/assets/retailedge/images/processedge_retail/processedge-retail-mark.svg";
 
 function runtimeComponents() {
@@ -210,7 +216,7 @@ function shellIdentity() {
 
 export default {
 	name: "CashierMyWork",
-	components: { SimpleCashDepositDialog, ...Object.fromEntries(REQUIRED_COMPONENTS.map((name) => [name, runtimeComponents()[name]])) },
+	components: { CashierInvoiceDetails, SimpleCashDepositDialog, ...Object.fromEntries(REQUIRED_COMPONENTS.map((name) => [name, runtimeComponents()[name]])) },
 	data() {
 		return {
 			edgeUIValid: true,
@@ -229,6 +235,7 @@ export default {
 			summary: {},
 			shift: {},
 			depositOpen: false,
+			invoiceReference: null,
 			depositScope: {},
 			depositShift: "",
 			loadVersion: 0,
@@ -276,6 +283,7 @@ export default {
 	},
 	methods: {
 		async load() {
+			this.invoiceReference = null;
 			const version = ++this.loadVersion;
 			this.depositScope = {};
 			this.depositShift = "";
@@ -423,8 +431,13 @@ export default {
 .cashier-work-metrics > div, .cashier-work-payment-list > div { display: flex; justify-content: space-between; gap: .75rem; padding: .75rem; border: 1px solid var(--border-color); border-radius: var(--border-radius, 8px); }
 .cashier-work-payment-list { display: grid; gap: .55rem; margin-top: 1rem; }
 .cashier-work-table-wrap { overflow-x: auto; margin-top: 1rem; }
+.cashier-work-reference { padding: 0; border: 0; background: transparent; color: var(--edge-color-brand-700, var(--primary)); text-decoration: underline; font-weight: 600; }
+.cashier-work-mobile-payment { display: none; }
+@media (max-width: 720px) { .cashier-work-mobile-payment { display: block; max-width: 12rem; white-space: normal; color: var(--text-muted); } }
 .cashier-work-table { width: 100%; border-collapse: collapse; }
-.cashier-work-table th, .cashier-work-table td { padding: .7rem; text-align: left; white-space: nowrap; border-bottom: 1px solid var(--border-color); }
+.cashier-work-table th, .cashier-work-table td { padding: .55rem; text-align: left; white-space: nowrap; border-bottom: 1px solid var(--border-color); }
+.cashier-work-table .cashier-work-payment-cell { white-space: normal; min-width: 9rem; }
+.cashier-work-payment-cell small { display: block; color: var(--text-muted); }
 .cashier-work-table th { color: var(--text-muted); font-size: .78rem; font-weight: 600; }
 .cashier-work-empty { display: grid; justify-items: start; gap: .5rem; padding: 1.5rem 0 .5rem; color: var(--text-muted); }
 .cashier-work-empty.compact { padding: 1rem 0 0; }

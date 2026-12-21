@@ -60,13 +60,15 @@
 		/>
 
 		<div v-else class="selling-record-table-wrap">
-			<table class="selling-record-table">
+			<table class="selling-record-table" :class="{ 'selling-record-table--invoice': activeKey === 'sales-invoice' }">
 				<thead>
 					<tr>
 						<th scope="col">Document</th>
 						<th scope="col">Customer</th>
 						<th scope="col">Date</th>
 						<th scope="col">Status</th>
+						<th v-if="activeKey === 'sales-invoice'" scope="col">Payment Methods</th>
+						<th v-if="activeKey === 'sales-invoice'" scope="col">Payment Status</th>
 						<th scope="col" class="amount-column">Total</th>
 						<th scope="col" class="actions-column">Actions</th>
 					</tr>
@@ -81,6 +83,8 @@
 						<td>
 							<EdgeStatusBadge :status="statusValue(row)" />
 						</td>
+						<td v-if="activeKey === 'sales-invoice'">{{ row.payment_methods || "—" }}</td>
+						<td v-if="activeKey === 'sales-invoice'">{{ row.payment_status || "—" }}</td>
 						<td class="amount-column">
 							<span :title="formatAmount(row, false)">{{ formatAmount(row, true) }}</span>
 						</td>
@@ -456,6 +460,7 @@ export default {
 .selling-record-period-filter { min-width:0; width:100%; }
 .selling-record-table-wrap { width:100%; overflow-x:auto; border:1px solid var(--edge-color-border,var(--border-color)); border-radius:.7rem; background:var(--edge-color-surface,var(--card-bg)); }
 .selling-record-table { width:100%; min-width:58rem; border-collapse:collapse; table-layout:fixed; }
+.selling-record-table--invoice { min-width: 72rem; }
 .selling-record-table th,.selling-record-table td { padding:.75rem .8rem; border-bottom:1px solid var(--edge-color-border,var(--border-color)); text-align:left; vertical-align:middle; }
 .selling-record-table th { background:var(--edge-color-surface-muted,var(--control-bg)); color:var(--edge-color-ink-500,var(--text-muted)); font-size:.72rem; font-weight:700; letter-spacing:.035em; text-transform:uppercase; }
 .selling-record-table tbody tr:last-child td { border-bottom:0; }

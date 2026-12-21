@@ -232,6 +232,14 @@ def _build_customer_receivables_dataset(filters: frappe._dict) -> dict[str, Any]
 			}
 		)
 
+	from retailedge.invoice_payment_summary import payment_columns, summaries_for_authorized_names
+
+	payments = summaries_for_authorized_names([row["invoice"] for row in rows])
+	for row in rows:
+		payment = payments.get(row["invoice"], {})
+		row.update(payment_columns(payment))
+		if payment.get("outstanding_company_amount") is not None:
+			row["outstanding"] = payment["outstanding_company_amount"]
 	collections = enrich_receivable_rows(rows, company=filters.company)
 	rows = collections["rows"]
 	collection_meta = collections["metadata"]
@@ -606,6 +614,8 @@ def _columns(currency: str) -> list[dict[str, Any]]:
 		{"fieldname": "overdue_days", "label": _("Days Overdue"), "fieldtype": "Int"},
 		{"fieldname": "ageing_bucket", "label": _("Age"), "fieldtype": "Data"},
 		{"fieldname": "status", "label": _("Status"), "fieldtype": "Data"},
+		{"fieldname": "payment_methods", "label": _("Payment Methods"), "fieldtype": "Data"},
+		{"fieldname": "payment_status", "label": _("Payment Status"), "fieldtype": "Data"},
 		{
 			"fieldname": "payment_request",
 			"label": _("Payment Request"),

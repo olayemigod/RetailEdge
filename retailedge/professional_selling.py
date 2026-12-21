@@ -29,7 +29,6 @@ from retailedge.operating_context import (
 )
 from retailedge.quotation_invoice_conversion import get_quotation_conversion
 
-
 MAX_LINK_RESULTS = 20
 SELLING_DOCUMENTS: tuple[dict[str, Any], ...] = (
 	{
@@ -91,9 +90,8 @@ _LIST_DOCUMENTS: dict[str, dict[str, Any]] = {
 
 def get_selling_document_definition(value: str) -> dict[str, Any]:
 	key = str(value or "").strip()
-	definition = (
-		_LIST_DOCUMENTS.get(key)
-		or next((row for row in _LIST_DOCUMENTS.values() if row.get("doctype") == key), None)
+	definition = _LIST_DOCUMENTS.get(key) or next(
+		(row for row in _LIST_DOCUMENTS.values() if row.get("doctype") == key), None
 	)
 	if not definition:
 		frappe.throw(_("Unsupported Professional Selling document: {0}").format(key))
@@ -181,17 +179,10 @@ def _validate_context(
 ) -> tuple[str, str, str]:
 	operating = get_operating_context() or {}
 	company = str(
-		values.get("company")
-		or operating.get("company")
-		or frappe.defaults.get_user_default("Company")
-		or ""
+		values.get("company") or operating.get("company") or frappe.defaults.get_user_default("Company") or ""
 	).strip()
 	branch_supplied = "branch" in values
-	branch = str(
-		values.get("branch")
-		if branch_supplied
-		else (operating.get("branch") or "")
-	).strip()
+	branch = str(values.get("branch") if branch_supplied else (operating.get("branch") or "")).strip()
 	warehouse = str(values.get("warehouse") or "").strip()
 	if not company:
 		frappe.throw(_("Choose an Operating Company before starting a selling document."))
@@ -574,7 +565,6 @@ def _can_open_page(page_name: str) -> bool:
 		return False
 
 
-
 def _readable_linked_documents(
 	parent_doctype: str,
 	child_doctype: str,
@@ -625,7 +615,8 @@ def _readable_parent_linked_documents(
 	rows = frappe.get_list(
 		doctype,
 		filters={fieldname: source_name},
-		fields=["name", "docstatus", "status"] + (["is_return"] if frappe.get_meta(doctype).has_field("is_return") else []),
+		fields=["name", "docstatus", "status"]
+		+ (["is_return"] if frappe.get_meta(doctype).has_field("is_return") else []),
 		order_by="creation asc",
 		limit_page_length=max(1, min(cint(limit) or 5, 20)),
 	)
@@ -743,9 +734,17 @@ def _selling_record_actions(document: str, row: dict[str, Any]) -> list[dict[str
 		downstream = _quotation_downstream_documents(str(row.get("name") or ""))
 		actions.extend(_existing_document_action(target) for target in downstream)
 		has_lineage = bool(downstream)
-		if not has_lineage and _permission("Sales Order", "create") and status not in {"Ordered", "Lost", "Cancelled", "Expired"}:
+		if (
+			not has_lineage
+			and _permission("Sales Order", "create")
+			and status not in {"Ordered", "Lost", "Cancelled", "Expired"}
+		):
 			actions.append({"value": "create-sales-order", "label": _("Create Sales Order")})
-		if not has_lineage and _permission("Sales Invoice", "create") and status not in {"Partially Ordered", "Ordered", "Lost", "Cancelled", "Expired"}:
+		if (
+			not has_lineage
+			and _permission("Sales Invoice", "create")
+			and status not in {"Partially Ordered", "Ordered", "Lost", "Cancelled", "Expired"}
+		):
 			actions.append({"value": "create-sales-invoice", "label": _("Create Sales Invoice")})
 
 	elif document == "sales-order":
@@ -934,9 +933,16 @@ def get_professional_selling_list(
 	)
 	has_more = len(rows) > page_length
 	rows = rows[:page_length]
+	from retailedge.invoice_payment_summary import payment_columns, summaries_for_authorized_names
+
+	payments = (
+		summaries_for_authorized_names([row["name"] for row in rows]) if doctype == "Sales Invoice" else {}
+	)
 	result_rows: list[dict[str, Any]] = []
 	for row in rows:
 		payload = dict(row)
+		if doctype == "Sales Invoice":
+			payload.update(payment_columns(payments.get(row["name"], {})))
 		payload["branch"] = str(payload.get(branch_field) or branch or "").strip() if branch_field else branch
 		payload["actions"] = _selling_record_actions(definition["key"], payload)
 		result_rows.append(payload)
@@ -984,6 +990,7 @@ def _delivery_has_direct_sales_order_billing(delivery) -> bool:
 	)
 	return bool(rows)
 
+
 def _sales_invoice_has_returnable_items(invoice) -> bool:
 	if cint(invoice.docstatus) != 1 or cint(invoice.get("is_return")):
 		return False
@@ -1025,7 +1032,9 @@ def get_professional_selling_record_actions(document: str, name: str) -> dict[st
 	actions = list(row.get("actions") or [])
 	if document == "delivery-note":
 		delivery = frappe.get_doc("Delivery Note", name)
-		invoice_sourced = any(str(row.get("against_sales_invoice") or "").strip() for row in delivery.get("items") or [])
+		invoice_sourced = any(
+			str(row.get("against_sales_invoice") or "").strip() for row in delivery.get("items") or []
+		)
 		direct_order_billing = _delivery_has_direct_sales_order_billing(delivery)
 		if invoice_sourced or direct_order_billing:
 			actions = [action for action in actions if action.get("value") != "create-sales-invoice"]

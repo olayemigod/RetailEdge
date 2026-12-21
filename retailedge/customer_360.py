@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from itertools import pairwise
 from typing import Any
 
 import frappe
@@ -37,7 +38,9 @@ def get_customer_360(filters: dict[str, Any] | str | None = None) -> dict[str, A
 	master = _get_customer_master(customer)
 	headers = _get_permitted_invoice_headers(resolved)
 	period_dataset = _build_customer_sales_dataset(resolved)
-	period_row = next((row for row in period_dataset.get("rows") or [] if row.get("customer") == customer), None)
+	period_row = next(
+		(row for row in period_dataset.get("rows") or [] if row.get("customer") == customer), None
+	)
 	first_purchase = _get_first_purchase_dates(resolved, [customer]).get(customer)
 	latest_purchase = _get_latest_purchase_date(resolved, customer)
 	items = _get_invoice_items([row.name for row in headers], resolved)
@@ -106,7 +109,10 @@ def _get_customer_master(customer: str) -> dict[str, Any]:
 		limit=1,
 	)
 	if not rows:
-		frappe.throw(_("Customer {0} does not exist or is not available to you.").format(customer), frappe.PermissionError)
+		frappe.throw(
+			_("Customer {0} does not exist or is not available to you.").format(customer),
+			frappe.PermissionError,
+		)
 	row = rows[0]
 	return {
 		"name": row.name,
@@ -154,10 +160,7 @@ def _relationship_summary(
 			if not cint(row.get("is_return")) and row.get("posting_date")
 		]
 	)
-	intervals = [
-		date_diff(getdate(current), getdate(previous))
-		for previous, current in zip(purchases, purchases[1:])
-	]
+	intervals = [date_diff(getdate(current), getdate(previous)) for previous, current in pairwise(purchases)]
 	return {
 		"first_purchase_date": first_purchase_date,
 		"last_purchase_date": latest_purchase_date,
@@ -259,8 +262,19 @@ def _recent_invoices(headers: list[frappe._dict]) -> list[dict[str, Any]]:
 				"return_against": row.return_against or "",
 			}
 		)
-	rows.sort(key=lambda row: (str(row.get("posting_date") or ""), str(row.get("invoice") or "")), reverse=True)
-	return rows[:MAX_RECENT_INVOICES]
+	rows.sort(
+		key=lambda row: (str(row.get("posting_date") or ""), str(row.get("invoice") or "")), reverse=True
+	)
+	recent = rows[:MAX_RECENT_INVOICES]
+	from retailedge.invoice_payment_summary import payment_columns, summaries_for_authorized_names
+
+	payments = summaries_for_authorized_names([row["invoice"] for row in recent])
+	for row in recent:
+		payment = payments.get(row["invoice"], {})
+		row.update(payment_columns(payment))
+		if payment.get("outstanding_company_amount") is not None:
+			row["outstanding"] = payment["outstanding_company_amount"]
+	return recent
 
 
 def _customer_receivables(filters: frappe._dict) -> dict[str, Any]:
@@ -281,7 +295,9 @@ def _customer_receivables(filters: frappe._dict) -> dict[str, Any]:
 		bucket_totals[str(row.get("ageing_bucket") or "Current")] += flt(row.get("outstanding"))
 	return {
 		"total_outstanding": sum(flt(row.get("outstanding")) for row in rows),
-		"overdue_outstanding": sum(flt(row.get("outstanding")) for row in rows if cint(row.get("overdue_days")) > 0),
+		"overdue_outstanding": sum(
+			flt(row.get("outstanding")) for row in rows if cint(row.get("overdue_days")) > 0
+		),
 		"open_invoice_count": len(rows),
 		"ageing": dict(bucket_totals),
 		"rows": rows[:MAX_RECENT_INVOICES],

@@ -20,6 +20,8 @@
 					<div><span>Mode</span><strong>{{ preview.update_stock ? "Accounting + Stock" : "Accounting only" }}</strong></div>
 				</div>
 
+				<InvoicePaymentSummary v-if="preview.payment_summary && Number(preview.docstatus) === 1" :summary="preview.payment_summary" />
+
 				<section v-if="preview.can_edit && !completedResult" class="invoice-draft-editor">
 					<div class="invoice-editor-heading">
 						<div>
@@ -179,6 +181,7 @@
 </template>
 
 <script>
+import InvoicePaymentSummary from "../selling/InvoicePaymentSummary.vue";
 import { confirmAboveEdgeModal } from "../retailedge_business_hub/guidedEntryUtils";
 import SalesCommercialSummary from "../selling/SalesCommercialSummary.vue";
 
@@ -211,6 +214,7 @@ function errorMessage(error, fallback) {
 export default {
 	name: "StandardSalesInvoiceCompletionDialog",
 	components: {
+		InvoicePaymentSummary,
 		EdgeModal: runtimeComponents().EdgeModal,
 		EdgeLoadingState: runtimeComponents().EdgeLoadingState,
 		EdgeInput: runtimeComponents().EdgeInput,
