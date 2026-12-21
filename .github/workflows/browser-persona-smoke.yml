@@ -217,6 +217,13 @@ jobs:
             browser-tests/retailedge_professional_commercial_parity.spec.cjs \
             --config=browser-tests/playwright.config.cjs
 
+      - name: Qualify native POS tender consolidation
+        working-directory: frappe-bench
+        env:
+          RETAILEDGE_CASHIER_POSTING_QA: ephemeral-ci-only
+        run: |
+          bench --site retail-browser.localhost execute retailedge.tests.rc3_browser_fixture.qualify_native_pos_tender_consolidation
+
       - name: Preserve browser QA evidence
         if: always()
         uses: actions/upload-artifact@v4
