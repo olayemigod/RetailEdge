@@ -725,12 +725,33 @@ test("RC3 payment analysis and invoice register reconcile actual split tender by
 			expect(exported.payload.message.rows).toEqual(expected);
 		}
 
-		await openProductPage(page, "payment-settlement-analysis", "Payment & Settlement Analysis");
-		await expect(page.getByText(mode, { exact: true }).last()).toBeVisible({ timeout: 25_000 });
+		// The API checks use an explicit company, branch, period and tender. Do
+		// not assume the manager's default working branch matches that scope.
+		await openProductPage(page, "retailedge-business-hub", "Business Hub");
+		const openTenderReport = async (target, title, reportFilters) => {
+			await page.evaluate(({ target, reportFilters }) => {
+				if (typeof window.retailedgeSetBusinessHubRouteHandoff !== "function") {
+					throw new Error("Business Hub route handoff helper is unavailable.");
+				}
+				window.retailedgeSetBusinessHubRouteHandoff(`/app/${target}`, reportFilters);
+				frappe.set_route(target);
+			}, { target, reportFilters });
+			await expect(page.getByRole("heading", { name: title, exact: true }).first())
+				.toBeVisible({ timeout: 25_000 });
+		};
+		await openTenderReport("payment-settlement-analysis", "Payment & Settlement Analysis", {
+			...filters, group_by: "Mode of Payment",
+		});
+		const modeRow = page.getByRole("row").filter({ hasText: mode });
+		await expect(modeRow).toHaveCount(1, { timeout: 25_000 });
+		await expect(modeRow).toContainText("750");
 		await page.screenshot({ path: test.info().outputPath("payment-settlement-real-tender.png") });
 
-		await openProductPage(page, "sales-invoice-register", "Sales Invoice Register");
-		await expect(page.getByText(invoice, { exact: true }).last()).toBeVisible({ timeout: 25_000 });
+		await openTenderReport("sales-invoice-register", "Sales Invoice Register", filters);
+		const invoiceRow = page.getByRole("row").filter({ hasText: invoice });
+		await expect(invoiceRow).toHaveCount(1, { timeout: 25_000 });
+		await expect(invoiceRow).toContainText(mode);
+		await expect(invoiceRow).toContainText("750");
 		await page.screenshot({ path: test.info().outputPath("invoice-register-real-tender.png") });
 
 		const denied = await newPersona(browser, USERS.cashier);
