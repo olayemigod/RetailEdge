@@ -19,7 +19,7 @@
 		<EdgeReportShell
 			title="Payment & Settlement Analysis"
 			eyebrow="Money Intelligence"
-			subtitle="Analyse posted receipts, supplier payments, internal transfers and unapplied customer advances from ERPNext Payment Entry truth."
+			subtitle="Analyse receipts, invoice payments, refunds, supplier payments, transfers and customer advances."
 			:columns="reportColumns"
 			:rows="rows"
 			:summary="summary"
@@ -94,7 +94,7 @@
 					<div class="filter-note">
 						<span v-if="branchRequired">Choose one of your assigned Branches before loading this report.</span>
 						<span>{{ dateRangeLimit }}-day maximum per request</span>
-						<span>Submitted Payment Entries only</span>
+						<span>Submitted Payment Entries and invoice payments</span>
 					</div>
 					<div class="filter-action">
 						<button class="primary-action full" type="button" :disabled="loading || !filters.company || branchRequired" @click="applyFilters">
@@ -108,7 +108,8 @@
 				<span>{{ scopeLabel }}</span>
 				<span>{{ companyCurrency || "Company currency" }}</span>
 				<span>Grouped by {{ filters.group_by }}</span>
-				<span>Payment Mode comes from Payment Entry, never from Sales Invoice inference</span>
+				<span v-if="excludedInvoiceSources.length">Not included in this scope: {{ excludedInvoiceSources.join(", ") }}.</span>
+				<span>Invoice tender is net of change; other tender is separate from Money In/Out. Native POS tender may precede accounting consolidation.</span>
 			</template>
 		</EdgeReportShell>
 	</EdgeAppShell>
@@ -158,6 +159,7 @@ export default {
 			rows: [],
 			columns: [],
 			summary: [],
+			excludedInvoiceSources: [],
 			reportSort: null,
 			pagination: {},
 			menuItems: [],
@@ -231,7 +233,8 @@ export default {
 				filters: this.exportFilters,
 				summary: this.exportSummary(this.summary),
 				metadata: [
-					{ label: "Source", value: "Submitted ERPNext Payment Entry" },
+					{ label: "Source", value: "Submitted Payment Entries and original invoice tender" },
+					{ label: "Invoice sources not included", value: this.excludedInvoiceSources.join(", ") || "None" },
 					{ label: "Scope", value: this.scopeLabel },
 					{ label: "Grouping", value: this.filters.group_by },
 				],
@@ -452,6 +455,7 @@ export default {
 				this.rows = result.rows || [];
 				this.columns = result.columns || [];
 				this.summary = result.summary || [];
+				this.excludedInvoiceSources = result.metadata?.excluded_invoice_sources || [];
 				this.reportSort = result.sort || null;
 				this.companyCurrency = result.company_currency || this.companyCurrency;
 				const totalRows = Number(result.total || this.rows.length);
@@ -468,6 +472,7 @@ export default {
 				this.rows = [];
 				this.columns = [];
 				this.summary = [];
+				this.excludedInvoiceSources = [];
 				this.error = errorMessage(error, "Payment & Settlement Analysis failed to load.");
 			} finally {
 				this.loading = false;
@@ -479,7 +484,9 @@ export default {
 				columns: this.exportColumns(result.columns || this.columns),
 				rows: result.rows || [],
 				summary: this.exportSummary(result.summary || this.summary),
-				metadata: this.exportDataset.metadata,
+				metadata: this.exportDataset.metadata.map((item) => item.label === "Invoice sources not included"
+					? { ...item, value: (result.metadata?.excluded_invoice_sources || []).join(", ") || "None" }
+					: item),
 			};
 		},
 		exportColumns(columns) {
@@ -597,3 +604,4 @@ export default {
 	.payment-analysis-filters { grid-template-columns: 1fr; }
 }
 </style>
+

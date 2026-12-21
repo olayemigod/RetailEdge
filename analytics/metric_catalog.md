@@ -132,31 +132,35 @@ Expense Analysis consumes the governed consolidated Expense Register dataset. It
 
 ## Payment & Settlement Metrics
 
-Payment & Settlement Analysis is based on submitted ERPNext Payment Entries. It is not a sales-by-payment-method reconstruction.
+Payment & Settlement Analysis combines submitted ERPNext Payment Entries with direct recorded Sales Invoice and original POS Invoice tender. It uses payment-event posting dates, not the current settlement allocation date or the invoice cohort of later receipts. Consolidated Sales Invoice tender is excluded to avoid counting native POS receipts twice. Native POS tender may precede accounting posting; this is not a bank reconciliation or revenue report.
 
 | Metric | Definition / Formula | Source | Caveats |
 | --- | --- | --- | --- |
-| Money In | base_received_amount for submitted Receive Payment Entries | Payment Entry | Company-currency base amount; not inferred from Sales Invoice |
-| Money Out | base_paid_amount for submitted Pay Payment Entries | Payment Entry | Company-currency base amount |
-| Net External Settlement | Money In − Money Out | Payment Entry | Internal Transfers excluded from external net |
+| Money In | base_received_amount for submitted Receive Payment Entries plus positive net Cash/Bank invoice tender | Payment Entry / original invoice payment | Company currency; native POS tender may be awaiting consolidation |
+| Money Out | base_paid_amount for submitted Pay Payment Entries plus absolute negative net Cash/Bank invoice tender | Payment Entry / original invoice payment | Company currency |
+| Net External Settlement | Money In − Money Out | Payment Entry / original invoice payment | Internal Transfers excluded from external net |
 | Internal Transfers | Company-currency transfer amount for submitted Internal Transfer entries | Payment Entry | Shown separately because transfer is not revenue or expense |
 | Payment Entries | Count of submitted Payment Entries after current filters | Payment Entry | Includes Receive, Pay and Internal Transfer unless filtered |
-| Allocated Customer Receipts | Company-currency customer receipt amount less current unallocated amount | Payment Entry | Calculated only when the customer party account currency is explicitly Company currency |
+| Payment Entry Allocated Receipts | Company-currency customer receipt amount less current unallocated amount | Payment Entry | Calculated only when the customer party account currency is explicitly Company currency |
 | Available Customer Advances | Current positive unallocated_amount on submitted customer Receive Payment Entries | Payment Entry | No shadow wallet; multi-currency/unknown party-currency rows are excluded from the amount and counted as exceptions |
-| Average External Payment | (Money In + Money Out) ÷ external Receive/Pay count | Payment Entry | Internal Transfers excluded |
+| Average External Payment | (Money In + Money Out) ÷ monetary external event count | Payment Entry / invoice tender | Internal Transfers and other invoice tender excluded |
+| Net Invoice Tender | Signed net base tender after recorded change | Sales Invoice Payment | Includes refunds; one event per invoice/method/account |
+| Other Invoice Tender | Signed tender on an account not verified as Cash/Bank | Sales Invoice Payment | Shown separately, not counted in Money In/Out |
 | Multi-currency Exceptions | Customer receipt rows whose party account currency is absent or differs from Company currency | Payment Entry | Amounts are not converted or guessed |
 
 ### Payment & Settlement Dimensions
 
-- Day / Week / Month / Quarter / Year → Payment Entry posting_date.
-- Mode of Payment → Payment Entry mode_of_payment.
-- Branch → authoritative Payment Entry RetailEdge/Branch attribution.
+- Day / Week / Month / Quarter / Year → posting_date of the original payment document or invoice.
+- Mode of Payment → recorded Payment Entry or invoice payment child mode_of_payment.
+- Branch → authoritative stored Branch on the event's parent; never current profile or owner inference. Inaccessible/unattributed invoice sources are disclosed.
 - Payment Type → Receive / Pay / Internal Transfer.
 - Party Type → Customer / Supplier / no party.
-- Party → Payment Entry party under its party_type.
-- Settlement Account → receive target account, pay source account, or transfer source→target.
+- Party → Payment Entry party or invoice customer.
+- Settlement Account → receive target account, pay source account, or transfer source→target; invoice tender account if applicable.
+- Payment Source → Payment Entry / Sales Invoice / POS Invoice.
+- Payment Document → original source document identity; use with Mode of Payment to see the matching document amounts.
 - Cashier → **not exposed**. Payment Entry owner is not a cashier proxy.
-- Sales Invoice payment mode → **not inferred**. Invoice sales and payment settlement remain separate analytical truths.
+- Sales Invoice payment mode → **not inferred**. Use the recorded payment child row. In the Sales Invoice Register, a payment-method filter matches current invoice settlement and shows the matching signed amount alongside the full invoice total. The register is an accounting-invoice cohort, not a cash-flow report.
 
 ## Money and Planning Ownership
 
@@ -177,3 +181,4 @@ Payment & Settlement Analysis is based on submitted ERPNext Payment Entries. It 
 - Named report presets change filters/grouping only; they do not create alternate formulas.
 - Drill-downs must lead to the controlling ERPNext/RetailEdge document or workflow.
 - Submitted accounting documents must never be mutated by reporting code.
+

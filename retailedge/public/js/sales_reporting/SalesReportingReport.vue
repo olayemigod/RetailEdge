@@ -80,6 +80,13 @@
 						@select="onCustomerSelected"
 						@clear="clearCustomer"
 					/>
+					<EdgeLinkField
+						v-if="config.providerKey === 'sales-invoice-register'"
+						v-model="filters.mode_of_payment"
+						label="Mode of Payment"
+						placeholder="All payment methods"
+						:searcher="modeSearch"
+					/>
 					<EdgeDropdown v-model="filters.invoice_kind" :options="['All', 'Sales', 'Returns']" label="Invoice Type" />
 					<EdgeDropdown
 						v-if="config.analysis"
@@ -142,6 +149,7 @@
 			</template>
 
 			<template #resultMeta>
+				<span v-if="config.providerKey === 'sales-invoice-register' && filters.mode_of_payment">Invoice totals remain full amounts; matching payment amount reflects the selected method and current recorded settlements.</span>
 				<span v-if="scan.invoices !== undefined">{{ scan.invoices }} submitted invoice{{ scan.invoices === 1 ? "" : "s" }} scanned</span>
 				<span v-if="scan.item_rows !== undefined">{{ scan.item_rows }} item row{{ scan.item_rows === 1 ? "" : "s" }} scanned</span>
 				<span v-if="companyCurrency">Amounts in {{ companyCurrency }}</span>
@@ -238,6 +246,7 @@ export default {
 				warehouse: "",
 				status: "",
 				invoice_kind: "All",
+				mode_of_payment: "",
 				group_by: "Month",
 				page_size: 50,
 			},
@@ -296,7 +305,7 @@ export default {
 			const labels = {
 				company: "Company", from_date: "From Date", to_date: "To Date", branch: "Branch",
 				customer: "Customer", item_group: "Item Group", item_code: "Item", salesperson: "Salesperson",
-				warehouse: "Warehouse", invoice_kind: "Invoice Type", status: "Invoice Status", group_by: "Group By",
+				warehouse: "Warehouse", invoice_kind: "Invoice Type", status: "Invoice Status", group_by: "Group By", mode_of_payment: "Mode of Payment",
 			};
 			if (!this.config.analysis) delete labels.group_by;
 			return Object.entries(labels)
@@ -377,6 +386,7 @@ export default {
 		},
 		companySearch(txt) { return this.searchOptions("company", txt); },
 		branchSearch(txt) { return this.searchOptions("branch", txt); },
+		modeSearch(txt) { return this.searchOptions("mode_of_payment", txt); },
 		customerSearch(txt) { return this.searchOptions("customer", txt); },
 		itemGroupSearch(txt) { return this.searchOptions("item_group", txt); },
 		itemSearch(txt) { return this.searchOptions("item", txt); },
@@ -513,6 +523,7 @@ export default {
 		providerFilters() {
 			const { page_size: _pageSize, date_range_preset: _preset, ...filters } = this.filters;
 			if (!this.config.analysis) delete filters.group_by;
+			if (this.config.providerKey !== "sales-invoice-register") delete filters.mode_of_payment;
 			return filters;
 		},
 		async fetchData() {
@@ -654,3 +665,4 @@ export default {
 @media (max-width: 54rem) { .sales-filter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 36rem) { .sales-filter-grid { grid-template-columns: 1fr; } }
 </style>
+

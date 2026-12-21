@@ -17,14 +17,14 @@ REPORT_SORT_FIELDS: dict[str, frozenset[str]] = {
 	"expense-analysis": frozenset({"group_label", "expense_lines", "posted_lines", "unposted_cashier_lines", "gross_spend", "credits_reversals", "net_expense", "posted_net_expense", "unposted_cashier_exposure", "average_expense", "posting_blocked_count"}),
 	"expense-register": frozenset({"name", "expense_date", "branch", "cashier", "expense_category", "amount", "expense_status", "ledger_status", "posting_ready", "description", "source_type", "source_reference", "expense_account", "cost_center", "payment_account"}),
 	"expense-review": frozenset({"name", "expense_date", "branch", "cashier", "expense_category", "amount", "expense_status", "daily_audit_inclusion_status", "daily_audit_classification", "posting_ready", "posting_block_reason", "ledger_status"}),
-	"payment-settlement-analysis": frozenset({"group_label", "payment_count", "receive_count", "pay_count", "transfer_count", "money_in", "money_out", "net_external_settlement", "transfer_amount", "customer_receipts_allocated", "customer_advance_available", "average_external_payment", "multi_currency_exception_count"}),
+	"payment-settlement-analysis": frozenset({"group_label", "payment_entry_count", "invoice_tender_count", "invoice_tender_net", "other_tender_net", "payment_count", "receive_count", "pay_count", "transfer_count", "money_in", "money_out", "net_external_settlement", "transfer_amount", "customer_receipts_allocated", "customer_advance_available", "average_external_payment", "multi_currency_exception_count"}),
 	"purchase-analysis": frozenset({"group_label", "purchased_qty", "returned_qty", "net_qty", "purchase_value", "returns_value", "net_purchased", "invoice_count", "average_transaction_value", "average_unit_cost"}),
 	"purchase-register": frozenset({"invoice", "posting_date", "due_date", "supplier", "supplier_name", "branch", "invoice_type", "transaction_currency", "net_amount", "tax_amount", "grand_total", "outstanding", "status", "return_against"}),
 	"supplier-performance": frozenset({"supplier", "supplier_name", "purchase_value", "returns_value", "net_purchased", "invoice_count", "average_invoice_value", "return_rate_percent", "current_outstanding", "overdue_outstanding", "open_bill_count", "overdue_bill_count", "oldest_overdue_days"}),
 	"supplier-payables": frozenset({"supplier", "supplier_name", "invoice", "branch", "posting_date", "due_date", "outstanding", "overdue_days", "ageing_bucket", "status"}),
 	"sales-analysis": frozenset({"group_label", "sold_qty", "returned_qty", "net_qty", "sales_value", "returns_value", "net_sales", "invoice_count", "average_transaction_value", "average_selling_price", "recorded_cost", "gross_profit", "gross_margin_percent", "missing_recorded_cost"}),
 	"sales-by-item": frozenset({"item_code", "item_name", "item_group", "stock_uom", "sold_qty", "returned_qty", "net_qty", "sales_value", "returns_value", "net_sales", "invoice_count", "average_selling_price"}),
-	"sales-invoice-register": frozenset({"invoice", "posting_date", "customer", "customer_name", "branch", "salespeople", "invoice_type", "transaction_currency", "net_amount", "tax_amount", "grand_total", "outstanding", "status", "return_against"}),
+	"sales-invoice-register": frozenset({"matching_payment_amount", "invoice", "posting_date", "customer", "customer_name", "branch", "salespeople", "invoice_type", "transaction_currency", "net_amount", "tax_amount", "grand_total", "outstanding", "status", "return_against"}),
 	"stock-accounting-integrity": frozenset({"name", "ledger_type", "posting_date", "posting_time", "voucher_type", "voucher_no", "stock_value", "account_value", "difference_value"}),
 	"stock-position": frozenset({"item_code", "item_name", "item_group", "stock_uom", "actual_qty", "reserved_qty", "available_qty", "ordered_qty", "projected_qty", "stock_status", "replenishment_status", "reorder_due_location_count", "suggested_reorder_qty", "reorder_due_warehouses", "valuation_rate", "stock_value"}),
 }
@@ -147,3 +147,4 @@ def build_report_order_by(
 	parts = [f"{expression} {normalized['direction'].upper()}"]
 	parts.extend(str(value).strip() for value in tie_breakers if str(value).strip())
 	return normalized, ", ".join(parts)
+

@@ -7,8 +7,9 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, get_first_day, getdate, today
 
-from retailedge.operating_context import get_allowed_operating_branches
 from retailedge.advanced_payments import _payment_branch_field
+from retailedge.operating_context import get_allowed_operating_branches
+from retailedge.payment_tender_events import invoice_tender_events
 from retailedge.reporting_capabilities import get_report_capability_spec, require_report_action
 from retailedge.reporting_scope import constrain_report_filters, validate_report_scope
 
@@ -32,6 +33,8 @@ SUPPORTED_GROUP_BY = (
 	"Party Type",
 	"Party",
 	"Settlement Account",
+	"Payment Source",
+	"Payment Document",
 )
 PAYMENT_TYPES = ("Receive", "Pay", "Internal Transfer")
 PARTY_TYPES = ("Customer", "Supplier")
@@ -120,16 +123,16 @@ def get_payment_settlement_context() -> dict[str, Any]:
 			"link_results": MAX_LINK_RESULTS,
 		},
 		"data_policy": {
-			"source": _("Submitted ERPNext Payment Entries."),
+			"source": _("Submitted Payment Entries and recorded Sales/POS Invoice tender."),
 			"money": _(
-				"Money In uses posted Receive Payment Entry base received amount; Money Out uses posted Pay Payment Entry base paid amount."
+				"Money In and Money Out combine Payment Entry base amounts and recorded monetary invoice tender, net of change. Other tender is shown separately."
 			),
 			"advances": _(
 				"Available Customer Advances use submitted customer Receive Payment Entry unallocated amount only when the party account is in Company currency."
 			),
 			"cashier": _("Cashier is not inferred from Payment Entry owner and is not exposed as a dimension."),
 			"payment_mode": _(
-				"Payment Mode is analysed from Payment Entry, not inferred from Sales Invoices."
+				"Payment Mode uses the recorded method on each Payment Entry or invoice tender line."
 			),
 		},
 	}
@@ -321,11 +324,34 @@ def _build_dataset(filters: frappe._dict) -> dict[str, Any]:
 			).format(MAX_PAYMENT_ROWS)
 		)
 
+	tender, excluded_sources = invoice_tender_events(filters, limit=MAX_PAYMENT_ROWS)
+	accounts = {event.settlement_account for event in tender if event.settlement_account}
+	monetary_accounts = (
+		set(
+			frappe.get_all(
+				"Account",
+				filters={
+					"name": ["in", sorted(accounts)],
+					"company": company,
+					"account_type": ["in", ["Cash", "Bank"]],
+				},
+				pluck="name",
+				limit_page_length=0,
+			)
+		)
+		if accounts
+		else set()
+	)
 	buckets: dict[str, dict[str, Any]] = {}
 	for payment in payments:
 		key, label = _group_value(group_by, payment, branch_field=branch_field)
 		bucket = buckets.setdefault(key, _new_bucket(key, label))
 		_add_payment(bucket, payment, company_currency=currency)
+
+	for event in tender:
+		key, label = _group_value(group_by, event, branch_field="branch")
+		bucket = buckets.setdefault(key, _new_bucket(key, label))
+		_add_invoice_tender(bucket, event, monetary=event.settlement_account in monetary_accounts)
 
 	rows = [_finalise_bucket(bucket) for bucket in buckets.values()]
 	if group_by in PERIOD_GROUPS:
@@ -342,18 +368,23 @@ def _build_dataset(filters: frappe._dict) -> dict[str, Any]:
 		"title": _("Payment & Settlement Analysis"),
 		"columns": _columns(currency),
 		"rows": rows,
-		"summary": _summary(rows, currency=currency),
+		"summary": _summary(rows, currency=currency) + (
+			[{"label": _("Invoice Sources Not Included"), "value": len(excluded_sources), "datatype": "Int"}]
+			if excluded_sources else []
+		),
 		"company_currency": currency,
 		"group_by": group_by,
 		"scan": {
 			"payment_rows": len(payments),
+			"invoice_tender_events": len(tender),
 			"payment_limit": MAX_PAYMENT_ROWS,
 		},
 		"metadata": {
-			"source": "Submitted ERPNext Payment Entry",
-			"money_truth": "Posted Payment Entry company-currency base amounts",
+			"source": "Submitted Payment Entry and original invoice tender",
+			"excluded_invoice_sources": excluded_sources,
+			"money_truth": "Payment Entry base amounts plus recorded Cash/Bank invoice tender net of change; native POS tender may precede accounting consolidation",
 			"advance_truth": "Submitted customer Receive Payment Entry unallocated_amount where party account is Company currency",
-			"invoice_payment_mode_policy": "Payment Mode is not inferred from Sales Invoice",
+			"invoice_payment_mode_policy": "Payment Mode is not inferred from Sales Invoice; uses recorded tender rows",
 			"cashier_dimension": "Not exposed; Payment Entry owner is not treated as cashier",
 			"mixed_settlement_policy": "Multi-reference Payment Entries are not labelled as Mixed Settlement because the concepts are not equivalent",
 		},
@@ -385,7 +416,17 @@ def _group_value(
 		party_type = str(payment.get("party_type") or "").strip() or _("No Party")
 		party = str(payment.get("party") or "").strip() or _("No Party")
 		return f"{party_type}:{party}", party
+	if group_by == "Payment Document":
+		source = payment.get("source") or "Payment Entry"
+		name = payment.get("name") or ""
+		return f"{source}:{name}", f"{_(source)}: {name}"
+	if group_by == "Payment Source":
+		value = payment.get("source") or "Payment Entry"
+		return value, _(value)
 	if group_by == "Settlement Account":
+		if payment.get("source"):
+			value = payment.get("settlement_account") or _("Unspecified Settlement Account")
+			return value, value
 		payment_type = str(payment.get("payment_type") or "")
 		if payment_type == "Receive":
 			value = str(payment.get("paid_to") or "").strip()
@@ -429,6 +470,10 @@ def _new_bucket(group_key: str, group_label: str) -> dict[str, Any]:
 		"group_key": group_key,
 		"group_label": group_label,
 		"payment_count": 0,
+		"payment_entry_count": 0,
+		"invoice_tender_count": 0,
+		"invoice_tender_net": 0.0,
+		"other_tender_net": 0.0,
 		"receive_count": 0,
 		"pay_count": 0,
 		"transfer_count": 0,
@@ -451,6 +496,7 @@ def _add_payment(
 	base_paid = flt(payment.get("base_paid_amount"))
 	base_received = flt(payment.get("base_received_amount"))
 	bucket["payment_count"] += 1
+	bucket["payment_entry_count"] += 1
 
 	if payment_type == "Receive":
 		bucket["receive_count"] += 1
@@ -476,6 +522,22 @@ def _add_payment(
 	bucket["customer_receipts_allocated"] += max(party_amount - unallocated, 0.0)
 
 
+def _add_invoice_tender(bucket, event, *, monetary):
+	amount = flt(event.get("tender_amount"))
+	bucket["payment_count"] += 1
+	bucket["invoice_tender_count"] += 1
+	bucket["invoice_tender_net"] += amount
+	if not monetary:
+		bucket["other_tender_net"] += amount
+		return
+	if amount > 0:
+		bucket["receive_count"] += 1
+		bucket["money_in"] += amount
+	elif amount < 0:
+		bucket["pay_count"] += 1
+		bucket["money_out"] -= amount
+
+
 def _finalise_bucket(bucket: dict[str, Any]) -> dict[str, Any]:
 	row = dict(bucket)
 	row["net_external_settlement"] = flt(row["money_in"]) - flt(row["money_out"])
@@ -491,7 +553,11 @@ def _finalise_bucket(bucket: dict[str, Any]) -> dict[str, Any]:
 def _columns(currency: str) -> list[dict[str, Any]]:
 	return [
 		{"fieldname": "group_label", "label": _("Group"), "fieldtype": "Data"},
-		{"fieldname": "payment_count", "label": _("Payments"), "fieldtype": "Int"},
+		{"fieldname": "payment_count", "label": _("Payment Events"), "fieldtype": "Int"},
+		{"fieldname": "payment_entry_count", "label": _("Payment Entries"), "fieldtype": "Int"},
+		{"fieldname": "invoice_tender_count", "label": _("Invoice Payments"), "fieldtype": "Int"},
+		{"fieldname": "invoice_tender_net", "label": _("Net Invoice Tender"), "fieldtype": "Currency", "options": currency},
+		{"fieldname": "other_tender_net", "label": _("Other Invoice Tender"), "fieldtype": "Currency", "options": currency},
 		{"fieldname": "receive_count", "label": _("Receipts"), "fieldtype": "Int"},
 		{"fieldname": "pay_count", "label": _("Payments Out"), "fieldtype": "Int"},
 		{"fieldname": "transfer_count", "label": _("Transfers"), "fieldtype": "Int"},
@@ -511,7 +577,7 @@ def _columns(currency: str) -> list[dict[str, Any]]:
 		},
 		{
 			"fieldname": "customer_receipts_allocated",
-			"label": _("Allocated Customer Receipts"),
+			"label": _("Payment Entry Allocated Receipts"),
 			"fieldtype": "Currency",
 			"options": currency,
 		},
@@ -551,7 +617,9 @@ def _summary(rows: list[dict[str, Any]], *, currency: str) -> list[dict[str, Any
 			"datatype": "Currency",
 			"currency": currency,
 		},
-		{"label": _("Payment Entries"), "value": payment_count, "datatype": "Int"},
+		{"label": _("Payment Events"), "value": payment_count, "datatype": "Int"},
+		{"label": _("Net Invoice Tender"), "value": sum(flt(row.get("invoice_tender_net")) for row in rows), "datatype": "Currency", "currency": currency},
+		{"label": _("Other Invoice Tender"), "value": sum(flt(row.get("other_tender_net")) for row in rows), "datatype": "Currency", "currency": currency},
 		{
 			"label": _("Available Customer Advances"),
 			"value": sum(flt(row.get("customer_advance_available")) for row in rows),
@@ -662,3 +730,4 @@ def _search_branches(*, txt: str, company: str) -> list[dict[str, Any]]:
 		limit_page_length=MAX_LINK_RESULTS,
 	)
 	return [{"value": row.name, "label": row.name} for row in rows]
+
