@@ -27,20 +27,22 @@
 				<dd>{{ money(summary.settled_company_amount, summary.company_currency) }}</dd>
 			</div>
 		</dl>
-		<table v-if="summary.payment_breakdown?.length" class="invoice-payment-table">
-			<thead>
-				<tr>
-					<th scope="col">Payment method</th>
-					<th scope="col">Net amount ({{ summary.company_currency }})</th>
-				</tr>
-			</thead>
-			<tbody>
-				<tr v-for="row in summary.payment_breakdown" :key="row.mode_of_payment">
-					<td>{{ row.mode_of_payment }}</td>
-					<td>{{ money(row.amount, summary.company_currency) }}</td>
-				</tr>
-			</tbody>
-		</table>
+		<div v-if="summary.payment_breakdown?.length" class="invoice-payment-table-wrap">
+			<table class="invoice-payment-table">
+				<thead>
+					<tr>
+						<th scope="col">Payment method</th>
+						<th scope="col">Net amount ({{ summary.company_currency }})</th>
+					</tr>
+				</thead>
+				<tbody>
+					<tr v-for="row in summary.payment_breakdown" :key="row.mode_of_payment">
+						<td>{{ row.mode_of_payment }}</td>
+						<td>{{ money(row.amount, summary.company_currency) }}</td>
+					</tr>
+				</tbody>
+			</table>
+		</div>
 		<p v-else>No payment amounts recorded for this invoice.</p>
 		<p class="invoice-payment-note">
 			Settlements may include credits and write-offs. Recorded payments include tender and
@@ -95,6 +97,10 @@ export default {
 .invoice-payment-metrics dd {
 	margin: 0.25rem 0 0;
 	font-weight: 600;
+}
+.invoice-payment-table-wrap {
+	min-width: 0;
+	overflow-x: auto;
 }
 .invoice-payment-table {
 	width: 100%;
