@@ -64,7 +64,12 @@
 								{{ item.item_name || item.item_code
 								}}<small v-if="item.item_name">{{ item.item_code }}</small>
 							</td>
-							<td>{{ item.qty }}</td>
+							<td>
+								{{ item.qty }} {{ item.uom || "" }}
+								<small v-if="item.uom && item.stock_uom && item.uom !== item.stock_uom && item.stock_qty != null">
+									{{ item.stock_qty }} {{ item.stock_uom }} in stock units
+								</small>
+							</td>
 							<td>{{ money(item.rate) }}</td>
 							<td>{{ money(item.amount) }}</td>
 						</tr>

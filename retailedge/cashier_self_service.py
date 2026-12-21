@@ -388,7 +388,10 @@ def get_my_invoice_details(name: str, doctype: str = "Sales Invoice") -> dict[st
 		"is_return": bool(doc.get("is_return")),
 		"return_against": doc.get("return_against") or "",
 		"items": [
-			{key: item.get(key) for key in ("item_code", "item_name", "qty", "rate", "amount")}
+			{
+				key: item.get(key)
+				for key in ("item_code", "item_name", "qty", "uom", "stock_qty", "stock_uom", "rate", "amount")
+			}
 			for item in (doc.get("items") or [])
 		],
 		"payment_summary": summary,

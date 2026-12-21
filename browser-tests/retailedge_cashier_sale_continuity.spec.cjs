@@ -332,6 +332,8 @@ test("cashier can post a real partial receipt linked to the exact submitted test
 		for (const item of detail.payload.message.items) {
 			expect(item).not.toHaveProperty("buying_rate");
 			expect(item).not.toHaveProperty("incoming_rate");
+			expect(item.uom).toBeTruthy();
+			expect(item.stock_uom).toBeTruthy();
 		}
 		const invalid = await apiGet(context, "retailedge.cashier_self_service.get_my_invoice_details", {
 			name: posted.payload.message.payment_reference, doctype: "Payment Entry",

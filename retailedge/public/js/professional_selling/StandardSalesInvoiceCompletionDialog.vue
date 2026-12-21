@@ -85,7 +85,7 @@
 					<h4>Invoice items</h4>
 					<div v-for="(row, index) in preview.items" :key="`${row.item_code}-${index}`" class="invoice-completion-item">
 						<span>{{ row.item_code || row.item_name || "Item" }}</span>
-						<span>Qty {{ row.qty }}</span>
+						<span>Qty {{ row.qty }} {{ row.uom || "" }}<small v-if="row.uom && row.stock_uom && row.uom !== row.stock_uom && row.stock_qty != null"> ({{ row.stock_qty }} {{ row.stock_uom }} in stock units)</small></span>
 						<span>{{ preview.currency || "" }} {{ row.amount }}</span>
 						<span v-if="preview.update_stock">{{ row.warehouse || "No Stock Location" }}</span>
 					</div>

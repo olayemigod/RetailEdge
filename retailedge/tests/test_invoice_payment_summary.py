@@ -5,6 +5,7 @@ import frappe
 
 from retailedge.cashier_self_service import get_my_cashier_activity, get_my_invoice_details
 from retailedge.invoice_payment_summary import collect_payment_breakdown, invoice_payment_summaries
+from retailedge.standard_sales_invoice_completion import _item_summary
 
 
 def invoice(name, **values):
@@ -208,13 +209,32 @@ class TestInvoicePaymentSummary(TestCase):
 				owner="cashier",
 				retailedge_branch="Main",
 				items=[
-					frappe._dict(item_code="A", qty=1, rate=100, amount=100, buying_rate=7, incoming_rate=7)
+					frappe._dict(
+						item_code="A",
+						qty=2,
+						uom="Carton",
+						stock_qty=24,
+						stock_uom="Nos",
+						rate=100,
+						amount=200,
+						buying_rate=7,
+						incoming_rate=7,
+					)
 				],
 			)
 		)
 		get_doc.return_value = doc
 		result = get_my_invoice_details("INV")
 		self.assertEqual(result["items"][0]["rate"], 100)
+		self.assertEqual(result["items"][0]["qty"], 2)
+		self.assertEqual(result["items"][0]["uom"], "Carton")
+		self.assertEqual(result["items"][0]["stock_qty"], 24)
+		self.assertEqual(result["items"][0]["stock_uom"], "Nos")
+		pos_result = get_my_invoice_details("INV", doctype="POS Invoice")
+		self.assertEqual(pos_result["items"], result["items"])
+		preview_item = _item_summary(doc)[0]
+		for key in ("qty", "uom", "stock_qty", "stock_uom", "rate", "amount"):
+			self.assertEqual(preview_item[key], result["items"][0][key])
 		self.assertNotIn("buying_rate", result["items"][0])
 		self.assertNotIn("incoming_rate", result["items"][0])
 		self.assertEqual(exists.call_args.args[1]["owner"], "cashier")

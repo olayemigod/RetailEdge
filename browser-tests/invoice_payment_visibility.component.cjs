@@ -120,6 +120,9 @@ const invoice = {
       item_code: "DEMO-ITEM",
       item_name: "Demo item",
       qty: 2,
+      uom: "Carton",
+      stock_qty: 24,
+      stock_uom: "Nos",
       rate: 5000,
       amount: 10000,
     },
@@ -308,6 +311,7 @@ const invoice = {
           .filter({ hasText: "Demo item" })
           .isVisible()
       );
+      await page.getByText("24 Nos in stock units", { exact: true }).waitFor();
       await page
         .getByText("Payments & Settlement", { exact: true })
         .scrollIntoViewIfNeeded();
@@ -337,6 +341,7 @@ const invoice = {
         .waitFor({ state: "hidden" });
       await page.evaluate(() => window.testMount("review"));
       await page.getByText("Payments & Settlement", { exact: true }).waitFor();
+      await page.getByText("(24 Nos in stock units)", { exact: true }).waitFor();
       assert(
         await page
           .getByRole("button", { name: "Print", exact: true })
