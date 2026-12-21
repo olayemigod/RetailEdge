@@ -85,6 +85,7 @@
 						<span>Outstanding</span>
 						<strong>{{ money(summary.outstanding_total) }}</strong>
 						<small>{{ summary.outstanding_count || 0 }} invoice{{ Number(summary.outstanding_count || 0) === 1 ? "" : "s" }} with a balance due</small>
+						<small v-if="summary.outstanding_unavailable_count">{{ summary.outstanding_unavailable_count }} consolidated balance(s) unavailable</small>
 					</article>
 					<article class="cashier-work-card">
 						<span>Returns</span>

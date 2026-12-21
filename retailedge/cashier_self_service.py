@@ -346,7 +346,7 @@ def _cashier_scope(user):
 	return company, branch, cashier_context
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["GET"])
 def get_my_invoice_details(name: str, doctype: str = "Sales Invoice") -> dict[str, Any]:
 	"""Read-only presentation scoped to the current cashier, company and branch."""
 	user = _assert_cashier_self_service_access()
@@ -460,6 +460,7 @@ def get_my_cashier_activity(
 			]
 			totals["outstanding_total"] = sum(value for value in balances if value is not None and value > 0)
 			totals["outstanding_count"] = sum(value is not None and value > 0 for value in balances)
+			totals["outstanding_unavailable_count"] = sum(value is None for value in balances)
 		totals["payments_total"] = payments_total
 		for key, value in totals.items():
 			summary[key] = summary.get(key, 0) + value

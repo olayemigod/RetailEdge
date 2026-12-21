@@ -92,6 +92,7 @@ class TestInvoicePaymentSummary(TestCase):
 		]
 		result = invoice_payment_summaries([frappe._dict(row) for row in rows])
 		self.assertEqual(result["cash"]["net_payment_amount"], 100)
+		self.assertEqual(result["cash"]["change_returned"], 20)
 		self.assertEqual(result["card"]["payment_methods"], "Card")
 		self.assertEqual(result["split"]["payment_methods"], "Bank Transfer, Cash")
 		self.assertEqual(result["credit"]["payment_status"], "Unpaid")

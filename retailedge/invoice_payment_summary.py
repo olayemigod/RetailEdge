@@ -271,7 +271,9 @@ def invoice_payment_summaries(rows, *, doctype="Sales Invoice", breakdown=None):
 		elif outstanding < -0.000001:
 			status = _("Credit balance")
 		elif abs(outstanding) <= 0.000001:
-			status = _("Paid") if recorded >= total * rate - 0.000001 else _("Settled")
+			status = (
+				_("Paid") if recorded > 0.000001 and recorded >= total * rate - 0.000001 else _("Settled")
+			)
 		elif recorded > 0.000001 or (
 			outstanding_base is not None and outstanding_base < total * rate - 0.000001
 		):
@@ -284,6 +286,9 @@ def invoice_payment_summaries(rows, *, doctype="Sales Invoice", breakdown=None):
 			"payment_breakdown": mix,
 			"net_payment_amount": recorded,
 			"net_money_amount": money,
+			"change_returned": flt(row.get("base_change_amount"))
+			if row.get("base_change_amount") is not None
+			else flt(row.get("change_amount")) * rate,
 			"settled_company_amount": None
 			if docstatus != 1 or outstanding_base is None or (consolidated and outstanding)
 			else total * rate - outstanding_base,

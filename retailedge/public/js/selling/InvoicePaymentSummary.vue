@@ -18,6 +18,10 @@
 				<dt>Outstanding</dt>
 				<dd>{{ money(summary.outstanding_amount, summary.outstanding_currency) }}</dd>
 			</div>
+			<div v-if="summary.change_returned">
+				<dt>Change returned</dt>
+				<dd>{{ money(summary.change_returned, summary.company_currency) }}</dd>
+			</div>
 			<div v-if="summary.settled_company_amount != null">
 				<dt>Amount settled</dt>
 				<dd>{{ money(summary.settled_company_amount, summary.company_currency) }}</dd>
