@@ -117,3 +117,68 @@ class TestReportingBatches(TestCase):
 			self.assertEqual(len(dunnings), 2100)
 			self.assertNotIn(names[0], dunnings)
 			self.assertIn(names[-1], dunnings)
+
+
+	def test_sales_headers_complete_and_permission_scoped(self):
+		from retailedge import sales_reporting
+
+		for count in (1999, 2000, 2001, 10001):
+			with self.subTest(count=count):
+				names = [f"SALE-{i:06d}" for i in range(count)]
+				def read(doctype, **kwargs):
+					self.assertEqual(doctype, "Sales Invoice")
+					filters = kwargs["filters"]
+					self.assertEqual(filters["company"], "Merchant")
+					self.assertEqual(filters["retailedge_branch"], "Abuja")
+					self.assertEqual(filters["docstatus"], 1)
+					self.assertEqual(filters["is_return"], 0)
+					self.assertEqual(filters["posting_date"], ["between", ["2026-01-01", "2026-12-31"]])
+					cursor = filters.get("name", ["", ""])[1]
+					self.assertLessEqual(kwargs["limit_page_length"], 500)
+					return [
+						frappe._dict(name=name, posting_date="2026-06-01", retailedge_branch="Abuja")
+						for name in names if name > cursor
+					][:kwargs["limit_page_length"]]
+				with (
+					patch.object(sales_reporting, "_invoice_branch_scope", return_value=("retailedge_branch", "Abuja")),
+					patch.object(sales_reporting.frappe, "get_list", side_effect=read),
+					patch.object(sales_reporting.frappe, "get_all") as unscoped,
+				):
+					rows = sales_reporting._get_permitted_invoice_headers(
+						frappe._dict(company="Merchant", branch="Abuja", from_date="2026-01-01", to_date="2026-12-31", invoice_kind="Sales")
+					)
+				self.assertEqual([row.name for row in rows], list(reversed(names)))
+				self.assertTrue(all(row.branch == "Abuja" for row in rows))
+				unscoped.assert_not_called()
+
+	def test_salesperson_options_include_late_permitted_invoice(self):
+		from retailedge import sales_reporting
+
+		names = [f"SALE-{i:06d}" for i in range(2001)]
+		def read_list(doctype, **kwargs):
+			if doctype == "Sales Invoice":
+				filters = kwargs["filters"]
+				self.assertEqual(filters["company"], "Merchant")
+				self.assertEqual(filters["retailedge_branch"], "Abuja")
+				cursor = filters.get("name", ["", ""])[1]
+				return [frappe._dict(name=name) for name in names if name > cursor][:kwargs["limit_page_length"]]
+			self.assertEqual(doctype, "Sales Person")
+			self.assertIn(["Sales Person", "enabled", "=", 1], kwargs["filters"])
+			return [frappe._dict(name=name) for name in kwargs["filters"][0][3] if name == "Late Allowed"]
+
+		def read_children(doctype, **kwargs):
+			self.assertEqual(doctype, "Sales Team")
+			filters = kwargs["filters"]
+			self.assertEqual(filters["parenttype"], "Sales Invoice")
+			self.assertLessEqual(len(filters["parent"][1]), 500)
+			return [
+				frappe._dict(name=f"TEAM-{name}", sales_person="Late Allowed" if name == names[-1] else "Denied")
+				for name in filters["parent"][1] if f"TEAM-{name}" > filters.get("name", ["", ""])[1]
+			][:kwargs["limit_page_length"]]
+
+		with (
+			patch.object(sales_reporting.frappe, "get_list", side_effect=read_list),
+			patch.object(sales_reporting.frappe, "get_all", side_effect=read_children),
+		):
+			result = sales_reporting._search_salespeople("", {"company": "Merchant", "retailedge_branch": "Abuja", "docstatus": 1})
+		self.assertEqual(result, [{"value": "Late Allowed", "label": "Late Allowed"}])

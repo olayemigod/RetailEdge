@@ -55,14 +55,15 @@ class TestSalesReportingEdgeUI(unittest.TestCase):
 	def test_backend_is_submitted_invoice_based_permission_aware_and_bounded(self):
 		source = self.read(BACKEND)
 		for contract in (
-			"MAX_INVOICE_SCAN_ROWS = 2000",
+			"INVOICE_BATCH_SIZE = 500",
 			"MAX_ITEM_SCAN_ROWS = 10000",
 			"MAX_SALES_TEAM_ROWS = 5000",
 			"MAX_PAGE_SIZE = 100",
 			"MAX_LINK_RESULTS = 20",
 			'"docstatus": 1',
 			'frappe.get_list(\n\t\t"Sales Invoice"',
-			"limit=MAX_INVOICE_SCAN_ROWS + 1",
+			"iter_named_rows(",
+			"batch_size=INVOICE_BATCH_SIZE",
 			'"parent": ["in", invoice_names]',
 			"limit=MAX_ITEM_SCAN_ROWS + 1",
 			"get_operational_branch_scope",

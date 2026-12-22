@@ -14,12 +14,15 @@ from retailedge.branch_context import (
 	resolve_branch_from_warehouse,
 )
 from retailedge.operating_context import get_operational_branch_scope, validate_operating_branch
+from retailedge.reporting_batches import batched_names, iter_named_rows
 from retailedge.reporting_capabilities import require_report_view_access
 from retailedge.stock_movement_filters import branch_query, warehouse_query
 
 DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 100
 MAX_LINK_RESULTS = 20
+INVOICE_BATCH_SIZE = 500
+# Retained for legacy consumers with their own ceilings until those are migrated.
 MAX_INVOICE_SCAN_ROWS = 2000
 MAX_ITEM_SCAN_ROWS = 10000
 MAX_SALES_TEAM_ROWS = 5000
@@ -71,7 +74,7 @@ def get_sales_reporting_context() -> dict[str, Any]:
 		"user_name": frappe.db.get_value("User", user, "full_name") or user,
 		"company_currency": _company_currency(company) if company else "",
 		"limits": {
-			"invoice_scan": MAX_INVOICE_SCAN_ROWS,
+			"invoice_batch_size": INVOICE_BATCH_SIZE,
 			"item_scan": MAX_ITEM_SCAN_ROWS,
 			"page_size": MAX_PAGE_SIZE,
 			"link_results": MAX_LINK_RESULTS,
@@ -223,48 +226,49 @@ def _search_sales_customers(txt: str, invoice_filters: dict[str, Any]) -> list[d
 
 def _search_salespeople(txt: str, invoice_filters: dict[str, Any]) -> list[dict[str, str]]:
 	"""Search Sales Team members only after permission-filtered Sales Invoice parents are known."""
-	invoices = frappe.get_list(
-		"Sales Invoice",
-		filters=invoice_filters,
-		fields=["name"],
-		order_by="posting_date desc, name desc",
-		limit=MAX_INVOICE_SCAN_ROWS + 1,
-	)
-	if len(invoices) > MAX_INVOICE_SCAN_ROWS:
-		frappe.throw(
-			_(
-				"More than {0} submitted Sales Invoices match this Salesperson option scope. Narrow the date range before searching."
-			).format(MAX_INVOICE_SCAN_ROWS)
+	invoice_names = [
+		row.name
+		for row in iter_named_rows(
+			lambda **kwargs: frappe.get_list("Sales Invoice", **kwargs),
+			filters=invoice_filters,
+			fields=["name"],
+			batch_size=INVOICE_BATCH_SIZE,
 		)
-	invoice_names = [row.name for row in invoices]
-	if not invoice_names:
-		return []
-	team_rows = frappe.get_all(
-		"Sales Team",
-		filters={
-			"parenttype": "Sales Invoice",
-			"parent": ["in", invoice_names],
-			"sales_person": ["like", f"%{txt}%"],
-		},
-		fields=["sales_person"],
-		group_by="sales_person",
-		order_by="sales_person asc",
-		limit=MAX_LINK_RESULTS * 3,
-	)
-	candidates = [str(row.sales_person or "").strip() for row in team_rows if row.get("sales_person")]
-	if not candidates:
-		return []
-	salespeople = frappe.get_list(
-		"Sales Person",
-		filters=[
-			["Sales Person", "name", "in", candidates],
-			["Sales Person", "enabled", "=", 1],
-		],
-		fields=["name"],
-		order_by="name asc",
-		limit=MAX_LINK_RESULTS,
-	)
-	return [{"value": row.name, "label": row.name} for row in salespeople]
+	]
+	candidates = set()
+	for batch in batched_names(invoice_names, INVOICE_BATCH_SIZE):
+		for row in iter_named_rows(
+			lambda **kwargs: frappe.get_all("Sales Team", **kwargs),
+			filters={
+				"parenttype": "Sales Invoice",
+				"parent": ["in", batch],
+				"sales_person": ["like", f"%{txt}%"],
+			},
+			fields=["name", "sales_person"],
+			batch_size=INVOICE_BATCH_SIZE,
+		):
+			if row.get("sales_person"):
+				candidates.add(str(row.sales_person).strip())
+
+	# Limit the returned Link choices, not the invoice membership or the
+	# candidate set before native Sales Person permissions are applied.
+	salespeople = set()
+	for batch in batched_names(sorted(candidates), INVOICE_BATCH_SIZE):
+		rows = frappe.get_list(
+			"Sales Person",
+			filters=[
+				["Sales Person", "name", "in", batch],
+				["Sales Person", "enabled", "=", 1],
+			],
+			fields=["name"],
+			order_by="name asc",
+			limit_page_length=0,
+		)
+		salespeople.update(row.name for row in rows)
+	return [
+		{"value": name, "label": name}
+		for name in sorted(salespeople, key=lambda name: (name.casefold(), name))[:MAX_LINK_RESULTS]
+	]
 
 
 def get_sales_visual_aggregates(filters: dict[str, Any] | str | None = None) -> dict[str, Any]:
@@ -536,7 +540,7 @@ def _build_sales_by_item_dataset(filters: frappe._dict) -> dict[str, Any]:
 		"scan": {
 			"invoices": len(headers),
 			"item_rows": len(items),
-			"invoice_limit": MAX_INVOICE_SCAN_ROWS,
+			"invoice_batch_size": INVOICE_BATCH_SIZE,
 			"item_limit": MAX_ITEM_SCAN_ROWS,
 		},
 	}
@@ -642,7 +646,7 @@ def _build_sales_invoice_register_dataset(filters: frappe._dict) -> dict[str, An
 		"rows": rows,
 		"summary": summary,
 		"company_currency": currency,
-		"scan": {"invoices": len(headers), "invoice_limit": MAX_INVOICE_SCAN_ROWS},
+		"scan": {"invoices": len(headers), "invoice_batch_size": INVOICE_BATCH_SIZE},
 	}
 
 
@@ -682,19 +686,15 @@ def _get_permitted_invoice_headers(filters: frappe._dict) -> list[frappe._dict]:
 	]
 	if branch_field:
 		fields.append(branch_field)
-	rows = frappe.get_list(
-		"Sales Invoice",
-		filters=query_filters,
-		fields=fields,
-		order_by="posting_date desc, name desc",
-		limit=MAX_INVOICE_SCAN_ROWS + 1,
-	)
-	if len(rows) > MAX_INVOICE_SCAN_ROWS:
-		frappe.throw(
-			_(
-				"More than {0} submitted Sales Invoices match these filters. Narrow the date range or add filters before loading this report."
-			).format(MAX_INVOICE_SCAN_ROWS)
+	rows = list(
+		iter_named_rows(
+			lambda **kwargs: frappe.get_list("Sales Invoice", **kwargs),
+			filters=query_filters,
+			fields=fields,
+			batch_size=INVOICE_BATCH_SIZE,
 		)
+	)
+	rows.sort(key=lambda row: (str(row.posting_date or ""), row.name), reverse=True)
 	for row in rows:
 		row["branch"] = row.get(branch_field) if branch_field else ""
 	return rows
