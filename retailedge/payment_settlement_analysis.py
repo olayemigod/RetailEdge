@@ -10,12 +10,13 @@ from frappe.utils import cint, flt, get_first_day, getdate, today
 from retailedge.advanced_payments import _payment_branch_field
 from retailedge.operating_context import get_allowed_operating_branches
 from retailedge.payment_tender_events import invoice_tender_events
+from retailedge.reporting_batches import batched_names, iter_named_rows
 from retailedge.reporting_capabilities import get_report_capability_spec, require_report_action
 from retailedge.reporting_scope import constrain_report_filters, validate_report_scope
 
 DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 100
-MAX_PAYMENT_ROWS = 5000
+PAYMENT_BATCH_SIZE = 500
 MAX_DATE_RANGE_DAYS = 366
 MAX_LINK_RESULTS = 20
 
@@ -117,7 +118,7 @@ def get_payment_settlement_context() -> dict[str, Any]:
 			"allowed_branch_count": len(scope.get("allowed_branches") or []),
 		},
 		"limits": {
-			"payment_rows": MAX_PAYMENT_ROWS,
+			"payment_batch_size": PAYMENT_BATCH_SIZE,
 			"date_range_days": MAX_DATE_RANGE_DAYS,
 			"page_size": MAX_PAGE_SIZE,
 			"link_results": MAX_LINK_RESULTS,
@@ -310,28 +311,21 @@ def _build_dataset(filters: frappe._dict) -> dict[str, Any]:
 	if branch_field:
 		fields.append(branch_field)
 
-	payments = frappe.get_list(
-		"Payment Entry",
+	payments = iter_named_rows(
+		lambda **kwargs: frappe.get_list("Payment Entry", **kwargs),
 		filters=query_filters,
 		fields=fields,
-		order_by="posting_date asc, name asc",
-		limit_page_length=MAX_PAYMENT_ROWS + 1,
+		batch_size=PAYMENT_BATCH_SIZE,
 	)
-	if len(payments) > MAX_PAYMENT_ROWS:
-		frappe.throw(
-			_(
-				"More than {0} submitted payments match this analysis. Narrow the date, Branch, Party, Payment Type, or Mode of Payment filters."
-			).format(MAX_PAYMENT_ROWS)
-		)
-
-	tender, excluded_sources = invoice_tender_events(filters, limit=MAX_PAYMENT_ROWS)
+	tender, excluded_sources = invoice_tender_events(filters, batch_size=PAYMENT_BATCH_SIZE)
 	accounts = {event.settlement_account for event in tender if event.settlement_account}
-	monetary_accounts = (
-		set(
+	monetary_accounts = set()
+	for batch in batched_names(sorted(accounts), PAYMENT_BATCH_SIZE):
+		monetary_accounts.update(
 			frappe.get_all(
 				"Account",
 				filters={
-					"name": ["in", sorted(accounts)],
+					"name": ["in", batch],
 					"company": company,
 					"account_type": ["in", ["Cash", "Bank"]],
 				},
@@ -339,11 +333,10 @@ def _build_dataset(filters: frappe._dict) -> dict[str, Any]:
 				limit_page_length=0,
 			)
 		)
-		if accounts
-		else set()
-	)
 	buckets: dict[str, dict[str, Any]] = {}
+	payment_count = 0
 	for payment in payments:
+		payment_count += 1
 		key, label = _group_value(group_by, payment, branch_field=branch_field)
 		bucket = buckets.setdefault(key, _new_bucket(key, label))
 		_add_payment(bucket, payment, company_currency=currency)
@@ -375,9 +368,9 @@ def _build_dataset(filters: frappe._dict) -> dict[str, Any]:
 		"company_currency": currency,
 		"group_by": group_by,
 		"scan": {
-			"payment_rows": len(payments),
+			"payment_rows": payment_count,
 			"invoice_tender_events": len(tender),
-			"payment_limit": MAX_PAYMENT_ROWS,
+			"payment_batch_size": PAYMENT_BATCH_SIZE,
 		},
 		"metadata": {
 			"source": "Submitted Payment Entry and original invoice tender",

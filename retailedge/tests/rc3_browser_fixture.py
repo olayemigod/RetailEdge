@@ -684,7 +684,7 @@ def qualify_native_pos_tender_consolidation() -> dict:
 		)
 
 		def selected_events():
-			events, excluded = invoice_tender_events(filters, limit=5000)
+			events, excluded = invoice_tender_events(filters, batch_size=1)
 			assert "POS Invoice" not in excluded
 			return sorted((event.source, event.name, flt(event.tender_amount)) for event in events)
 
@@ -738,7 +738,7 @@ def qualify_native_pos_tender_consolidation() -> dict:
 			),
 			None,
 		)
-		scoped, omitted = invoice_tender_events(frappe._dict(filters, branch=branch), limit=5000)
+		scoped, omitted = invoice_tender_events(frappe._dict(filters, branch=branch), batch_size=1)
 		if branch_field:
 			assert all(
 				frappe.db.get_value("POS Invoice", name, branch_field) == branch for name in receipts
@@ -746,13 +746,13 @@ def qualify_native_pos_tender_consolidation() -> dict:
 			assert sorted(
 				(event.source, event.name, flt(event.tender_amount)) for event in scoped
 			) == expected
-			foreign, _omitted = invoice_tender_events(frappe._dict(filters, branch=BRANCHES[2]), limit=5000)
+			foreign, _omitted = invoice_tender_events(frappe._dict(filters, branch=BRANCHES[2]), batch_size=1)
 			assert not foreign
 		else:
 			assert "POS Invoice" in omitted and not scoped
 		# Repeat with both methods rather than trusting a single filter.
 		other_filters = frappe._dict(filters, mode_of_payment=second_mode)
-		other, excluded = invoice_tender_events(other_filters, limit=5000)
+		other, excluded = invoice_tender_events(other_filters, batch_size=1)
 		assert "POS Invoice" not in excluded
 		assert sorted((event.source, event.name, flt(event.tender_amount)) for event in other) == sorted(
 			("POS Invoice", name, 1750.0) for name in receipts
