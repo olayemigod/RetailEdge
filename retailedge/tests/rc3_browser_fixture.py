@@ -1873,8 +1873,25 @@ def qualify_native_salesperson_performance_batching() -> dict:
 			assert row["items"] == ITEM
 			assert abs(flt(row["total_qty"]) - qty[key[0]] * weight) < 0.0001
 
+		# Sales User alone cannot read Sales Invoice in ERPNext v16.51.1.
+		# Keep this branch manager as a negative native-document permission case.
 		frappe.set_user("browser-one-branch@example.com")
 		try:
+			assert not frappe.has_permission("Sales Invoice", "read")
+			try:
+				performance.get_salesperson_performance(filters)
+			except frappe.PermissionError:
+				pass
+			else:
+				raise AssertionError("Branch manager without native invoice read accessed salesperson performance.")
+		finally:
+			frappe.set_user("Administrator")
+
+		# This existing branch manager also holds native Accounts User access;
+		# Lagos and Ikeja are assigned, while Abuja is outside the reader's scope.
+		frappe.set_user("browser-multi-branch@example.com")
+		try:
+			assert frappe.has_permission("Sales Invoice", "read")
 			allowed = frappe.get_list(
 				"Sales Invoice",
 				filters={
@@ -1920,6 +1937,7 @@ def qualify_native_salesperson_performance_batching() -> dict:
 			"page_csv_print_parity": True,
 			"complete_salesperson_options": True,
 			"branch_reader_view_and_denials": True,
+			"branch_manager_without_native_invoice_read_denied": True,
 			"unauthorized_data_denied": True,
 		}
 	finally:
