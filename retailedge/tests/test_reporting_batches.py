@@ -182,3 +182,53 @@ class TestReportingBatches(TestCase):
 		):
 			result = sales_reporting._search_salespeople("", {"company": "Merchant", "retailedge_branch": "Abuja", "docstatus": 1})
 		self.assertEqual(result, [{"value": "Late Allowed", "label": "Late Allowed"}])
+
+
+	def test_complete_sales_child_rows_and_allocations(self):
+		from retailedge import sales_analysis, sales_reporting
+		from retailedge.sales_team_allocation import get_sales_team_allocations
+
+		names = [f"SALE-{i:06d}" for i in range(2001)]
+		items = [
+			frappe._dict(name=f"ITEM-{i:06d}", parent=names[i % len(names)], idx=i // len(names) + 1, item_code="Product", base_net_amount=10)
+			for i in range(10001)
+		]
+		teams = [
+			frappe._dict(name=f"TEAM-{i:06d}", parent=names[i % len(names)], idx=i // len(names) + 1, sales_person=f"Seller {i // len(names)}", allocated_percentage=0)
+			for i in range(6003)
+		]
+
+		def read(doctype, **kwargs):
+			filters = kwargs["filters"]
+			self.assertEqual(filters["parenttype"], "Sales Invoice")
+			parents = set(filters["parent"][1])
+			self.assertTrue(parents.issubset(names))
+			self.assertLessEqual(len(parents), 500)
+			self.assertLessEqual(kwargs["limit_page_length"], 500)
+			self.assertEqual(kwargs["order_by"], "name asc")
+			cursor = filters.get("name", ["", ""])[1]
+			source = items if doctype == "Sales Invoice Item" else teams
+			rows = [row for row in source if row.parent in parents and row.name > cursor]
+			if filters.get("sales_person"):
+				rows = [row for row in rows if row.sales_person == filters["sales_person"]]
+			return rows[:kwargs["limit_page_length"]]
+
+		with patch.object(sales_reporting.frappe, "get_all", side_effect=read):
+			report_items = sales_reporting._get_invoice_items(names, frappe._dict())
+			analysis_items = sales_analysis._get_analysis_items(names, frappe._dict(), include_cost=False)
+			allocations = get_sales_team_allocations(names)
+			salespeople = sales_reporting._salespeople_by_invoice(names)
+			headers = [frappe._dict(name=name) for name in names]
+			filtered = sales_reporting._filter_headers_by_salesperson(headers, "Seller 2")
+
+		self.assertEqual(len(report_items), 10001)
+		self.assertEqual(sum(row.base_net_amount for row in report_items), 100010)
+		self.assertEqual(len(analysis_items), 10001)
+		self.assertNotIn("incoming_rate", analysis_items[0])
+		self.assertNotIn("name", report_items[0])
+		self.assertEqual(len(allocations), 2001)
+		self.assertEqual(len(salespeople), 2001)
+		self.assertEqual(len(filtered), 2001)
+		self.assertTrue(all(people == ["Seller 0", "Seller 1", "Seller 2"] for people in salespeople.values()))
+		for allocation in allocations.values():
+			self.assertAlmostEqual(sum(weight for _, weight in allocation), 1.0)

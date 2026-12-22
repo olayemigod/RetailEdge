@@ -8,8 +8,8 @@ from frappe.utils import cint, flt, getdate
 
 from retailedge.cost_visibility import should_hide_cost_price
 from retailedge.sales_reporting import (
-	MAX_INVOICE_SCAN_ROWS,
-	MAX_ITEM_SCAN_ROWS,
+	INVOICE_BATCH_SIZE,
+	SALES_CHILD_BATCH_SIZE,
 	_assert_report_access,
 	_coerce_filters,
 	_company_currency,
@@ -17,6 +17,7 @@ from retailedge.sales_reporting import (
 	_filter_headers_by_salesperson,
 	_get_permitted_invoice_headers,
 	_page_response,
+	_read_sales_invoice_children,
 	_signed_for_return,
 	_validate_filters,
 )
@@ -150,14 +151,14 @@ def _build_sales_analysis_dataset(filters: frappe._dict) -> dict[str, Any]:
 		"scan": {
 			"invoices": len(headers),
 			"item_rows": len(items),
-			"invoice_limit": MAX_INVOICE_SCAN_ROWS,
-			"item_limit": MAX_ITEM_SCAN_ROWS,
+			"invoice_batch_size": INVOICE_BATCH_SIZE,
+			"item_batch_size": SALES_CHILD_BATCH_SIZE,
 		},
 		"metadata": {
 			"source": "Submitted ERPNext Sales Invoice / Sales Invoice Item",
 			"sales_truth": "Submitted Sales Invoice item base net amounts with returns reversed",
 			"profitability_truth": (
-				"R8 transactional recorded-cost contribution"
+				"Recorded-cost contribution"
 				if show_costs
 				else "Hidden by profitability access or cost-visibility policy"
 			),
@@ -201,10 +202,7 @@ def _get_analysis_items(
 	if not invoice_names:
 		return []
 
-	query_filters: dict[str, Any] = {
-		"parenttype": "Sales Invoice",
-		"parent": ["in", invoice_names],
-	}
+	query_filters: dict[str, Any] = {}
 	if filters.get("item_code"):
 		query_filters["item_code"] = filters.item_code
 	if filters.get("item_group"):
@@ -226,20 +224,12 @@ def _get_analysis_items(
 	if include_cost:
 		fields.append("incoming_rate")
 
-	rows = frappe.get_all(
+	return _read_sales_invoice_children(
 		"Sales Invoice Item",
+		invoice_names,
 		filters=query_filters,
 		fields=fields,
-		order_by="parent asc, idx asc",
-		limit=MAX_ITEM_SCAN_ROWS + 1,
 	)
-	if len(rows) > MAX_ITEM_SCAN_ROWS:
-		frappe.throw(
-			_(
-				"More than {0} Sales Invoice item rows match this analysis. Narrow the date range, Item, Item Group, Branch, or Warehouse."
-			).format(MAX_ITEM_SCAN_ROWS)
-		)
-	return rows
 
 
 def _customer_group_map(headers: list[frappe._dict]) -> dict[str, str]:

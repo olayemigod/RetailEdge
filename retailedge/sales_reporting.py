@@ -24,6 +24,7 @@ MAX_LINK_RESULTS = 20
 INVOICE_BATCH_SIZE = 500
 # Retained for legacy consumers with their own ceilings until those are migrated.
 MAX_INVOICE_SCAN_ROWS = 2000
+SALES_CHILD_BATCH_SIZE = 500
 MAX_ITEM_SCAN_ROWS = 10000
 MAX_SALES_TEAM_ROWS = 5000
 MAX_VISUAL_TREND_ROWS = 800
@@ -75,7 +76,7 @@ def get_sales_reporting_context() -> dict[str, Any]:
 		"company_currency": _company_currency(company) if company else "",
 		"limits": {
 			"invoice_batch_size": INVOICE_BATCH_SIZE,
-			"item_scan": MAX_ITEM_SCAN_ROWS,
+			"item_batch_size": SALES_CHILD_BATCH_SIZE,
 			"page_size": MAX_PAGE_SIZE,
 			"link_results": MAX_LINK_RESULTS,
 		},
@@ -541,7 +542,7 @@ def _build_sales_by_item_dataset(filters: frappe._dict) -> dict[str, Any]:
 			"invoices": len(headers),
 			"item_rows": len(items),
 			"invoice_batch_size": INVOICE_BATCH_SIZE,
-			"item_limit": MAX_ITEM_SCAN_ROWS,
+			"item_batch_size": SALES_CHILD_BATCH_SIZE,
 		},
 	}
 
@@ -700,21 +701,40 @@ def _get_permitted_invoice_headers(filters: frappe._dict) -> list[frappe._dict]:
 	return rows
 
 
+def _read_sales_invoice_children(doctype, invoice_names, *, fields, filters=None):
+	"""Complete native child reads restricted to already-authorized invoice parents."""
+	if doctype not in ("Sales Invoice Item", "Sales Team"):
+		raise ValueError("Unsupported sales invoice child table")
+	query = {**(filters or {}), "parenttype": "Sales Invoice"}
+	projection = list(dict.fromkeys([*fields, "name", "parent", "idx"]))
+	rows = [
+		row
+		for batch in batched_names(sorted(set(invoice_names)), SALES_CHILD_BATCH_SIZE)
+		for row in iter_named_rows(
+			lambda **kwargs: frappe.get_all(doctype, **kwargs),
+			filters={**query, "parent": ["in", batch]},
+			fields=projection,
+			batch_size=SALES_CHILD_BATCH_SIZE,
+		)
+	]
+	rows.sort(key=lambda row: (str(row.get("parent") or ""), cint(row.get("idx")), str(row.get("name") or "")))
+	# Preserve the existing caller projection; paging identity is internal.
+	return [frappe._dict({field: row.get(field) for field in fields}) for row in rows]
+
+
 def _get_invoice_items(invoice_names: list[str], filters: frappe._dict) -> list[frappe._dict]:
 	if not invoice_names:
 		return []
-	query_filters: dict[str, Any] = {
-		"parenttype": "Sales Invoice",
-		"parent": ["in", invoice_names],
-	}
+	query_filters: dict[str, Any] = {}
 	if filters.get("item_code"):
 		query_filters["item_code"] = filters.item_code
 	if filters.get("item_group"):
 		query_filters["item_group"] = filters.item_group
 	if filters.get("warehouse"):
 		query_filters["warehouse"] = filters.warehouse
-	rows = frappe.get_all(
+	return _read_sales_invoice_children(
 		"Sales Invoice Item",
+		invoice_names,
 		filters=query_filters,
 		fields=[
 			"parent",
@@ -727,16 +747,7 @@ def _get_invoice_items(invoice_names: list[str], filters: frappe._dict) -> list[
 			"base_net_amount",
 			"warehouse",
 		],
-		order_by="parent asc, idx asc",
-		limit=MAX_ITEM_SCAN_ROWS + 1,
 	)
-	if len(rows) > MAX_ITEM_SCAN_ROWS:
-		frappe.throw(
-			_(
-				"More than {0} Sales Invoice item rows match these filters. Narrow the date range, Item, Item Group, Branch, or Warehouse before loading this report."
-			).format(MAX_ITEM_SCAN_ROWS)
-		)
-	return rows
 
 
 def _filter_headers_by_salesperson(
@@ -745,18 +756,12 @@ def _filter_headers_by_salesperson(
 	salesperson = str(salesperson or "").strip()
 	if not salesperson or not headers:
 		return headers
-	rows = frappe.get_all(
+	rows = _read_sales_invoice_children(
 		"Sales Team",
-		filters={
-			"parenttype": "Sales Invoice",
-			"parent": ["in", [row.name for row in headers]],
-			"sales_person": salesperson,
-		},
+		[row.name for row in headers],
+		filters={"sales_person": salesperson},
 		fields=["parent"],
-		limit=MAX_SALES_TEAM_ROWS + 1,
 	)
-	if len(rows) > MAX_SALES_TEAM_ROWS:
-		frappe.throw(_("Salesperson filter matched too many Sales Team rows. Narrow the date range."))
 	parents = {row.parent for row in rows}
 	return [row for row in headers if row.name in parents]
 
@@ -764,15 +769,11 @@ def _filter_headers_by_salesperson(
 def _salespeople_by_invoice(invoice_names: list[str]) -> dict[str, list[str]]:
 	if not invoice_names:
 		return {}
-	rows = frappe.get_all(
+	rows = _read_sales_invoice_children(
 		"Sales Team",
-		filters={"parenttype": "Sales Invoice", "parent": ["in", invoice_names]},
+		invoice_names,
 		fields=["parent", "sales_person", "idx"],
-		order_by="parent asc, idx asc",
-		limit=MAX_SALES_TEAM_ROWS + 1,
 	)
-	if len(rows) > MAX_SALES_TEAM_ROWS:
-		frappe.throw(_("Too many Sales Team rows match this report. Narrow the date range."))
 	result: dict[str, list[str]] = defaultdict(list)
 	for row in rows:
 		if row.sales_person and row.sales_person not in result[row.parent]:

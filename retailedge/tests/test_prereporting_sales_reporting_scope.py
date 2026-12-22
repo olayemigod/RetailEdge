@@ -201,8 +201,11 @@ class TestPrereportingSalesReportingScope(unittest.TestCase):
 			self.assertIn("_get_permitted_invoice_headers", source)
 		item_source = inspect.getsource(sales_reporting._get_invoice_items)
 		team_source = inspect.getsource(sales_reporting._salespeople_by_invoice)
-		self.assertIn('"parent": ["in", invoice_names]', item_source)
-		self.assertIn('"parent": ["in", invoice_names]', team_source)
+		self.assertIn("_read_sales_invoice_children", item_source)
+		self.assertIn("_read_sales_invoice_children", team_source)
+		reader_source = inspect.getsource(sales_reporting._read_sales_invoice_children)
+		self.assertIn('"parent": ["in", batch]', reader_source)
+		self.assertIn('"parenttype": "Sales Invoice"', reader_source)
 
 	def test_governed_wrappers_still_constrain_before_base_dispatch(self):
 		for endpoint, base_name, kwargs in (

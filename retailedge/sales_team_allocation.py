@@ -7,7 +7,7 @@ import frappe
 from frappe import _
 from frappe.utils import flt
 
-from retailedge.sales_reporting import MAX_SALES_TEAM_ROWS
+from retailedge.sales_reporting import _read_sales_invoice_children
 
 UNALLOCATED_SALESPERSON = "Unallocated Sales Team"
 UNASSIGNED_SALESPERSON = "Unassigned Salesperson"
@@ -54,22 +54,14 @@ def resolve_sales_team_allocations(
 
 
 def get_sales_team_allocations(invoice_names: list[str]) -> dict[str, list[tuple[str, float]]]:
-	"""Load bounded Sales Team rows and resolve each invoice with the shared contract."""
+	"""Load complete Sales Team rows for authorized invoices and resolve native allocations."""
 	if not invoice_names:
 		return {}
-	rows = frappe.get_all(
+	rows = _read_sales_invoice_children(
 		"Sales Team",
-		filters={"parent": ["in", invoice_names], "parenttype": "Sales Invoice"},
+		invoice_names,
 		fields=["parent", "sales_person", "allocated_percentage"],
-		order_by="parent asc, idx asc",
-		limit=MAX_SALES_TEAM_ROWS + 1,
 	)
-	if len(rows) > MAX_SALES_TEAM_ROWS:
-		frappe.throw(
-			_("More than {0} Sales Team rows match this scope. Narrow the date range or Branch.").format(
-				MAX_SALES_TEAM_ROWS
-			)
-		)
 	by_invoice: dict[str, list[frappe._dict]] = defaultdict(list)
 	for row in rows:
 		by_invoice[str(row.parent)].append(row)

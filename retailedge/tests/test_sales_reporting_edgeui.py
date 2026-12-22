@@ -56,16 +56,15 @@ class TestSalesReportingEdgeUI(unittest.TestCase):
 		source = self.read(BACKEND)
 		for contract in (
 			"INVOICE_BATCH_SIZE = 500",
-			"MAX_ITEM_SCAN_ROWS = 10000",
-			"MAX_SALES_TEAM_ROWS = 5000",
+			"SALES_CHILD_BATCH_SIZE = 500",
 			"MAX_PAGE_SIZE = 100",
 			"MAX_LINK_RESULTS = 20",
 			'"docstatus": 1',
 			'frappe.get_list(\n\t\t"Sales Invoice"',
 			"iter_named_rows(",
 			"batch_size=INVOICE_BATCH_SIZE",
-			'"parent": ["in", invoice_names]',
-			"limit=MAX_ITEM_SCAN_ROWS + 1",
+			'"parent": ["in", batch]',
+			"batch_size=SALES_CHILD_BATCH_SIZE",
 			"get_operational_branch_scope",
 			"validate_operating_branch",
 			'frappe.has_permission("Sales Invoice", "read")',
@@ -79,8 +78,10 @@ class TestSalesReportingEdgeUI(unittest.TestCase):
 		source = inspect.getsource(sales_reporting._build_sales_by_item_dataset)
 		self.assertLess(source.index("_get_permitted_invoice_headers"), source.index("_get_invoice_items"))
 		item_source = inspect.getsource(sales_reporting._get_invoice_items)
-		self.assertIn('"parent": ["in", invoice_names]', item_source)
-		self.assertIn('"parenttype": "Sales Invoice"', item_source)
+		self.assertIn("_read_sales_invoice_children", item_source)
+		reader_source = inspect.getsource(sales_reporting._read_sales_invoice_children)
+		self.assertIn('"parent": ["in", batch]', reader_source)
+		self.assertIn('"parenttype": "Sales Invoice"', reader_source)
 
 	def test_sales_by_item_handles_returns_without_exposing_cost(self):
 		self.assertEqual(sales_reporting._signed_for_return(125, True), -125)
