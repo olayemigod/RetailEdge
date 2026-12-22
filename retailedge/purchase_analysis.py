@@ -7,8 +7,8 @@ from frappe import _
 from frappe.utils import cint, flt, getdate
 
 from retailedge.purchase_reporting import (
-	MAX_INVOICE_SCAN_ROWS,
-	MAX_ITEM_SCAN_ROWS,
+	INVOICE_BATCH_SIZE,
+	ITEM_BATCH_SIZE,
 	_assert_report_access,
 	_coerce_filters,
 	_company_currency,
@@ -107,8 +107,8 @@ def _build_purchase_analysis_dataset(filters: frappe._dict) -> dict[str, Any]:
 		"scan": {
 			"invoices": len(headers),
 			"item_rows": len(items),
-			"invoice_limit": MAX_INVOICE_SCAN_ROWS,
-			"item_limit": MAX_ITEM_SCAN_ROWS,
+			"invoice_batch_size": INVOICE_BATCH_SIZE,
+			"item_batch_size": ITEM_BATCH_SIZE,
 		},
 		"metadata": {
 			"source": "Submitted ERPNext Purchase Invoice / Purchase Invoice Item",

@@ -232,3 +232,75 @@ class TestReportingBatches(TestCase):
 		self.assertTrue(all(people == ["Seller 0", "Seller 1", "Seller 2"] for people in salespeople.values()))
 		for allocation in allocations.values():
 			self.assertAlmostEqual(sum(weight for _, weight in allocation), 1.0)
+
+
+	def test_purchase_header_batches_preserve_historical_membership(self):
+		from retailedge import purchase_reporting
+
+		for count in (1999, 2000, 2001, 10001):
+			with self.subTest(count=count):
+				names = [f"BUY-{i:06d}" for i in range(count)]
+				for as_of in (False, True):
+					def read(doctype, **kwargs):
+						self.assertEqual(doctype, "Purchase Invoice")
+						filters = kwargs["filters"]
+						self.assertEqual(filters["company"], "Merchant")
+						self.assertEqual(filters["retailedge_branch"], "Abuja")
+						self.assertEqual(filters["docstatus"], 1)
+						self.assertEqual(filters["supplier"], "Supplier")
+						self.assertEqual(filters["posting_date"], ["<=", "2026-12-31"] if as_of else ["between", ["2026-01-01", "2026-12-31"]])
+						self.assertNotIn("outstanding_amount", filters)
+						self.assertNotIn("is_return", filters)
+						cursor = filters.get("name", ["", ""])[1]
+						self.assertLessEqual(kwargs["limit_page_length"], 500)
+						return [
+							frappe._dict(name=name, posting_date="2026-06-01", retailedge_branch="Abuja", outstanding_amount=0, is_return=0)
+							for name in names if name > cursor
+						][:kwargs["limit_page_length"]]
+
+					with (
+						patch.object(purchase_reporting, "_invoice_branch_scope", return_value=("retailedge_branch", "Abuja")),
+						patch.object(purchase_reporting.frappe, "get_list", side_effect=read),
+						patch.object(purchase_reporting.frappe, "get_all") as unscoped,
+					):
+						rows = purchase_reporting._get_permitted_invoice_headers(
+							frappe._dict(company="Merchant", branch="Abuja", supplier="Supplier", from_date="2026-01-01", to_date="2026-12-31", as_of_date="2026-12-31", invoice_kind="All"),
+							as_of=as_of,
+						)
+					self.assertEqual([row.name for row in rows], list(reversed(names)))
+					unscoped.assert_not_called()
+
+	def test_purchase_item_fanout_preserves_parent_scope_and_order(self):
+		from retailedge import purchase_reporting
+
+		names = [f"BUY-{i:06d}" for i in range(2001)]
+		items = [
+			frappe._dict(name=f"ITEM-{i:06d}", parent=names[i % len(names)], idx=i // len(names) + 1, item_code="Product", base_net_amount=10)
+			for i in range(10001)
+		]
+		# Also exercise a single invoice with more than one child page.
+		items.extend(
+			frappe._dict(name=f"ZZ-{i:06d}", parent=names[0], idx=10 + i, item_code="Product", base_net_amount=10)
+			for i in range(1200)
+		)
+
+		def read(doctype, **kwargs):
+			self.assertEqual(doctype, "Purchase Invoice Item")
+			filters = kwargs["filters"]
+			self.assertEqual(filters["parenttype"], "Purchase Invoice")
+			self.assertEqual(filters["item_code"], "Product")
+			self.assertEqual(filters["warehouse"], "Abuja Store")
+			parents = set(filters["parent"][1])
+			self.assertTrue(parents.issubset(names))
+			self.assertLessEqual(len(parents), 500)
+			self.assertLessEqual(kwargs["limit_page_length"], 500)
+			cursor = filters.get("name", ["", ""])[1]
+			return [row for row in items if row.parent in parents and row.name > cursor][:kwargs["limit_page_length"]]
+
+		with patch.object(purchase_reporting.frappe, "get_all", side_effect=read):
+			rows = purchase_reporting._get_invoice_items(names, frappe._dict(item_code="Product", warehouse="Abuja Store"))
+
+		self.assertEqual(len(rows), 11201)
+		self.assertEqual(sum(row.base_net_amount for row in rows), 112010)
+		self.assertEqual([row.parent for row in rows], sorted(row.parent for row in rows))
+		self.assertNotIn("name", rows[0])

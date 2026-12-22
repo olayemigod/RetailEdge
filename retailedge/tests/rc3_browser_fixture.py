@@ -1018,3 +1018,265 @@ def qualify_native_sales_batching() -> dict:
 		frappe.set_user("Administrator")
 		frappe.db.rollback()
 		frappe.clear_cache()
+
+
+def qualify_native_purchase_batching() -> dict:
+	"""Verify complete native purchases, open bills and payment-term commitments."""
+	import os
+	from collections import defaultdict
+	from unittest.mock import patch
+
+	from frappe.utils import flt, getdate
+
+	from retailedge import cash_flow_outlook, customer_receivables, purchase_analysis, purchase_reporting, supplier_payables
+
+	if (
+		frappe.local.site != "retail-browser.localhost"
+		or not frappe.conf.allow_tests
+		or os.environ.get("RETAILEDGE_CASHIER_POSTING_QA") != "ephemeral-ci-only"
+		or frappe.session.user != "Administrator"
+	):
+		raise RuntimeError("Native purchase qualification requires the disposable CI site.")
+
+	branch = BRANCHES[0]
+	today = nowdate()
+	created = []
+	try:
+		company = frappe.get_doc("Company", COMPANY)
+		currency = company.default_currency
+		group = frappe.db.get_value("Supplier Group", {"is_group": 0}, "name")
+		if not group:
+			root = frappe.db.get_value("Supplier Group", {"is_group": 1}, "name")
+			if not root:
+				assert not frappe.db.count("Supplier Group")
+				root = frappe.get_doc(
+					{"doctype": "Supplier Group", "supplier_group_name": "Batch QA Suppliers", "is_group": 1}
+				).insert().name
+			group = frappe.get_doc(
+				{
+					"doctype": "Supplier Group",
+					"supplier_group_name": "Batch QA Supplier Group",
+					"parent_supplier_group": root,
+					"is_group": 0,
+				}
+			).insert().name
+		supplier = frappe.get_doc(
+			{
+				"doctype": "Supplier",
+				"supplier_name": "RetailEdge Batch QA Supplier",
+				"supplier_type": "Company",
+				"supplier_group": group,
+			}
+		).insert()
+		buying_price_list = frappe.db.get_value(
+			"Price List", {"buying": 1, "enabled": 1, "currency": currency}, "name"
+		)
+		if not buying_price_list:
+			buying_price_list = frappe.get_doc(
+				{
+					"doctype": "Price List",
+					"price_list_name": "RetailEdge Batch QA Buying",
+					"currency": currency,
+					"buying": 1,
+					"enabled": 1,
+				}
+			).insert().name
+
+		terms = []
+		for days in (7, 21):
+			term = frappe.get_doc(
+				{
+					"doctype": "Payment Term",
+					"payment_term_name": f"RetailEdge Batch QA {days} days",
+					"invoice_portion": 50,
+					"due_date_based_on": "Day(s) after invoice date",
+					"credit_days": days,
+				}
+			).insert()
+			terms.append(
+				{
+					"payment_term": term.name,
+					"invoice_portion": 50,
+					"due_date_based_on": "Day(s) after invoice date",
+					"credit_days": days,
+				}
+			)
+		template = frappe.get_doc(
+			{
+				"doctype": "Payment Terms Template",
+				"template_name": "RetailEdge Batch QA Instalments",
+				"terms": terms,
+			}
+		).insert()
+		payable_account = _first_leaf_account(COMPANY, root_type="Liability", account_type="Payable")
+		expense_account = _first_leaf_account(COMPANY, root_type="Expense")
+		cost_center = _first_cost_center(COMPANY)
+		warehouse = frappe.db.get_value(
+			"Warehouse",
+			{"warehouse_name": f"{branch} Stock", "company": COMPANY, "is_group": 0},
+			"name",
+		)
+		assert warehouse
+		expected = {}
+		for index in range(3):
+			invoice = frappe.get_doc(
+				{
+					"doctype": "Purchase Invoice",
+					"company": COMPANY,
+					"supplier": supplier.name,
+					"posting_date": today,
+					"bill_date": today,
+					"bill_no": f"BATCH-QA-{index}",
+					"due_date": add_days(today, 21),
+					"currency": currency,
+					"conversion_rate": 1,
+					"buying_price_list": buying_price_list,
+					"price_list_currency": currency,
+					"plc_conversion_rate": 1,
+					"credit_to": payable_account,
+					"set_warehouse": warehouse,
+					"retailedge_branch": branch,
+					"payment_terms_template": template.name,
+					"update_stock": 0,
+					"items": [
+						{
+							"item_code": ITEM,
+							"qty": 2,
+							"rate": 1000,
+							"warehouse": warehouse,
+							"expense_account": expense_account,
+							"cost_center": cost_center,
+						}
+					],
+				}
+			)
+			if invoice.meta.has_field("branch"):
+				invoice.branch = branch
+			invoice.insert()
+			invoice.submit()
+			invoice.reload()
+			assert len(invoice.payment_schedule) == 2
+			assert flt(invoice.outstanding_amount) > 0
+			assert {getdate(row.due_date) for row in invoice.payment_schedule} == {
+				getdate(add_days(today, 7)), getdate(add_days(today, 21))
+			}
+			created.append(invoice.name)
+			expected[invoice.name] = flt(invoice.outstanding_amount)
+			gl = frappe.get_all(
+				"GL Entry",
+				filters={"voucher_type": "Purchase Invoice", "voucher_no": invoice.name, "account": payable_account, "is_cancelled": 0},
+				fields=["debit", "credit"],
+			)
+			assert abs(sum(flt(row.credit) - flt(row.debit) for row in gl) - expected[invoice.name]) < 0.01
+
+		filters = {
+			"company": COMPANY, "branch": branch, "supplier": supplier.name,
+			"from_date": today, "to_date": today, "invoice_kind": "Purchases",
+		}
+		payables_filters = {"company": COMPANY, "branch": branch, "supplier": supplier.name, "as_of_date": today}
+		outlook_filters = {"company": COMPANY, "branch": branch}
+		baseline = purchase_reporting.get_purchase_register_export(filters)
+		baseline_analysis = purchase_analysis.get_purchase_analysis_export({**filters, "group_by": "Item"})
+		baseline_payables = supplier_payables.get_supplier_payables_export(payables_filters)
+		baseline_outlook = cash_flow_outlook.get_cash_flow_outlook(outlook_filters)
+		with (
+			patch.object(purchase_reporting, "INVOICE_BATCH_SIZE", 1),
+			patch.object(purchase_reporting, "ITEM_BATCH_SIZE", 1),
+			patch.object(customer_receivables, "INVOICE_BATCH_SIZE", 1),
+		):
+			report = purchase_reporting.get_purchase_register(filters, page=1, page_size=25)
+			export = purchase_reporting.get_purchase_register_export(filters)
+			analysis = purchase_analysis.get_purchase_analysis_export({**filters, "group_by": "Item"})
+			payables = supplier_payables.get_supplier_payables_export(payables_filters)
+			outlook = cash_flow_outlook.get_cash_flow_outlook(outlook_filters)
+			outlook_export = cash_flow_outlook.get_cash_flow_outlook_export(outlook_filters)
+			_, purchase_names, _ = cash_flow_outlook._permitted_invoice_names(COMPANY, branch)
+
+		assert export["rows"] == baseline["rows"]
+		assert export["summary"] == report["summary"] == baseline["summary"]
+		assert report["pagination"]["total_rows"] == len(created) == len(export["rows"])
+		assert {row["invoice"]: flt(row["outstanding"]) for row in export["rows"]} == expected
+		assert analysis["rows"] == baseline_analysis["rows"]
+		assert analysis["summary"] == baseline_analysis["summary"]
+		native_items = frappe.get_all(
+			"Purchase Invoice Item",
+			filters={"parenttype": "Purchase Invoice", "parent": ["in", created]},
+			fields=["base_net_amount"],
+		)
+		assert abs(sum(flt(row["net_purchased"]) for row in analysis["rows"]) - sum(flt(row.base_net_amount) for row in native_items)) < 0.01
+		assert payables["rows"] == baseline_payables["rows"]
+		assert payables["summary"] == baseline_payables["summary"]
+		assert {row["invoice"]: flt(row["outstanding"]) for row in payables["rows"]} == expected
+		assert set(created).issubset(purchase_names)
+		assert outlook["rows"] == outlook_export["rows"] == baseline_outlook["rows"]
+		assert outlook["summary"] == outlook_export["summary"] == baseline_outlook["summary"]
+
+		# Native AR/AP engine must actually split our three invoices by terms,
+		# not merely reproduce the same incorrect total across report batches.
+		native_payables = cash_flow_outlook._native_outstanding_rows(COMPANY, "Payable")
+		schedule = [
+			row for row in native_payables
+			if row.get("voucher_type") == "Purchase Invoice" and row.get("voucher_no") in created
+			and flt(row.get("outstanding")) > 0
+		]
+		assert len(schedule) == 6
+		for name in created:
+			allocations = [row for row in schedule if row.voucher_no == name]
+			assert len(allocations) == 2
+			assert {getdate(row.due_date) for row in allocations} == {
+				getdate(add_days(today, 7)), getdate(add_days(today, 21))
+			}
+			assert all(abs(flt(row.outstanding) - expected[name] / 2) < 0.01 for row in allocations)
+		assert abs(sum(flt(row.outstanding) for row in schedule) - sum(expected.values())) < 0.01
+
+		# Compare every payable week with native date allocations independently.
+		week_totals = defaultdict(float)
+		beyond = 0.0
+		for row in native_payables:
+			if row.get("voucher_type") != "Purchase Invoice" or row.get("voucher_no") not in purchase_names:
+				continue
+			amount = flt(row.get("outstanding"))
+			if amount <= 0:
+				continue
+			days = (getdate(row.get("due_date") or row.get("posting_date") or today) - getdate(today)).days
+			week = 0 if days <= 0 else (days - 1) // 7 + 1
+			if week <= 13:
+				week_totals[week] += amount
+			else:
+				beyond += amount
+		for index, row in enumerate(outlook["rows"]):
+			assert abs(flt(row["payables_due"]) - week_totals[index]) < 0.01
+		assert abs(flt(outlook["beyond_horizon"]["payables"]) - beyond) < 0.01
+
+		frappe.set_user("browser-no-access@example.com")
+		try:
+			for endpoint, arguments in (
+				(purchase_reporting.get_purchase_register_export, filters),
+				(supplier_payables.get_supplier_payables_export, payables_filters),
+				(cash_flow_outlook.get_cash_flow_outlook_export, outlook_filters),
+			):
+				try:
+					endpoint(arguments)
+				except frappe.PermissionError:
+					pass
+				else:
+					raise AssertionError("Unauthorized persona accessed purchase or commitment export.")
+		finally:
+			frappe.set_user("Administrator")
+
+		return {
+			"status": "NATIVE_PURCHASE_BATCHING_PASS",
+			"submitted_invoices_created": len(created),
+			"native_outstanding_total": sum(expected.values()),
+			"native_payment_term_rows": len(schedule),
+			"forced_batch_size": 1,
+			"purchase_analysis_parity": True,
+			"purchase_register_export_parity": True,
+			"supplier_payables_gl_parity": True,
+			"cash_commitments_native_weekly_parity": True,
+			"unauthorized_exports_denied": True,
+		}
+	finally:
+		frappe.set_user("Administrator")
+		frappe.db.rollback()
+		frappe.clear_cache()

@@ -167,3 +167,48 @@ def test_legacy_branch_fallback_never_mutates_purchase_invoices_or_exposes_cross
 		assert forbidden not in source
 	assert "resolve_transaction_branch(doc)" in source
 	assert 'frappe.has_permission("Purchase Invoice", "read", doc=doc)' in source
+
+
+def test_complete_legacy_candidates_preserve_scope_and_no_duplicate_payables():
+	names = [f"LEGACY-{i:06d}" for i in range(2101)]
+	seen = []
+
+	def read(doctype, **kwargs):
+		assert doctype == "Purchase Invoice"
+		filters = kwargs["filters"]
+		assert filters["company"] == "Scope Co"
+		assert filters["docstatus"] == 1
+		assert filters["posting_date"] == ["<=", "2026-10-08"]
+		assert filters["outstanding_amount"] == [">", 0]
+		assert filters["is_return"] == 0
+		assert ["retailedge_branch", "is", "not set"] in kwargs["or_filters"]
+		assert ["retailedge_branch", "=", ""] in kwargs["or_filters"]
+		assert kwargs["order_by"] == "name asc"
+		assert kwargs["limit_page_length"] <= 500
+		cursor = filters.get("name", ["", ""])[1]
+		return [_candidate(name, outstanding=10) for name in names if name > cursor][:kwargs["limit_page_length"]]
+
+	def resolve(name):
+		seen.append(name)
+		if name == names[0]:
+			return "Branch B"
+		if name == names[1]:
+			return ""
+		return "Branch A"
+
+	dataset = _empty_dataset()
+	with (
+		patch.object(fallback.purchase_reporting, "_invoice_branch_scope", return_value=("retailedge_branch", "Branch A")),
+		patch.object(fallback.purchase_reporting, "_outstanding_is_company_currency", return_value=True),
+		patch.object(fallback.frappe, "get_list", side_effect=read),
+		patch.object(fallback, "_resolve_legacy_branch", side_effect=resolve),
+	):
+		result = fallback.merge_legacy_branch_payables(dataset, _filters())
+	assert seen == names
+	assert len(result["rows"]) == 2099
+	assert len({row["invoice"] for row in result["rows"]}) == 2099
+	assert result["summary"][0]["value"] == 20990
+	assert result["scan"]["legacy_branch_rows_added"] == 2099
+	assert result["scan"]["invoices"] == 2099
+	assert all(row["branch"] == "Branch A" for row in result["rows"])
+	assert names[-1] in {row["invoice"] for row in result["rows"]}

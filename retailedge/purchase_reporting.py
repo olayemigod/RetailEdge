@@ -14,6 +14,7 @@ from retailedge.branch_context import (
 	resolve_branch_from_warehouse,
 )
 from retailedge.operating_context import get_operational_branch_scope, validate_operating_branch
+from retailedge.reporting_batches import batched_names, iter_named_rows
 from retailedge.reporting_capabilities import require_report_view_access
 from retailedge.stock_movement_filters import branch_query, warehouse_query
 
@@ -21,6 +22,9 @@ DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 100
 MAX_LINK_RESULTS = 20
 MAX_SUPPLIER_OPTION_SCAN = 60
+INVOICE_BATCH_SIZE = 500
+ITEM_BATCH_SIZE = 500
+# Retain legacy constants until the other independent consumers are audited.
 MAX_INVOICE_SCAN_ROWS = 2000
 MAX_ITEM_SCAN_ROWS = 10000
 NO_BRANCH_SCOPE_SENTINEL = "__never__"
@@ -84,8 +88,8 @@ def get_purchase_reporting_context() -> dict[str, Any]:
 			"can_pay_supplier": _can_create_payment_entry(),
 		},
 		"limits": {
-			"invoice_scan": MAX_INVOICE_SCAN_ROWS,
-			"item_scan": MAX_ITEM_SCAN_ROWS,
+			"invoice_batch_size": INVOICE_BATCH_SIZE,
+			"item_batch_size": ITEM_BATCH_SIZE,
 			"page_size": MAX_PAGE_SIZE,
 			"link_results": MAX_LINK_RESULTS,
 		},
@@ -390,7 +394,7 @@ def _build_purchase_register_dataset(filters: frappe._dict) -> dict[str, Any]:
 		"rows": rows,
 		"summary": summary,
 		"company_currency": currency,
-		"scan": {"invoices": len(headers), "invoice_limit": MAX_INVOICE_SCAN_ROWS},
+		"scan": {"invoices": len(headers), "invoice_batch_size": INVOICE_BATCH_SIZE},
 	}
 
 
@@ -455,7 +459,7 @@ def _build_supplier_payables_dataset(filters: frappe._dict) -> dict[str, Any]:
 		"rows": rows,
 		"summary": summary,
 		"company_currency": currency,
-		"scan": {"invoices": len(headers), "invoice_limit": MAX_INVOICE_SCAN_ROWS},
+		"scan": {"invoices": len(headers), "invoice_batch_size": INVOICE_BATCH_SIZE},
 	}
 
 
@@ -499,19 +503,15 @@ def _get_permitted_invoice_headers(filters: frappe._dict, *, as_of: bool) -> lis
 	]
 	if branch_field:
 		fields.append(branch_field)
-	rows = frappe.get_list(
-		"Purchase Invoice",
-		filters=query_filters,
-		fields=fields,
-		order_by="posting_date desc, name desc",
-		limit=MAX_INVOICE_SCAN_ROWS + 1,
-	)
-	if len(rows) > MAX_INVOICE_SCAN_ROWS:
-		frappe.throw(
-			_(
-				"More than {0} submitted Purchase Invoices match these filters. Narrow the scope before loading this report."
-			).format(MAX_INVOICE_SCAN_ROWS)
+	rows = list(
+		iter_named_rows(
+			lambda **kwargs: frappe.get_list("Purchase Invoice", **kwargs),
+			filters=query_filters,
+			fields=fields,
+			batch_size=INVOICE_BATCH_SIZE,
 		)
+	)
+	rows.sort(key=lambda row: (str(row.posting_date or ""), row.name), reverse=True)
 	for row in rows:
 		row["branch"] = row.get(branch_field) if branch_field else ""
 	return rows
@@ -520,36 +520,35 @@ def _get_permitted_invoice_headers(filters: frappe._dict, *, as_of: bool) -> lis
 def _get_invoice_items(invoice_names: list[str], filters: frappe._dict) -> list[frappe._dict]:
 	if not invoice_names:
 		return []
-	query_filters: dict[str, Any] = {"parenttype": "Purchase Invoice", "parent": ["in", invoice_names]}
+	query_filters: dict[str, Any] = {"parenttype": "Purchase Invoice"}
 	if filters.get("item_code"):
 		query_filters["item_code"] = filters.item_code
 	if filters.get("item_group"):
 		query_filters["item_group"] = filters.item_group
 	if filters.get("warehouse"):
 		query_filters["warehouse"] = filters.warehouse
-	rows = frappe.get_all(
-		"Purchase Invoice Item",
-		filters=query_filters,
-		fields=[
-			"parent",
-			"item_code",
-			"item_name",
-			"item_group",
-			"stock_uom",
-			"qty",
-			"base_net_amount",
-			"warehouse",
-		],
-		order_by="parent asc, idx asc",
-		limit=MAX_ITEM_SCAN_ROWS + 1,
-	)
-	if len(rows) > MAX_ITEM_SCAN_ROWS:
-		frappe.throw(
-			_(
-				"More than {0} Purchase Invoice item rows match these filters. Narrow the scope before loading this report."
-			).format(MAX_ITEM_SCAN_ROWS)
+	fields = [
+		"parent",
+		"item_code",
+		"item_name",
+		"item_group",
+		"stock_uom",
+		"qty",
+		"base_net_amount",
+		"warehouse",
+	]
+	rows = [
+		row
+		for batch in batched_names(sorted(set(invoice_names)), ITEM_BATCH_SIZE)
+		for row in iter_named_rows(
+			lambda **kwargs: frappe.get_all("Purchase Invoice Item", **kwargs),
+			filters={**query_filters, "parent": ["in", batch]},
+			fields=[*fields, "name", "idx"],
+			batch_size=ITEM_BATCH_SIZE,
 		)
-	return rows
+	]
+	rows.sort(key=lambda row: (str(row.parent or ""), cint(row.idx), str(row.name or "")))
+	return [frappe._dict({field: row.get(field) for field in fields}) for row in rows]
 
 
 def _invoice_branch_scope(filters: frappe._dict) -> tuple[str | None, Any]:
