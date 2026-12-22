@@ -8,6 +8,7 @@ from frappe import _
 from frappe.utils import cint, date_diff, flt, getdate
 
 from retailedge import purchase_reporting
+from retailedge.reporting_batches import iter_named_rows
 from retailedge.transaction_branch_attribution import resolve_transaction_branch
 
 
@@ -194,24 +195,19 @@ def merge_legacy_branch_payables(dataset: dict[str, Any], filters: frappe._dict)
 		"is_return",
 		branch_field,
 	]
-	candidates = frappe.get_list(
-		"Purchase Invoice",
+	candidates = iter_named_rows(
+		lambda **kwargs: frappe.get_list(
+			"Purchase Invoice",
+			or_filters=[
+				[branch_field, "is", "not set"],
+				[branch_field, "=", ""],
+			],
+			**kwargs,
+		),
 		filters=_legacy_candidate_filters(filters),
-		or_filters=[
-			[branch_field, "is", "not set"],
-			[branch_field, "=", ""],
-		],
 		fields=fields,
-		order_by="posting_date desc, name desc",
-		limit=purchase_reporting.MAX_INVOICE_SCAN_ROWS + 1,
+		batch_size=purchase_reporting.INVOICE_BATCH_SIZE,
 	)
-	if len(candidates) > purchase_reporting.MAX_INVOICE_SCAN_ROWS:
-		frappe.throw(
-			_(
-				"More than {0} historical open Purchase Invoices need Branch resolution. "
-				"Narrow Supplier or status before loading Supplier Payables."
-			).format(purchase_reporting.MAX_INVOICE_SCAN_ROWS)
-		)
 
 	rows = list(dataset.get("rows") or [])
 	existing_invoices = {str(row.get("invoice") or "") for row in rows}
