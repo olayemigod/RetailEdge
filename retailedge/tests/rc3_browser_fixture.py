@@ -1535,3 +1535,183 @@ def qualify_native_customer_intelligence_batching() -> dict:
 		frappe.set_user("Administrator")
 		frappe.db.rollback()
 		frappe.clear_cache()
+
+
+def qualify_native_sales_quality_batching() -> dict:
+	"""Compare scoped sales quality and returns against submitted native item records."""
+	import os
+	from unittest.mock import patch
+
+	from erpnext.accounts.doctype.sales_invoice.sales_invoice import make_sales_return
+	from frappe.utils import flt
+
+	from retailedge import sales_quality_intelligence as quality
+	from retailedge import sales_reporting
+
+	if (
+		frappe.local.site != "retail-browser.localhost"
+		or not frappe.conf.allow_tests
+		or os.environ.get("RETAILEDGE_CASHIER_POSTING_QA") != "ephemeral-ci-only"
+		or frappe.session.user != "Administrator"
+	):
+		raise RuntimeError("Native sales quality qualification requires the disposable CI site.")
+
+	branch = BRANCHES[0]
+	today = nowdate()
+	try:
+		source = frappe.get_doc("Customer", CUSTOMER)
+		customer = frappe.get_doc(
+			{
+				"doctype": "Customer",
+				"customer_name": "RetailEdge Sales Quality Batch QA",
+				"customer_type": "Company",
+				"customer_group": source.customer_group,
+				"territory": source.territory,
+			}
+		).insert()
+		created = []
+		_ensure_second_item()
+		for index in range(2):
+			values = _sales_invoice_values(branch, f"Sales quality batch QA {index}")
+			values.update(
+				customer=customer.name,
+				ignore_pricing_rule=1,
+				apply_discount_on="Net Total",
+				additional_discount_percentage=5,
+			)
+			values["items"][0].update(price_list_rate=1500, discount_percentage=10, rate=1350)
+			values["items"].append({
+				**values["items"][0],
+				"item_code": SECOND_ITEM,
+				"qty": 1,
+				"price_list_rate": 500,
+				"discount_percentage": 0,
+				"rate": 500,
+			})
+			invoice = frappe.get_doc(values)
+			if invoice.meta.has_field("branch"):
+				invoice.branch = branch
+			invoice.insert()
+			invoice.submit()
+			invoice.reload()
+			assert invoice.docstatus == 1 and len(invoice.items) == 2
+			assert flt(invoice.base_discount_amount) > 0
+			assert invoice.retailedge_branch == branch
+			created.append(invoice.name)
+
+		credit = make_sales_return(created[0])
+		credit.retailedge_branch = branch
+		if credit.meta.has_field("branch"):
+			credit.branch = branch
+		credit.insert()
+		credit.submit()
+		credit.reload()
+		assert credit.docstatus == 1 and credit.is_return and credit.return_against == created[0]
+		assert len(credit.items) == 2 and all(flt(row.base_net_amount) < 0 for row in credit.items)
+
+		warehouse = frappe.db.get_value("Sales Invoice", created[0], "set_warehouse")
+		item_group = frappe.db.get_value("Item", ITEM, "item_group")
+		assert warehouse and item_group
+		filters = {
+			"company": COMPANY, "branch": branch, "customer": customer.name,
+			"from_date": today, "to_date": today, "item_code": ITEM,
+			"item_group": item_group, "warehouse": warehouse,
+		}
+		native_headers = frappe.get_list(
+			"Sales Invoice",
+			filters={
+				"company": COMPANY, "retailedge_branch": branch, "customer": customer.name,
+				"docstatus": 1, "posting_date": today,
+			},
+			fields=["name", "is_return", "base_discount_amount", "base_net_total"],
+			limit_page_length=0,
+		)
+		assert {row.name for row in native_headers} == {*created, credit.name}
+		native_items = frappe.get_all(
+			"Sales Invoice Item",
+			filters={"parenttype": "Sales Invoice", "parent": ["in", [*created, credit.name]]},
+			fields=[
+				"parent", "item_code", "item_group", "warehouse", "qty", "stock_qty",
+				"base_price_list_rate", "base_rate_with_margin", "base_net_amount", "incoming_rate",
+			],
+			limit_page_length=0,
+		)
+		assert len(native_items) == 6
+		selected = [
+			row for row in native_items
+			if row.item_code == ITEM and row.item_group == item_group and row.warehouse == warehouse
+		]
+		assert len(selected) == 3
+		return_rows = [row for row in selected if row.parent == credit.name]
+		assert len(return_rows) == 1
+		expected_return = abs(flt(return_rows[0].base_net_amount))
+		assert 0 < expected_return < abs(flt(credit.base_net_total))
+		baseline = quality.get_sales_quality_intelligence_export(filters)
+		with (
+			patch.object(quality, "INVOICE_BATCH_SIZE", 1),
+			patch.object(sales_reporting, "INVOICE_BATCH_SIZE", 1),
+			patch.object(sales_reporting, "SALES_CHILD_BATCH_SIZE", 1),
+		):
+			report = quality.get_sales_quality_intelligence(filters, page=1, page_size=25)
+			export = quality.get_sales_quality_intelligence_export(filters)
+			with patch.object(quality, "should_hide_cost_price", return_value=True):
+				restricted = quality.get_sales_quality_intelligence_export(filters)
+
+		assert export["rows"] == baseline["rows"] == report["rows"]
+		assert export["summary"] == baseline["summary"] == report["summary"]
+		assert report["pagination"]["total_rows"] == 2
+		assert export["scan"]["item_rows"] == 2
+		rows = {row["invoice"]: row for row in export["rows"]}
+		assert set(rows) == set(created)
+		for native in selected:
+			if native.parent == credit.name:
+				continue
+			row = rows[native.parent]
+			header = next(header for header in native_headers if header.name == native.parent)
+			reference = (flt(native.base_rate_with_margin) or flt(native.base_price_list_rate)) * flt(native.qty)
+			net = flt(native.base_net_amount)
+			cost = flt(native.incoming_rate) * flt(native.stock_qty)
+			assert reference > net > 0
+			assert net < flt(header.base_net_total)
+			assert abs(flt(row["reference_value"]) - reference) < 0.01
+			assert abs(flt(row["net_sales"]) - net) < 0.01
+			assert abs(flt(row["price_reduction"]) - (reference - net)) < 0.01
+			assert abs(flt(row["additional_discount_amount"]) - flt(header.base_discount_amount)) < 0.01
+			assert abs(flt(row["gross_profit"]) - (net - cost)) < 0.01
+		summary = {row["label"]: row["value"] for row in export["summary"]}
+		assert summary["Returns"] == 1
+		assert abs(flt(summary["Return Value"]) - expected_return) < 0.01
+		assert {row["invoice"] for row in restricted["rows"]} == set(created)
+		assert all(
+			"gross_profit" not in row and "cost_of_sales" not in row
+			for row in restricted["rows"]
+		)
+
+		frappe.set_user("browser-no-access@example.com")
+		try:
+			quality.get_sales_quality_intelligence_export(filters)
+		except frappe.PermissionError:
+			pass
+		else:
+			raise AssertionError("Unauthorized persona accessed sales quality export.")
+		finally:
+			frappe.set_user("Administrator")
+
+		return {
+			"status": "NATIVE_SALES_QUALITY_BATCHING_PASS",
+			"submitted_sales_invoices": len(created),
+			"submitted_returns": 1,
+			"native_item_rows": len(native_items),
+			"selected_item_rows": len(selected),
+			"selected_return_value": expected_return,
+			"forced_batch_size": 1,
+			"scoped_sales_discount_and_cost_parity": True,
+			"companion_items_excluded": True,
+			"report_export_parity": True,
+			"restricted_cost_fields_omitted": True,
+			"unauthorized_export_denied": True,
+		}
+	finally:
+		frappe.set_user("Administrator")
+		frappe.db.rollback()
+		frappe.clear_cache()
