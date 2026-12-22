@@ -9,10 +9,10 @@ from frappe.utils import flt, getdate, nowdate
 
 from retailedge.cash_custody import get_cash_custody_snapshot
 from retailedge.cashier_context import get_current_cashier_context
+from retailedge.invoice_payment_summary import collect_payment_breakdown, invoice_payment_summaries
 from retailedge.operating_context import get_operating_context, resolve_operational_branch
 from retailedge.pos_cashier_expense import _build_pos_closing_cashier_expense_summary
 from retailedge.setup_roles import user_has_retailedge_role
-
 
 RECENT_ACTIVITY_LIMIT = 50
 
@@ -64,8 +64,9 @@ def _invoices_for_date(
 	work_date: str,
 	company: str = "",
 	branch: str = "",
+	doctype: str = "Sales Invoice",
 ) -> list[dict[str, Any]]:
-	if not frappe.db.exists("DocType", "Sales Invoice"):
+	if not frappe.db.exists("DocType", doctype):
 		return []
 
 	filters: dict[str, Any] = {
@@ -73,14 +74,16 @@ def _invoices_for_date(
 		"owner": user,
 		"posting_date": work_date,
 	}
-	if not company or not branch or not _has_field("Sales Invoice", "company"):
+	if not company or not branch or not _has_field(doctype, "company"):
 		frappe.throw(_("Your work requires a valid company and branch."), frappe.PermissionError)
 	filters["company"] = company
-	branch_field = "retailedge_branch" if _has_field("Sales Invoice", "retailedge_branch") else ""
-	if not branch_field and _has_field("Sales Invoice", "branch"):
+	branch_field = "retailedge_branch" if _has_field(doctype, "retailedge_branch") else ""
+	if not branch_field and _has_field(doctype, "branch"):
 		branch_field = "branch"
 	if not branch_field:
-		frappe.throw(_("Sales branch information is unavailable. Contact your administrator."), frappe.PermissionError)
+		frappe.throw(
+			_("Sales branch information is unavailable. Contact your administrator."), frappe.PermissionError
+		)
 	filters[branch_field] = branch
 
 	fields = ["name", "posting_date", "creation", "owner", "docstatus"]
@@ -105,15 +108,17 @@ def _invoices_for_date(
 		"return_against",
 		"currency",
 		"pos_profile",
+		"is_consolidated",
+		"consolidated_invoice",
 	):
-		_field_if_present("Sales Invoice", fieldname, fields)
+		_field_if_present(doctype, fieldname, fields)
 	if branch_field and branch_field not in fields:
 		fields.append(branch_field)
 
 	# A single cashier business day is deliberately loaded completely so the KPI
 	# totals are authoritative. Only the presentation list is capped afterwards.
 	return frappe.get_all(
-		"Sales Invoice",
+		doctype,
 		filters=filters,
 		fields=list(dict.fromkeys(fields)),
 		order_by="creation desc",
@@ -146,8 +151,9 @@ def _outstanding_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
 	}
 
 
-def _shift_outstanding(*, user: str, company: str, branch: str, opening_shift: str,
-	include_invoice_statuses: bool = False) -> dict[str, Any]:
+def _shift_outstanding(
+	*, user: str, company: str, branch: str, opening_shift: str, include_invoice_statuses: bool = False
+) -> dict[str, Any]:
 	# Reject incomplete identity before even resolving DocType metadata.
 	unknown = {"outstanding_total": None, "outstanding_count": None}
 	if include_invoice_statuses:
@@ -155,23 +161,39 @@ def _shift_outstanding(*, user: str, company: str, branch: str, opening_shift: s
 	if not (user and company and branch and opening_shift):
 		return unknown
 	# Do not substitute a day or POS Profile for the exact opening-shift link.
-	shift_field = next((
-		field for field in ("posa_pos_opening_shift", "pos_opening_shift", "opening_shift")
-		if _has_field("Sales Invoice", field)
-	), None)
-	branch_field = next((
-		field for field in ("retailedge_branch", "branch") if _has_field("Sales Invoice", field)
-	), None)
+	shift_field = next(
+		(
+			field
+			for field in ("posa_pos_opening_shift", "pos_opening_shift", "opening_shift")
+			if _has_field("Sales Invoice", field)
+		),
+		None,
+	)
+	branch_field = next(
+		(field for field in ("retailedge_branch", "branch") if _has_field("Sales Invoice", field)), None
+	)
 	if not (shift_field and branch_field):
 		return unknown
-	fields = ["name", "outstanding_amount", "currency", "party_account_currency",
-		"conversion_rate", "is_return", "return_against"]
+	fields = [
+		"name",
+		"outstanding_amount",
+		"currency",
+		"party_account_currency",
+		"conversion_rate",
+		"is_return",
+		"return_against",
+	]
 	if include_invoice_statuses:
 		fields.append("status")
 	rows = frappe.get_all(
 		"Sales Invoice",
-		filters={"docstatus": 1, "owner": user, "company": company,
-				 branch_field: branch, shift_field: opening_shift},
+		filters={
+			"docstatus": 1,
+			"owner": user,
+			"company": company,
+			branch_field: branch,
+			shift_field: opening_shift,
+		},
 		fields=fields,
 		limit_page_length=0,
 	)
@@ -179,114 +201,24 @@ def _shift_outstanding(*, user: str, company: str, branch: str, opening_shift: s
 	if include_invoice_statuses:
 		# Exact shift, not the capped daily display. No customer or ledger details.
 		result["invoice_statuses"] = [
-			{"reference": row["name"], "status": row.get("status") or "Submitted",
-			 "outstanding_amount": _outstanding_in_company_currency(row)}
+			{
+				"reference": row["name"],
+				"status": row.get("status") or "Submitted",
+				"outstanding_amount": _outstanding_in_company_currency(row),
+			}
 			for row in rows
 		]
 	return result
 
 
-def _payment_breakdown(
-	invoice_rows: list[dict[str, Any]],
-) -> tuple[float, list[dict[str, Any]], dict[str, float]]:
-	"""Aggregate net tender and native Payment Entry allocations on scoped invoices.
-
-	Only invoice identifiers already selected by the signed-in cashier's work
-	provider enter this query. Never expose Payment Entry or ledger records.
-	Payment allocations are not evidence that money entered the current till.
-	All displayed amounts use company currency at the invoice conversion rate
-	for allocations denominated in the invoice currency.
-	"""
-	invoices = {row["name"]: row for row in invoice_rows if row.get("name")}
-	if not invoices:
-		return 0.0, [], {}
-	names = list(invoices)
-	by_mode: dict[str, float] = defaultdict(float)
-	by_invoice: dict[str, float] = dict.fromkeys(names, 0.0)
-	change_modes: dict[str, str] = {}
-
-	def add(name, mode, amount):
-		by_invoice[name] += amount
-		by_mode[mode] += amount
-
-	rows = frappe.get_all(
-		"Sales Invoice Payment",
-		filters={"parenttype": "Sales Invoice", "parent": ["in", names]},
-		fields=["parent", "mode_of_payment", "amount", "base_amount", "account"],
-		order_by="parent asc, idx asc",
-		limit_page_length=0,
-	)
-	for row in rows:
-		name = row.get("parent")
-		if name not in invoices:
-			continue
-		invoice = invoices[name]
-		mode = str(row.get("mode_of_payment") or _("Other payment"))
-		amount = row.get("base_amount")
-		if amount is None:
-			amount = flt(row.get("amount")) * _invoice_rate(invoice)
-		add(name, mode, flt(amount))
-		if row.get("account") and row.get("account") == invoice.get("account_for_change_amount"):
-			change_modes.setdefault(name, mode)
-	for name, invoice in invoices.items():
-		change = invoice.get("base_change_amount")
-		if change is None:
-			change = flt(invoice.get("change_amount")) * _invoice_rate(invoice)
-		if flt(change):
-			add(name, change_modes.get(name) or _("Change returned"), -flt(change))
-
-	# The invoice's own POS tender is already counted above. Only live Payment
-	# Entry allocations are added from the receivable ledger, not invoice
-	# creation, credit notes, write-offs or unrelated/unallocated receipts.
-	ledger = frappe.get_all(
-		"Payment Ledger Entry",
-		filters={
-			"against_voucher_type": "Sales Invoice",
-			"against_voucher_no": ["in", names],
-			"voucher_type": "Payment Entry",
-			"account_type": "Receivable",
-			"party_type": "Customer",
-			"delinked": 0,
-		},
-		fields=["voucher_no", "against_voucher_no", "company", "party", "account",
-				"amount", "account_currency", "amount_in_account_currency"],
-		limit_page_length=0,
-	)
-	payment_names = sorted({row["voucher_no"] for row in ledger if row.get("voucher_no")})
-	payments = {
-		row["name"]: row for row in frappe.get_all(
-			"Payment Entry",
-			filters={"name": ["in", payment_names], "docstatus": 1,
-					 "party_type": "Customer", "payment_type": ["in", ["Receive", "Pay"]]},
-			fields=["name", "company", "party", "mode_of_payment"],
-			limit_page_length=0,
-		)
-	} if payment_names else {}
-	for row in ledger:
-		name = row.get("against_voucher_no")
-		invoice = invoices.get(name)
-		payment = payments.get(row.get("voucher_no"))
-		if not invoice or not payment:
-			continue
-		if not (
-			invoice.get("company") == row.get("company") == payment.get("company")
-			and invoice.get("customer") == row.get("party") == payment.get("party")
-			and invoice.get("debit_to") == row.get("account")
-		):
-			continue
-		amount = flt(row.get("amount"))
-		if row.get("account_currency") == invoice.get("currency"):
-			amount = flt(row.get("amount_in_account_currency")) * _invoice_rate(invoice)
-		add(name, str(payment.get("mode_of_payment") or _("Other payment")), -amount)
-
-	return sum(by_invoice.values()), [
-		{"mode_of_payment": mode, "amount": amount}
-		for mode, amount in sorted(by_mode.items(), key=lambda item: item[0].lower())
-	], by_invoice
+def _payment_breakdown(invoice_rows):
+	"""Compatibility with existing aggregate KPI consumers."""
+	return collect_payment_breakdown(invoice_rows)[:3]
 
 
 def _normalize_activity(
-	rows: list[dict[str, Any]], payments_by_invoice: dict[str, float] | None = None,
+	rows: list[dict[str, Any]],
+	payments_by_invoice: dict[str, float] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
 	sales_count = 0
 	returns_count = 0
@@ -376,8 +308,10 @@ def _current_shift_payload(*, cashier_context: dict[str, Any], company: str, use
 	physical = None
 	if snapshot.get("cash_sales_verified") and str(snapshot.get("source") or "").startswith("opening_shift."):
 		physical = (
-			flt(snapshot.get("opening_cash")) + flt(snapshot.get("cash_sales"))
-			- disbursed - flt(snapshot.get("submitted_deposits"))
+			flt(snapshot.get("opening_cash"))
+			+ flt(snapshot.get("cash_sales"))
+			- disbursed
+			- flt(snapshot.get("submitted_deposits"))
 		)
 	shift.update(
 		{
@@ -397,8 +331,77 @@ def _current_shift_payload(*, cashier_context: dict[str, Any], company: str, use
 	return shift
 
 
+def _cashier_scope(user):
+	operating_context = _safe_operating_context()
+	company = str(operating_context.get("company") or "").strip()
+	cashier_context = get_current_cashier_context(user=user, company=company or None)
+	company = str(cashier_context.get("company") or company or "").strip()
+	branch = str(cashier_context.get("branch") or operating_context.get("branch") or "").strip()
+
+	if not company or not branch:
+		frappe.throw(
+			_("Choose your working company and branch before viewing your activity."), frappe.PermissionError
+		)
+	branch = resolve_operational_branch(company, branch, user=user)["branch"]
+	return company, branch, cashier_context
+
+
+@frappe.whitelist(methods=["GET"])
+def get_my_invoice_details(name: str, doctype: str = "Sales Invoice") -> dict[str, Any]:
+	"""Read-only presentation scoped to the current cashier, company and branch."""
+	user = _assert_cashier_self_service_access()
+	if doctype not in ("Sales Invoice", "POS Invoice") or not name:
+		frappe.throw(_("Invoice is unavailable."), frappe.PermissionError)
+	company, branch, _context = _cashier_scope(user)
+	branch_field = next(
+		(field for field in ("retailedge_branch", "branch") if _has_field(doctype, field)), None
+	)
+	if not branch_field:
+		frappe.throw(_("Invoice is unavailable."), frappe.PermissionError)
+	if not frappe.db.exists(
+		doctype, {"name": name, "owner": user, "company": company, branch_field: branch, "docstatus": 1}
+	):
+		frappe.throw(_("Invoice is unavailable."), frappe.PermissionError)
+	doc = frappe.get_doc(doctype, name)
+	if (
+		doc.owner != user
+		or doc.company != company
+		or doc.get(branch_field) != branch
+		or doc.docstatus != 1
+		or (doctype == "Sales Invoice" and doc.get("is_consolidated"))
+	):
+		frappe.throw(_("Invoice is unavailable."), frappe.PermissionError)
+	summary = invoice_payment_summaries([doc], doctype=doctype)[doc.name]
+	return {
+		"name": doc.name,
+		"doctype": doctype,
+		"customer": doc.get("customer_name") or doc.get("customer"),
+		"posting_date": doc.get("posting_date"),
+		"currency": doc.get("currency"),
+		"grand_total": flt(doc.get("grand_total")),
+		"rounded_total": flt(doc.get("rounded_total")),
+		"payable_total": flt(
+			doc.get("rounded_total") if doc.get("rounding_adjustment") else doc.get("grand_total")
+		),
+		"net_total": flt(doc.get("net_total")),
+		"taxes": flt(doc.get("total_taxes_and_charges")),
+		"is_return": bool(doc.get("is_return")),
+		"return_against": doc.get("return_against") or "",
+		"items": [
+			{
+				key: item.get(key)
+				for key in ("item_code", "item_name", "qty", "uom", "stock_qty", "stock_uom", "rate", "amount")
+			}
+			for item in (doc.get("items") or [])
+		],
+		"payment_summary": summary,
+	}
+
+
 @frappe.whitelist()
-def get_my_cashier_activity(work_date: str = "", include_shift_invoice_statuses: bool = False) -> dict[str, Any]:
+def get_my_cashier_activity(
+	work_date: str = "", include_shift_invoice_statuses: bool = False
+) -> dict[str, Any]:
 	"""Return the signed-in cashier's own operational activity for one selected day.
 
 	The provider deliberately does not grant Sales Invoice or Payment Entry read access.
@@ -412,15 +415,7 @@ def get_my_cashier_activity(work_date: str = "", include_shift_invoice_statuses:
 	today = str(getdate(nowdate()))
 	is_today = selected_date == today
 
-	operating_context = _safe_operating_context()
-	company = str(operating_context.get("company") or "").strip()
-	cashier_context = get_current_cashier_context(user=user, company=company or None)
-	company = str(cashier_context.get("company") or company or "").strip()
-	branch = str(cashier_context.get("branch") or operating_context.get("branch") or "").strip()
-
-	if not company or not branch:
-		frappe.throw(_("Choose your working company and branch before viewing your activity."), frappe.PermissionError)
-	branch = resolve_operational_branch(company, branch, user=user)["branch"]
+	company, branch, cashier_context = _cashier_scope(user)
 	currency = frappe.get_cached_value("Company", company, "default_currency") or ""
 
 	rows = _invoices_for_date(
@@ -429,19 +424,78 @@ def get_my_cashier_activity(work_date: str = "", include_shift_invoice_statuses:
 		company=company,
 		branch=branch,
 	)
-	payments_total, payment_breakdown, payments_by_invoice = _payment_breakdown(rows)
-	summary, all_activity = _normalize_activity(rows, payments_by_invoice)
-	summary["payments_total"] = payments_total
+	# Native POS Invoice is the individual receipt; its consolidated Sales Invoice
+	# is an accounting aggregate, not another cashier transaction.
+	native = []
+	if frappe.db.exists("DocType", "POS Invoice") and any(
+		_has_field("POS Invoice", field) for field in ("retailedge_branch", "branch")
+	):
+		native = _invoices_for_date(
+			user=user, work_date=selected_date, company=company, branch=branch, doctype="POS Invoice"
+		)
+	rows = [row for row in rows if not row.get("is_consolidated")]
+	all_activity = []
+	summary = {}
+	payment_mix = defaultdict(float)
+	for doctype, invoices in (("Sales Invoice", rows), ("POS Invoice", native)):
+		payments_total, payment_breakdown, payments_by_invoice, invoice_modes = collect_payment_breakdown(
+			invoices, doctype=doctype, include_money=True
+		)
+		payment_summaries = invoice_payment_summaries(invoices, doctype=doctype, breakdown=invoice_modes)
+		if doctype == "POS Invoice":
+			payments_by_invoice = {
+				name: value["net_payment_amount"] for name, value in payment_summaries.items()
+			}
+			payments_total = sum(payments_by_invoice.values())
+			native_mix = defaultdict(float)
+			for value in payment_summaries.values():
+				for payment in value["payment_breakdown"]:
+					native_mix[payment["mode_of_payment"]] += payment["amount"]
+			payment_breakdown = [
+				{"mode_of_payment": mode, "amount": amount} for mode, amount in native_mix.items()
+			]
+		totals, activity = _normalize_activity(invoices, payments_by_invoice)
+		if doctype == "POS Invoice":
+			balances = [
+				payment_summaries[row["name"]]["outstanding_company_amount"]
+				for row in invoices
+				if not row.get("is_return")
+			]
+			totals["outstanding_total"] = sum(value for value in balances if value is not None and value > 0)
+			totals["outstanding_count"] = sum(value is not None and value > 0 for value in balances)
+			totals["outstanding_unavailable_count"] = sum(value is None for value in balances)
+		totals["payments_total"] = payments_total
+		for key, value in totals.items():
+			summary[key] = summary.get(key, 0) + value
+		for payment in payment_breakdown:
+			payment_mix[payment["mode_of_payment"]] += payment["amount"]
+		for item, invoice in zip(activity, invoices, strict=True):
+			item.update(payment_summaries[item["reference"]])
+			item["currency"] = currency
+			item["outstanding_amount"] = item["outstanding_company_amount"]
+			item["doctype"] = doctype
+			item["creation"] = invoice.get("creation")
+		all_activity.extend(activity)
+	all_activity.sort(key=lambda row: str(row.get("creation") or ""), reverse=True)
 	for item in all_activity:
-		item["currency"] = currency
+		item.pop("creation", None)
+	payment_breakdown = [
+		{"mode_of_payment": mode, "amount": amount}
+		for mode, amount in sorted(payment_mix.items(), key=lambda item: item[0].lower())
+	]
 
 	if is_today:
 		shift = _current_shift_payload(cashier_context=cashier_context, company=company, user=user)
 		if shift.get("open"):
-			shift.update(_shift_outstanding(
-				user=user, company=company, branch=branch, opening_shift=shift["opening_shift"],
-				include_invoice_statuses=include_shift_invoice_statuses is True,
-			))
+			shift.update(
+				_shift_outstanding(
+					user=user,
+					company=company,
+					branch=branch,
+					opening_shift=shift["opening_shift"],
+					include_invoice_statuses=include_shift_invoice_statuses is True,
+				)
+			)
 	else:
 		shift = {
 			"available": False,
@@ -478,5 +532,7 @@ def get_my_cashier_activity(work_date: str = "", include_shift_invoice_statuses:
 		"activity_limit": RECENT_ACTIVITY_LIMIT,
 		"activity_truncated": len(all_activity) > RECENT_ACTIVITY_LIMIT,
 		"empty": not bool(all_activity),
-		"empty_message": _("No sales or returns were recorded by you on this day.") if not all_activity else "",
+		"empty_message": _("No sales or returns were recorded by you on this day.")
+		if not all_activity
+		else "",
 	}

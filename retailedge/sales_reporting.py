@@ -213,9 +213,7 @@ def _search_sales_customers(txt: str, invoice_filters: dict[str, Any]) -> list[d
 			{
 				"value": customer,
 				"label": label,
-				"description": " · ".join(
-					value for value in (customer, master.customer_group) if value
-				),
+				"description": " · ".join(value for value in (customer, master.customer_group) if value),
 			}
 		)
 	return result[:MAX_LINK_RESULTS]
@@ -251,11 +249,7 @@ def _search_salespeople(txt: str, invoice_filters: dict[str, Any]) -> list[dict[
 		order_by="sales_person asc",
 		limit=MAX_LINK_RESULTS * 3,
 	)
-	candidates = [
-		str(row.sales_person or "").strip()
-		for row in team_rows
-		if row.get("sales_person")
-	]
+	candidates = [str(row.sales_person or "").strip() for row in team_rows if row.get("sales_person")]
 	if not candidates:
 		return []
 	salespeople = frappe.get_list(
@@ -399,10 +393,7 @@ def get_sales_financial_summary(
 			frappe.ValidationError,
 		)
 
-	net_invoiced = sum(
-		_signed_for_return(row.grand_total, cint(row.is_return))
-		for row in rows
-	)
+	net_invoiced = sum(_signed_for_return(row.grand_total, cint(row.is_return)) for row in rows)
 	invoice_count = sum(cint(row.invoice_count) for row in rows)
 	return {
 		"summary": [
@@ -560,6 +551,9 @@ def _build_sales_invoice_register_dataset(filters: frappe._dict) -> dict[str, An
 		matching_parents = {row.parent for row in matching_items}
 		headers = [row for row in headers if row.name in matching_parents]
 
+	from retailedge.invoice_payment_summary import payment_columns, summaries_for_authorized_names
+
+	payment_summaries = summaries_for_authorized_names([row.name for row in headers])
 	team_map = _salespeople_by_invoice([row.name for row in headers])
 	currency = _company_currency(filters.company)
 	outstanding_is_base = _outstanding_is_company_currency()
@@ -569,11 +563,14 @@ def _build_sales_invoice_register_dataset(filters: frappe._dict) -> dict[str, An
 		outstanding = flt(row.outstanding_amount)
 		if not outstanding_is_base:
 			outstanding *= flt(row.conversion_rate) or 1.0
+		if payment_summaries.get(row.name, {}).get("outstanding_company_amount") is not None:
+			outstanding = payment_summaries[row.name]["outstanding_company_amount"]
 		if is_return and outstanding > 0:
 			outstanding = -abs(outstanding)
 		rows.append(
 			{
 				"invoice": row.name,
+				**payment_columns(payment_summaries.get(row.name, {})),
 				"posting_date": row.posting_date,
 				"customer": row.customer,
 				"customer_name": row.customer_name or row.customer,
@@ -1010,6 +1007,9 @@ def _invoice_register_columns(currency: str) -> list[dict[str, Any]]:
 		{"fieldname": "grand_total", "label": _("Grand Total"), "fieldtype": "Currency", "options": currency},
 		{"fieldname": "outstanding", "label": _("Outstanding"), "fieldtype": "Currency", "options": currency},
 		{"fieldname": "status", "label": _("Status"), "fieldtype": "Data"},
+		{"fieldname": "payment_methods", "label": _("Payment Methods"), "fieldtype": "Data"},
+		{"fieldname": "payment_status", "label": _("Payment Status"), "fieldtype": "Data"},
+		{"fieldname": "payment_breakdown_text", "label": _("Payment Breakdown"), "fieldtype": "Data"},
 		{
 			"fieldname": "return_against",
 			"label": _("Return Against"),

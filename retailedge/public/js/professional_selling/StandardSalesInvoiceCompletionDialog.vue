@@ -20,6 +20,8 @@
 					<div><span>Mode</span><strong>{{ preview.update_stock ? "Accounting + Stock" : "Accounting only" }}</strong></div>
 				</div>
 
+				<InvoicePaymentSummary v-if="preview.payment_summary && Number(preview.docstatus) === 1" :summary="preview.payment_summary" />
+
 				<section v-if="preview.can_edit && !completedResult" class="invoice-draft-editor">
 					<div class="invoice-editor-heading">
 						<div>
@@ -83,7 +85,7 @@
 					<h4>Invoice items</h4>
 					<div v-for="(row, index) in preview.items" :key="`${row.item_code}-${index}`" class="invoice-completion-item">
 						<span>{{ row.item_code || row.item_name || "Item" }}</span>
-						<span>Qty {{ row.qty }}</span>
+						<span>Qty {{ row.qty }} {{ row.uom || "" }}<small v-if="row.uom && row.stock_uom && row.uom !== row.stock_uom && row.stock_qty != null"> ({{ row.stock_qty }} {{ row.stock_uom }} in stock units)</small></span>
 						<span>{{ preview.currency || "" }} {{ row.amount }}</span>
 						<span v-if="preview.update_stock">{{ row.warehouse || "No Stock Location" }}</span>
 					</div>
@@ -179,6 +181,7 @@
 </template>
 
 <script>
+import InvoicePaymentSummary from "../selling/InvoicePaymentSummary.vue";
 import { confirmAboveEdgeModal } from "../retailedge_business_hub/guidedEntryUtils";
 import SalesCommercialSummary from "../selling/SalesCommercialSummary.vue";
 
@@ -211,6 +214,7 @@ function errorMessage(error, fallback) {
 export default {
 	name: "StandardSalesInvoiceCompletionDialog",
 	components: {
+		InvoicePaymentSummary,
 		EdgeModal: runtimeComponents().EdgeModal,
 		EdgeLoadingState: runtimeComponents().EdgeLoadingState,
 		EdgeInput: runtimeComponents().EdgeInput,

@@ -322,6 +322,32 @@ test("cashier can post a real partial receipt linked to the exact submitted test
 		);
 		expect(after.response.ok(), after.text).toBeTruthy();
 		expect(Number(after.payload.message?.invoice_outstanding)).toBeCloseTo(outstanding - 100, 2);
+		const detail = await apiGet(context, "retailedge.cashier_self_service.get_my_invoice_details", {
+			name: unpaid.name, doctype: "Sales Invoice",
+		});
+		expect(detail.response.ok(), detail.text).toBeTruthy();
+		expect(detail.payload.message.payment_summary.payment_methods).toContain(modeName);
+		expect(detail.payload.message.payment_summary.payment_status).toBe("Partly paid");
+		expect(Number(detail.payload.message.payment_summary.outstanding_amount)).toBeCloseTo(outstanding - 100, 2);
+		for (const item of detail.payload.message.items) {
+			expect(item).not.toHaveProperty("buying_rate");
+			expect(item).not.toHaveProperty("incoming_rate");
+			expect(item.uom).toBeTruthy();
+			expect(item.stock_uom).toBeTruthy();
+		}
+		const invalid = await apiGet(context, "retailedge.cashier_self_service.get_my_invoice_details", {
+			name: posted.payload.message.payment_reference, doctype: "Payment Entry",
+		});
+		expect(invalid.response.ok()).toBeFalsy();
+		await openProductPage(page, "cashier-my-work", "My Work");
+		await page.getByRole("button", {name: unpaid.name, exact: true}).click();
+		await expect(page.getByText("Payments & Settlement", {exact: true})).toBeVisible();
+		await expect(page.getByText(modeName, {exact: true}).last()).toBeVisible();
+		await page.screenshot({path: test.info().outputPath("cashier-invoice-payment-desktop.png")});
+		await page.setViewportSize({width:390,height:844});
+		await expect(page.getByText("Payments & Settlement", {exact: true})).toBeVisible();
+		await page.screenshot({path: test.info().outputPath("cashier-invoice-payment-mobile.png")});
+
 	} finally {
 		await context.close();
 	}

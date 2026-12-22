@@ -15,6 +15,7 @@ LOCAL_OVERFLOW_WRAPPERS = {
 	"branch_setup/BranchSetup.vue": "table-wrap",
 	"business_expenses/BusinessExpenses.vue": "table-wrap",
 	"bank_statement_imports/BankStatementImports.vue": "statement-table-wrap",
+	"cashier_my_work/CashierInvoiceDetails.vue": "invoice-details-table-wrap",
 	"cashier_my_work/CashierMyWork.vue": "cashier-work-table-wrap",
 	"cash_deposit_register/CashDepositRegisterPanel.vue": "deposit-table-wrap",
 	"customer_360/Customer360.vue": "customer-360-table-wrap",
@@ -31,6 +32,7 @@ LOCAL_OVERFLOW_WRAPPERS = {
 	"profitability_intelligence/ProfitabilityIntelligence.vue": "profit-table-wrap",
 	"project_operations/ProjectOperations.vue": "table-wrap",
 	"retailedge_setup/ExpenseCategoryManager.vue": "manager-table-wrap",
+	"selling/InvoicePaymentSummary.vue": "invoice-payment-table-wrap",
 	"stock_movement_history/StockMovementHistory.vue": "movement-table-wrap",
 	"supplier_document_review/SupplierDocumentReview.vue": "supplier-review-table-wrap",
 }

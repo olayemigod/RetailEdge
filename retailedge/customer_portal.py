@@ -4,11 +4,10 @@ from typing import Any
 from urllib.parse import quote
 
 import frappe
+from erpnext.controllers.website_list_for_contact import get_parents_for_user
 from frappe import _
 from frappe.utils import flt, getdate, today
 from frappe.utils.user import is_website_user
-
-from erpnext.controllers.website_list_for_contact import get_parents_for_user
 
 from retailedge.customer_portal_collaboration import (
 	get_quotation_activity_states,
@@ -141,10 +140,13 @@ def _recent_rows(doctype: str, customers: list[str], limit: int = 5) -> list[dic
 		filters["docstatus"] = ["<", 2]
 	rows = _safe_list(doctype, customers, fields=fields, filters=filters, limit=limit)
 	payment_states = _payment_request_states([row.name for row in rows]) if doctype == "Sales Invoice" else {}
+	from retailedge.invoice_payment_summary import payment_columns, summaries_for_authorized_names
+
+	payments = (
+		summaries_for_authorized_names([row.name for row in rows]) if doctype == "Sales Invoice" else {}
+	)
 	quotation_states = (
-		get_quotation_activity_states([row.name for row in rows], customers)
-		if doctype == "Quotation"
-		else {}
+		get_quotation_activity_states([row.name for row in rows], customers) if doctype == "Quotation" else {}
 	)
 	project_states = (
 		get_customer_project_update_states([row.name for row in rows], customers)
@@ -173,6 +175,10 @@ def _recent_rows(doctype: str, customers: list[str], limit: int = 5) -> list[dic
 		result.append(
 			{
 				"name": row.name,
+				**(payment_columns(payments.get(row.name, {})) if doctype == "Sales Invoice" else {}),
+				"outstanding_currency": payments.get(row.name, {}).get("outstanding_currency")
+				if doctype == "Sales Invoice"
+				else None,
 				"status": getattr(row, "status", "") or "",
 				"date": getattr(row, "transaction_date", None) or getattr(row, "posting_date", None),
 				"due_date": due_date,
@@ -193,9 +199,7 @@ def _recent_rows(doctype: str, customers: list[str], limit: int = 5) -> list[dic
 				"quotation_response_on": quotation_state.get("response_on"),
 				"quotation_response_note": quotation_state.get("response_note", ""),
 				"quotation_message_count": int(quotation_state.get("message_count") or 0),
-				"can_respond_to_quotation": bool(
-					doctype == "Quotation" and quotation_response_allowed(row)
-				),
+				"can_respond_to_quotation": bool(doctype == "Quotation" and quotation_response_allowed(row)),
 				"can_message_quotation": bool(
 					doctype == "Quotation" and int(getattr(row, "docstatus", 0) or 0) == 1
 				),
