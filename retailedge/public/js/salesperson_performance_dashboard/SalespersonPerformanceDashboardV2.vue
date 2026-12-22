@@ -63,13 +63,13 @@
 				</EdgeDashboardSection>
 				<EdgeDashboardSection title="Allocation Policy" description="How ERPNext Sales Team records are interpreted for this dashboard.">
 					<div class="salesperson-policy">
-						<strong>One shared R8/R11 allocation contract</strong>
+						<strong>How sales are allocated to team members</strong>
 						<span>Positive allocation percentages are respected exactly.</span>
 						<span>If positive allocations total less than 100%, the residual is shown as Unallocated Sales Team rather than silently reassigned.</span>
 						<span>If every Sales Team percentage is blank or zero, the invoice is split evenly across the named team members.</span>
 						<span>Invoices without Sales Team are shown as Unassigned Salesperson; allocations above 100% are rejected.</span>
-						<span>Company and Branch scope are enforced on the server. Native ERPNext detail opens in a new tab.</span>
-						<span>Download is capped at {{ exportRowCap }} rows per request.</span>
+						<span>Only sales in your permitted company and branches are included. Open the source document for details.</span>
+						<span>Choose all filtered rows to download the complete matching report. Product filters select matching invoices; invoice amounts are allocated in full.</span>
 					</div>
 				</EdgeDashboardSection>
 			</EdgeDashboardGrid>
@@ -110,7 +110,7 @@ export default {
 			exportBusy: false, printBusy: false,
 			capabilities: { can_view: true, can_print: false, can_export: false },
 			exportOptions: defaultDashboardExportOptions(),
-			rows: [], columns: [], summary: [], pagination: {}, menuItems: [], tenantName: "", userName: "", exportRowCap: 500, canUseNativeDesk: false,
+			rows: [], columns: [], summary: [], pagination: {}, menuItems: [], tenantName: "", userName: "", canUseNativeDesk: false,
 			smartDate: {}, smartDateReference: "",
 			filters: { company: "", date_range_preset: "This Month", from_date: "", to_date: "", branch: "", salesperson: "", customer: "", item: "", item_group: "", limit: 50, offset: 0 },
 		};
@@ -195,7 +195,7 @@ export default {
 					callMethod("retailedge.salesperson_performance_dashboard.get_salesperson_dashboard_data", { filters: this.filters }),
 					getDashboardCapabilities(DASHBOARD_KEY, this.filters),
 				]);
-				this.rows = result.rows || []; this.columns = result.columns || []; this.summary = result.summary || []; this.pagination = result.pagination || {}; this.capabilities = capabilities || this.capabilities; this.exportRowCap = result.metadata?.export_row_cap || 500;
+				this.rows = result.rows || []; this.columns = result.columns || []; this.summary = result.summary || []; this.pagination = result.pagination || {}; this.capabilities = capabilities || this.capabilities;
 			} catch (error) { this.rows = []; this.summary = []; this.error = errorMessage(error, "Salesperson Performance failed to load."); }
 			finally { this.loading = false; }
 		},

@@ -108,34 +108,14 @@ def test_customer_options_originate_from_scoped_submitted_invoices_before_master
 	assert result[0]["value"] == "CUST-1"
 
 
-def test_salesperson_options_read_sales_team_only_after_scoped_invoice_parents():
-	invoices = [frappe._dict(name="SINV-1"), frappe._dict(name="SINV-2")]
-	team_rows = [
-		frappe._dict(sales_person="Ada Sales"),
-		frappe._dict(sales_person="Bola Sales"),
-	]
-	with (
-		patch.object(dashboard.frappe, "get_list", return_value=invoices) as get_list,
-		patch.object(dashboard.frappe, "get_all", return_value=team_rows) as get_all,
-		patch.object(
-			dashboard,
-			"_search_doctype",
-			return_value=[{"value": "Ada Sales", "label": "Ada Sales", "description": ""}],
-		) as search_master,
-	):
-		result = dashboard._search_scoped_salespeople(
-			"sales",
-			{"docstatus": 1, "company": "Scope Co", "retailedge_branch": "Branch A"},
-		)
-
-	assert get_list.call_args.args[0] == "Sales Invoice"
-	assert get_list.call_args.kwargs["limit_page_length"] == dashboard.MAX_INVOICE_SCAN_ROWS + 1
-	child_filters = get_all.call_args.kwargs["filters"]
-	assert child_filters["parenttype"] == "Sales Invoice"
-	assert child_filters["parent"] == ["in", ["SINV-1", "SINV-2"]]
-	assert search_master.call_args.args[0] == "Sales Person"
-	assert ["Sales Person", "enabled", "=", 1] in search_master.call_args.kwargs["filters"]
-	assert ["Sales Person", "name", "in", ["Ada Sales", "Bola Sales"]] in search_master.call_args.kwargs["filters"]
+def test_salesperson_options_reuse_complete_scoped_native_salesperson_search():
+	invoice_filters = {"docstatus": 1, "company": "Scope Co", "retailedge_branch": "Branch A"}
+	with patch.object(
+		dashboard, "_search_salespeople",
+		return_value=[{"value": "Ada Sales", "label": "Ada Sales"}],
+	) as search:
+		result = dashboard._search_scoped_salespeople("sales", invoice_filters)
+	search.assert_called_once_with("sales", invoice_filters)
 	assert result[0]["value"] == "Ada Sales"
 
 

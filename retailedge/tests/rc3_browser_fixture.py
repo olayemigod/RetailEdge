@@ -1724,3 +1724,225 @@ def qualify_native_sales_quality_batching() -> dict:
 		frappe.set_user("Administrator")
 		frappe.db.rollback()
 		frappe.clear_cache()
+
+
+def qualify_native_salesperson_performance_batching() -> dict:
+	"""Reconcile native Sales Team allocations, scoped data and governed CSV files."""
+	import csv
+	import io
+	import os
+	from unittest.mock import patch
+
+	from frappe.utils import flt
+
+	from retailedge import sales_reporting, salesperson_performance as performance
+	from retailedge import salesperson_performance_dashboard as dashboard
+	from retailedge.dashboard_files import download_dashboard, get_dashboard_print_html
+
+	if (
+		frappe.local.site != "retail-browser.localhost"
+		or not frappe.conf.allow_tests
+		or os.environ.get("RETAILEDGE_CASHIER_POSTING_QA") != "ephemeral-ci-only"
+		or frappe.session.user != "Administrator"
+	):
+		raise RuntimeError("Native salesperson qualification requires the disposable CI site.")
+
+	branch = BRANCHES[0]
+	today = nowdate()
+	try:
+		source = frappe.get_doc("Customer", CUSTOMER)
+		customer = frappe.get_doc(
+			{
+				"doctype": "Customer",
+				"customer_name": "RetailEdge Salesperson Performance Batch QA",
+				"customer_type": "Company",
+				"customer_group": source.customer_group,
+				"territory": source.territory,
+			}
+		).insert()
+		group = frappe.db.get_value("Sales Person", {"is_group": 1}, "name")
+		if not group:
+			assert not frappe.db.count("Sales Person")
+			group = frappe.get_doc({
+				"doctype": "Sales Person", "sales_person_name": "RetailEdge Performance QA Team",
+				"is_group": 1, "enabled": 1,
+			}).insert().name
+		sellers = [
+			frappe.get_doc({
+				"doctype": "Sales Person", "sales_person_name": f"RetailEdge Performance QA {suffix}",
+				"parent_sales_person": group, "is_group": 0, "enabled": 1,
+			}).insert().name
+			for suffix in ("Ada", "Bola")
+		]
+		created = []
+		_ensure_second_item()
+		for index in range(2):
+			values = _sales_invoice_values(branch, f"Salesperson performance batch QA {index}")
+			values["customer"] = customer.name
+			values["items"].append({
+				**values["items"][0], "item_code": SECOND_ITEM, "qty": 1, "rate": 500,
+			})
+			invoice = frappe.get_doc(values)
+			if invoice.meta.has_field("branch"):
+				invoice.branch = branch
+			for seller, percentage in zip(sellers, (60, 40), strict=True):
+				invoice.append("sales_team", {
+					"sales_person": seller, "allocated_percentage": percentage,
+				})
+			invoice.insert()
+			invoice.submit()
+			invoice.reload()
+			assert invoice.docstatus == 1 and len(invoice.items) == 2
+			assert invoice.retailedge_branch == branch
+			created.append(invoice.name)
+
+		filters = {
+			"company": COMPANY, "branch": branch, "customer": customer.name,
+			"from_date": today, "to_date": today, "item": ITEM, "item_group": ITEM_GROUP,
+			"limit": 1, "offset": 1,
+		}
+		native = frappe.get_list(
+			"Sales Invoice",
+			filters={
+				"company": COMPANY, "retailedge_branch": branch, "customer": customer.name,
+				"posting_date": today, "docstatus": 1,
+			},
+			fields=["name", "grand_total", "net_total", "discount_amount", "outstanding_amount"],
+			limit_page_length=0,
+		)
+		assert {row.name for row in native} == set(created)
+		native_teams = frappe.get_all(
+			"Sales Team",
+			filters={"parenttype": "Sales Invoice", "parent": ["in", created]},
+			fields=["parent", "sales_person", "allocated_percentage"],
+			limit_page_length=0,
+		)
+		assert len(native_teams) == 4
+		native_items = frappe.get_all(
+			"Sales Invoice Item",
+			filters={"parenttype": "Sales Invoice", "parent": ["in", created], "item_code": ITEM},
+			fields=["parent", "qty"],
+			limit_page_length=0,
+		)
+		assert len(native_items) == 2
+		expected = {(row.parent, row.sales_person): flt(row.allocated_percentage) for row in native_teams}
+		by_name = {row.name: row for row in native}
+		qty = {row.parent: flt(row.qty) for row in native_items}
+		baseline = dashboard._build_salesperson_dashboard_dataset(filters, export_mode=True)
+		with (
+			patch.object(performance, "INVOICE_BATCH_SIZE", 1),
+			patch.object(sales_reporting, "INVOICE_BATCH_SIZE", 1),
+			patch.object(sales_reporting, "SALES_CHILD_BATCH_SIZE", 1),
+		):
+			page = dashboard.get_salesperson_dashboard_data(filters)
+			full = dashboard._build_salesperson_dashboard_dataset(filters, export_mode=True)
+			options = dashboard.search_salesperson_dashboard_options(
+				"salesperson", "RetailEdge Performance QA", company=COMPANY,
+				branch=branch, from_date=today, to_date=today,
+			)
+			direct = performance.get_salesperson_performance({**filters, "export_mode": 1})
+			assert len(direct["rows"]) == 1
+			for scope, expected_rows in (("current_page", 1), ("all_filtered", 4)):
+				download_dashboard(
+					"salesperson-performance", filters,
+					{"format": "csv", "scope": scope, "columns": ["sales_invoice", "salesperson", "net_amount"]},
+				)
+				reader = list(csv.DictReader(io.StringIO(frappe.local.response.filecontent.decode("utf-8-sig"))))
+				assert len(reader) == expected_rows
+				if scope == "all_filtered":
+					assert {(row["Sales Invoice"], row["Salesperson"]) for row in reader} == set(expected)
+					assert abs(sum(flt(row["Net"]) for row in reader) - sum(flt(row.net_total) for row in native)) < 0.01
+			printed = get_dashboard_print_html("salesperson-performance", filters)
+			assert printed["row_count"] == 4
+		assert full["rows"] == baseline["rows"]
+		assert page["summary"] == full["summary"] == baseline["summary"]
+		assert page["rows"] == full["rows"][1:2]
+		assert page["pagination"]["total_rows"] == 4
+		assert set(sellers).issubset({option["value"] for option in options})
+		assert {(row["sales_invoice"], row["salesperson"]) for row in full["rows"]} == set(expected)
+		for row in full["rows"]:
+			key = (row["sales_invoice"], row["salesperson"])
+			weight = expected[key] / 100
+			header = by_name[key[0]]
+			assert abs(flt(row["allocation_percentage"]) - expected[key]) < 0.0001
+			for field, native_field in (
+				("gross_amount", "grand_total"), ("net_amount", "net_total"),
+				("discount", "discount_amount"), ("outstanding_amount", "outstanding_amount"),
+			):
+				assert abs(flt(row[field]) - flt(header.get(native_field)) * weight) < 0.01
+			assert row["items"] == ITEM
+			assert abs(flt(row["total_qty"]) - qty[key[0]] * weight) < 0.0001
+
+		# Sales User alone cannot read Sales Invoice in ERPNext v16.51.1.
+		# Keep this branch manager as a negative native-document permission case.
+		frappe.set_user("browser-one-branch@example.com")
+		try:
+			assert not frappe.has_permission("Sales Invoice", "read")
+			try:
+				performance.get_salesperson_performance(filters)
+			except frappe.PermissionError:
+				pass
+			else:
+				raise AssertionError("Branch manager without native invoice read accessed salesperson performance.")
+		finally:
+			frappe.set_user("Administrator")
+
+		# This existing branch manager also holds native Accounts User access;
+		# Lagos and Ikeja are assigned, while Abuja is outside the reader's scope.
+		frappe.set_user("browser-multi-branch@example.com")
+		try:
+			assert frappe.has_permission("Sales Invoice", "read")
+			allowed = frappe.get_list(
+				"Sales Invoice",
+				filters={
+					"company": COMPANY, "retailedge_branch": branch, "customer": customer.name,
+					"posting_date": today, "docstatus": 1,
+				},
+				fields=["name"],
+				limit_page_length=0,
+			)
+			assert {row.name for row in allowed} == set(created)
+			view = dashboard.get_salesperson_dashboard_data({**filters, "limit": 25, "offset": 0})
+			assert view["rows"] == full["rows"]
+			for denied in (
+				lambda: performance.get_salesperson_performance({**filters, "branch": BRANCHES[2]}),
+				lambda: download_dashboard("salesperson-performance", filters, {"format": "csv"}),
+			):
+				try:
+					denied()
+				except frappe.PermissionError:
+					pass
+				else:
+					raise AssertionError("Branch reader accessed a forbidden branch or export.")
+		finally:
+			frappe.set_user("Administrator")
+
+		frappe.set_user("browser-no-access@example.com")
+		try:
+			performance.get_salesperson_performance(filters)
+		except frappe.PermissionError:
+			pass
+		else:
+			raise AssertionError("Unauthorized persona accessed salesperson performance.")
+		finally:
+			frappe.set_user("Administrator")
+		return {
+			"status": "NATIVE_SALESPERSON_PERFORMANCE_BATCHING_PASS",
+			"submitted_invoices": len(created),
+			"allocation_rows": len(native_teams),
+			"native_net_sales": sum(flt(row.net_total) for row in native),
+			"forced_batch_size": 1,
+			"native_allocation_parity": True,
+			"item_filter_whole_invoice_attribution": True,
+			"page_csv_print_parity": True,
+			"complete_salesperson_options": True,
+			"branch_reader_view_and_denials": True,
+			"branch_manager_without_native_invoice_read_denied": True,
+			"unauthorized_data_denied": True,
+		}
+	finally:
+		frappe.set_user("Administrator")
+		frappe.db.rollback()
+		frappe.clear_cache()
+		for key in ("filename", "filecontent", "type", "content_type", "display_content_as"):
+			frappe.local.response.pop(key, None)

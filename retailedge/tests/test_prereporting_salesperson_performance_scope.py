@@ -29,7 +29,7 @@ class TestPrereportingSalespersonPerformanceReadScope(unittest.TestCase):
 			and doctype == "Sales Invoice"
 			and fieldname == "retailedge_branch",
 		):
-			return performance._salesperson_invoice_branch_predicate(resolved)
+			return performance._salesperson_invoice_filters(resolved)
 
 	def test_salesperson_performance_uses_operational_scope_not_legacy_query_scope(self):
 		for source in (inspect.getsource(performance), inspect.getsource(dashboard)):
@@ -51,7 +51,7 @@ class TestPrereportingSalespersonPerformanceReadScope(unittest.TestCase):
 			{"restricted": True, "allowed_branches": ["Branch A"], "source": "branch_assignment"}
 		)
 		self.assertEqual(resolved.get("branch"), "Branch A")
-		self.assertEqual(self._predicate(resolved), ("si.`retailedge_branch` = %s", ["Branch A"]))
+		self.assertEqual(self._predicate(resolved), {"docstatus": 1, "company": "Scope Co", "retailedge_branch": "Branch A"})
 
 	def test_restricted_multi_branch_blank_read_uses_assignment_union(self):
 		resolved = self._resolve(
@@ -63,18 +63,18 @@ class TestPrereportingSalespersonPerformanceReadScope(unittest.TestCase):
 		)
 		self.assertEqual(
 			self._predicate(resolved),
-			("si.`retailedge_branch` IN (%s, %s)", ["Branch A", "Branch B"]),
+			{"docstatus": 1, "company": "Scope Co", "retailedge_branch": ["in", ["Branch A", "Branch B"]]},
 		)
 
 	def test_restricted_zero_branch_read_uses_impossible_predicate(self):
 		resolved = self._resolve({"restricted": True, "allowed_branches": [], "source": "branch_assignment"})
-		self.assertEqual(self._predicate(resolved), ("1=0", []))
+		self.assertEqual(self._predicate(resolved), None)
 
 	def test_restricted_reader_fails_closed_without_invoice_branch_field(self):
 		resolved = self._resolve(
 			{"restricted": True, "allowed_branches": ["Branch A"], "source": "branch_assignment"}
 		)
-		self.assertEqual(self._predicate(resolved, has_branch_field=False), ("1=0", []))
+		self.assertEqual(self._predicate(resolved, has_branch_field=False), None)
 
 	def test_restricted_explicit_branch_outside_assignments_is_rejected(self):
 		with (
@@ -94,7 +94,7 @@ class TestPrereportingSalespersonPerformanceReadScope(unittest.TestCase):
 
 	def test_unrestricted_blank_branch_preserves_company_wide_read(self):
 		resolved = self._resolve({"restricted": False, "allowed_branches": [], "source": "global"})
-		self.assertEqual(self._predicate(resolved), ("", []))
+		self.assertEqual(self._predicate(resolved), {"docstatus": 1, "company": "Scope Co"})
 
 	def test_branch_options_return_assignment_scope_without_broad_branch_query(self):
 		with (
@@ -178,9 +178,10 @@ class TestPrereportingSalespersonPerformanceReadScope(unittest.TestCase):
 		search.assert_called_once()
 
 	def test_aggregate_keeps_submitted_invoice_truth_and_never_mutates_documents(self):
-		source = inspect.getsource(performance.get_salesperson_performance)
-		self.assertIn('conditions = ["si.docstatus = 1"]', source)
-		self.assertIn("_salesperson_invoice_branch_predicate", source)
+		source = inspect.getsource(performance._get_permitted_performance_invoices)
+		self.assertIn("frappe.get_list", source)
+		self.assertIn("_salesperson_invoice_filters", source)
+		self.assertNotIn("frappe.db.sql", source)
 		self.assertNotIn("save(", source)
 		self.assertNotIn("submit(", source)
 		self.assertNotIn("cancel(", source)

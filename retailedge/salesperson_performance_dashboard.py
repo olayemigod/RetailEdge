@@ -10,9 +10,9 @@ from retailedge.branch_performance import assert_can_access_branch_performance
 from retailedge.operating_context import get_allowed_operating_branches
 from retailedge.dashboard_capabilities import require_dashboard_action
 from retailedge.reporting.date_ranges import get_preset_dates
-from retailedge.sales_reporting import MAX_INVOICE_SCAN_ROWS
+from retailedge.sales_reporting import _search_salespeople
 from retailedge.salesperson_performance import (
-	MAX_EXPORT_ROWS,
+	_build_salesperson_performance,
 	MAX_LINK_RESULTS,
 	get_salesperson_performance,
 	resolve_salesperson_performance_read_scope,
@@ -106,7 +106,7 @@ def _normalise_filters(filters=None, *, export_mode: bool = False) -> dict:
 	if not value.get("company"):
 		value["company"] = _default_company()
 	value["offset"] = 0 if export_mode else max(0, int(value.get("offset") or 0))
-	value["limit"] = MAX_EXPORT_ROWS if export_mode else min(max(1, int(value.get("limit") or 50)), 100)
+	value["limit"] = min(max(1, int(value.get("limit") or 50)), 100)
 	value["export_mode"] = 1 if export_mode else 0
 	return value
 
@@ -119,7 +119,7 @@ def _build_salesperson_dashboard_dataset(filters=None, *, export_mode: bool = Fa
 		company=value.get("company"),
 		branch=value.get("branch"),
 	)
-	result = get_salesperson_performance(value)
+	result = _build_salesperson_performance(value, all_filtered=True) if export_mode else get_salesperson_performance(value)
 	rows = result.get("rows") or []
 	offset = result.get("offset") or 0
 	page_size = result.get("limit") or value["limit"]
@@ -139,8 +139,8 @@ def _build_salesperson_dashboard_dataset(filters=None, *, export_mode: bool = Fa
 		"filters": {key: val for key, val in value.items() if key != "export_mode"},
 		"metadata": {
 			"source": "Submitted ERPNext Sales Invoices with ERPNext Sales Team",
-			"allocation": "Shared R8/R11 contract: positive percentages respected, residual explicitly unallocated, blank/zero teams split evenly, invoices without Sales Team explicitly unassigned",
-			"export_row_cap": MAX_EXPORT_ROWS,
+			"allocation": "Positive percentages respected, residual explicitly unallocated, blank/zero teams split evenly, invoices without Sales Team explicitly unassigned",
+			"export_scope": "All filtered rows" if export_mode else "Current page",
 		},
 	}
 
@@ -286,50 +286,7 @@ def _search_scoped_customers(txt: str, invoice_filters: dict | None) -> list[dic
 def _search_scoped_salespeople(txt: str, invoice_filters: dict | None) -> list[dict]:
 	if not invoice_filters:
 		return []
-	invoices = frappe.get_list(
-		"Sales Invoice",
-		filters=invoice_filters,
-		fields=["name"],
-		order_by="posting_date desc, creation desc, name desc",
-		limit_page_length=MAX_INVOICE_SCAN_ROWS + 1,
-	)
-	if len(invoices) > MAX_INVOICE_SCAN_ROWS:
-		frappe.throw(
-			_(
-				"More than {0} submitted Sales Invoices match this Salesperson option scope. Narrow the date range before searching."
-			).format(MAX_INVOICE_SCAN_ROWS)
-		)
-	invoice_names = [row.get("name") for row in invoices if row.get("name")]
-	if not invoice_names:
-		return []
-
-	team_rows = frappe.get_all(
-		"Sales Team",
-		filters={
-			"parenttype": "Sales Invoice",
-			"parent": ["in", invoice_names],
-			"sales_person": ["like", f"%{txt}%"],
-		},
-		fields=["sales_person"],
-		group_by="sales_person",
-		order_by="sales_person asc",
-		limit_page_length=MAX_LINK_RESULTS * 3,
-	)
-	candidates = [
-		cstr(row.get("sales_person")).strip()
-		for row in team_rows
-		if cstr(row.get("sales_person")).strip()
-	]
-	if not candidates:
-		return []
-	return _search_doctype(
-		"Sales Person",
-		txt,
-		filters=[
-			["Sales Person", "enabled", "=", 1],
-			["Sales Person", "name", "in", candidates],
-		],
-	)
+	return _search_salespeople(txt, invoice_filters)
 
 
 @frappe.whitelist()

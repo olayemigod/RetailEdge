@@ -321,8 +321,8 @@ class TestSalespersonPerformance(FrappeTestCase):
 			)
 			self.assertFalse([key for key, count in counts.items() if key[1] and count > 1])
 
-	@patch("retailedge.salesperson_performance.frappe.db.sql", return_value=[])
-	def test_salesperson_performance_api_date_presets(self, mock_sql):
+	@patch("retailedge.salesperson_performance.frappe.get_list", return_value=[])
+	def test_salesperson_performance_api_date_presets(self, mock_list):
 		from retailedge.salesperson_performance import get_salesperson_performance
 
 		with (
@@ -341,4 +341,108 @@ class TestSalespersonPerformance(FrappeTestCase):
 					"offset": 0,
 				}
 			)
-		mock_sql.assert_called()
+		mock_list.assert_called()
+
+
+	def test_complete_salesperson_population_and_governed_all_filtered_export(self):
+		from retailedge import salesperson_performance as performance
+		from retailedge import salesperson_performance_dashboard as dashboard
+
+		names = [f"INV-{i:06d}" for i in range(2101)]
+		invoices = [
+			frappe._dict(
+				name=name, posting_date="2026-08-10", creation="2026-08-10 10:00:00",
+				customer="Customer", grand_total=120, net_total=100, discount_amount=10,
+				outstanding_amount=30, status="Unpaid",
+			)
+			for name in names
+		]
+		items = [
+			frappe._dict(
+				name=f"LINE-{i:06d}", parent=name, idx=j + 1, item_code="Product", qty=2,
+			)
+			for i, (name, j) in enumerate((name, j) for name in names for j in range(5))
+		]
+		teams = [
+			frappe._dict(
+				name=f"TEAM-{i:06d}", parent=name, idx=j + 1,
+				sales_person=seller, allocated_percentage=weight,
+			)
+			for i, (name, j, seller, weight) in enumerate(
+				(name, j, seller, weight)
+				for name in names
+				for j, (seller, weight) in enumerate((("Ada", 60), ("Bola", 40)))
+			)
+		]
+
+		def read_invoices(doctype, **kwargs):
+			self.assertEqual(doctype, "Sales Invoice")
+			query = kwargs["filters"]
+			self.assertEqual(query["company"], "Scope Co")
+			self.assertEqual(query["docstatus"], 1)
+			self.assertEqual(query["retailedge_branch"], "Abuja")
+			self.assertEqual(query["posting_date"], ["between", ["2026-08-01", "2026-08-31"]])
+			self.assertLessEqual(kwargs["limit_page_length"], 500)
+			cursor = query.get("name", ["", ""])[1]
+			return [row for row in invoices if row.name > cursor][:kwargs["limit_page_length"]]
+
+		def read_children(doctype, **kwargs):
+			query = kwargs["filters"]
+			self.assertEqual(query["parenttype"], "Sales Invoice")
+			parents = set(query["parent"][1])
+			self.assertTrue(parents.issubset(names))
+			self.assertLessEqual(len(parents), 500)
+			self.assertLessEqual(kwargs["limit_page_length"], 500)
+			cursor = query.get("name", ["", ""])[1]
+			source = teams if doctype == "Sales Team" else items
+			if doctype != "Sales Team":
+				self.assertEqual(doctype, "Sales Invoice Item")
+			return [
+				row for row in source if row.parent in parents and row.name > cursor
+			][:kwargs["limit_page_length"]]
+
+		filters = {
+			"company": "Scope Co", "branch": "Abuja", "from_date": "2026-08-01",
+			"to_date": "2026-08-31", "limit": 25, "offset": 500,
+		}
+		with (
+			patch.object(performance, "assert_can_access_branch_performance"),
+			patch.object(performance, "_assert_company_access"),
+			patch.object(performance, "get_operational_branch_scope", return_value={
+				"restricted": True, "allowed_branches": ["Abuja"],
+			}),
+			patch.object(performance, "has_field", return_value=True),
+			patch.object(performance.frappe, "has_permission", return_value=True),
+			patch.object(performance.frappe, "get_list", side_effect=read_invoices),
+			patch.object(performance.frappe, "get_all", side_effect=read_children),
+			patch.object(dashboard, "require_dashboard_action"),
+		):
+			page = dashboard._build_salesperson_dashboard_dataset(filters)
+			export = dashboard._build_salesperson_dashboard_dataset(filters, export_mode=True)
+			direct = performance.get_salesperson_performance({**filters, "export_mode": 1, "limit": 10000})
+		self.assertEqual(len(export["rows"]), 4202)
+		self.assertEqual(page["pagination"]["total_rows"], 4202)
+		self.assertEqual(page["rows"], export["rows"][500:525])
+		self.assertEqual(page["summary"], export["summary"])
+		self.assertEqual(len(direct["rows"]), 100)
+		self.assertEqual(sum(row["gross_amount"] for row in export["rows"]), 2101 * 120)
+		self.assertEqual(sum(row["net_amount"] for row in export["rows"]), 2101 * 100)
+		self.assertEqual(sum(row["total_qty"] for row in export["rows"]), 2101 * 10)
+		self.assertEqual(sum(row["discount"] for row in export["rows"]), 2101 * 10)
+		self.assertEqual(sum(row["outstanding_amount"] for row in export["rows"]), 2101 * 30)
+		self.assertEqual({row["sales_invoice"] for row in export["rows"]}, set(names))
+		self.assertEqual(
+			{row["allocation_percentage"] for row in export["rows"]}, {60.0, 40.0},
+		)
+
+	def test_salesperson_data_denies_native_invoice_read_before_query(self):
+		from retailedge import salesperson_performance as performance
+
+		with (
+			patch.object(performance, "assert_can_access_branch_performance"),
+			patch.object(performance.frappe, "has_permission", return_value=False),
+			patch.object(performance.frappe, "get_list") as read,
+		):
+			with self.assertRaises(frappe.PermissionError):
+				performance.get_salesperson_performance({"company": "Scope Co"})
+		read.assert_not_called()
