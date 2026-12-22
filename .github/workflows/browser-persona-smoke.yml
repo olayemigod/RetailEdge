@@ -252,6 +252,13 @@ jobs:
         run: |
           bench --site retail-browser.localhost execute retailedge.tests.rc3_browser_fixture.qualify_native_payment_entry_batching
 
+      - name: Qualify native customer intelligence and profitability batching
+        working-directory: frappe-bench
+        env:
+          RETAILEDGE_CASHIER_POSTING_QA: ephemeral-ci-only
+        run: |
+          bench --site retail-browser.localhost execute retailedge.tests.rc3_browser_fixture.qualify_native_customer_intelligence_batching
+
       - name: Preserve browser QA evidence
         if: always()
         uses: actions/upload-artifact@v4
