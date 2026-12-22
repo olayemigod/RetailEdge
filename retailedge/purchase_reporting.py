@@ -671,7 +671,8 @@ def _assert_report_access(filters: frappe._dict) -> None:
 			frappe.throw(
 				_("Warehouse {0} does not belong to Company {1}.").format(warehouse, filters.company)
 			)
-		resolved_branch = resolve_branch_from_warehouse(warehouse, company=filters.company)
+		resolved = resolve_branch_from_warehouse(warehouse, company=filters.company)
+		resolved_branch = str(resolved.get("branch") or "").strip()
 		if resolved_branch:
 			_validate_purchase_branch(
 				company=filters.company,
@@ -680,6 +681,20 @@ def _assert_report_access(filters: frappe._dict) -> None:
 			)
 			if branch and resolved_branch != branch:
 				frappe.throw(_("Warehouse {0} does not belong to Branch {1}.").format(warehouse, branch))
+		elif branch:
+			rows = warehouse_query(
+				"Warehouse",
+				warehouse,
+				"name",
+				0,
+				MAX_LINK_RESULTS,
+				{"company": filters.company, "branch": branch},
+			)
+			if not any(row and row[0] == warehouse for row in rows):
+				frappe.throw(
+					_("Warehouse {0} is outside Branch {1} scope.").format(warehouse, branch),
+					frappe.PermissionError,
+				)
 
 
 def _validate_purchase_filters(filters: frappe._dict) -> None:
