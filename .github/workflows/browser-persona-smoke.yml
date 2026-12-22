@@ -266,6 +266,13 @@ jobs:
         run: |
           bench --site retail-browser.localhost execute retailedge.tests.rc3_browser_fixture.qualify_native_sales_quality_batching
 
+      - name: Qualify native salesperson performance and governed exports
+        working-directory: frappe-bench
+        env:
+          RETAILEDGE_CASHIER_POSTING_QA: ephemeral-ci-only
+        run: |
+          bench --site retail-browser.localhost execute retailedge.tests.rc3_browser_fixture.qualify_native_salesperson_performance_batching
+
       - name: Preserve browser QA evidence
         if: always()
         uses: actions/upload-artifact@v4
