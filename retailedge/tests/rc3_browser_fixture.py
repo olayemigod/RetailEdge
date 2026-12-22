@@ -1946,3 +1946,155 @@ def qualify_native_salesperson_performance_batching() -> dict:
 		frappe.clear_cache()
 		for key in ("filename", "filecontent", "type", "content_type", "display_content_as"):
 			frappe.local.response.pop(key, None)
+
+
+def qualify_native_margin_leakage_batching() -> dict:
+	"""Verify margin evidence against actual ERPNext alternate-UOM sales and returns."""
+	import os
+	from unittest.mock import patch
+
+	from erpnext.accounts.doctype.sales_invoice.sales_invoice import make_sales_return
+	from frappe.utils import flt
+
+	from retailedge import profitability_leakage as leakage, sales_reporting
+
+	if (
+		frappe.local.site != "retail-browser.localhost"
+		or not frappe.conf.allow_tests
+		or os.environ.get("RETAILEDGE_CASHIER_POSTING_QA") != "ephemeral-ci-only"
+		or frappe.session.user != "Administrator"
+	):
+		raise RuntimeError("Native margin evidence qualification requires the disposable CI site.")
+
+	branch = BRANCHES[0]
+	today = nowdate()
+	try:
+		source = frappe.get_doc("Customer", CUSTOMER)
+		customer = frappe.get_doc({
+			"doctype": "Customer", "customer_name": "RetailEdge Margin Evidence Batch QA",
+			"customer_type": "Company", "customer_group": source.customer_group,
+			"territory": source.territory,
+		}).insert()
+		uom = "RetailEdge QA Carton"
+		if not frappe.db.exists("UOM", uom):
+			frappe.get_doc({"doctype": "UOM", "uom_name": uom, "must_be_whole_number": 1}).insert()
+		item = frappe.get_doc({
+			"doctype": "Item", "item_code": "RE-QA-MARGIN-CARTON",
+			"item_name": "Margin Evidence Carton QA", "item_group": ITEM_GROUP,
+			"stock_uom": "Nos", "is_stock_item": 0,
+			"uoms": [{"uom": uom, "conversion_factor": 12}],
+		}).insert()
+		_ensure_second_item()
+		created = []
+		for index, (selling_uom, quantity, factor, price) in enumerate((
+			(uom, 2, 12, 1200), ("Nos", 3, 1, 100),
+		)):
+			values = _sales_invoice_values(branch, f"Margin evidence batch QA {index}")
+			values.update(customer=customer.name, ignore_pricing_rule=1)
+			line = values["items"][0]
+			line.update(
+				item_code=item.name, uom=selling_uom, qty=quantity, conversion_factor=factor,
+				price_list_rate=price, discount_percentage=10, rate=price * 0.9,
+			)
+			values["items"].append({
+				**line, "item_code": SECOND_ITEM, "uom": "Nos", "qty": 1,
+				"conversion_factor": 1, "price_list_rate": 500, "rate": 500,
+				"discount_percentage": 0,
+			})
+			invoice = frappe.get_doc(values)
+			if invoice.meta.has_field("branch"):
+				invoice.branch = branch
+			invoice.insert()
+			invoice.submit()
+			invoice.reload()
+			selected = next(row for row in invoice.items if row.item_code == item.name)
+			assert invoice.docstatus == 1 and invoice.retailedge_branch == branch
+			assert selected.uom == selling_uom
+			assert flt(selected.qty) == quantity and flt(selected.stock_qty) == quantity * factor
+			assert flt(selected.base_price_list_rate) == price
+			created.append(invoice.name)
+		credit = make_sales_return(created[0])
+		credit.retailedge_branch = branch
+		if credit.meta.has_field("branch"):
+			credit.branch = branch
+		credit.insert()
+		credit.submit()
+		credit.reload()
+		assert credit.docstatus == 1 and credit.is_return and credit.return_against == created[0]
+		names = [*created, credit.name]
+		warehouse = frappe.db.get_value("Sales Invoice", created[0], "set_warehouse")
+		filters = {
+			"company": COMPANY, "branch": branch, "customer": customer.name,
+			"from_date": today, "to_date": today, "item_group": ITEM_GROUP, "warehouse": warehouse,
+		}
+		native = frappe.get_all(
+			"Sales Invoice Item",
+			filters={"parenttype": "Sales Invoice", "parent": ["in", names], "item_code": item.name},
+			fields=["parent", "qty", "stock_qty", "base_price_list_rate", "base_net_amount", "incoming_rate"],
+			limit_page_length=0,
+		)
+		assert len(native) == 3 and {row.parent for row in native} == set(names)
+		baseline = leakage.get_margin_leakage_evidence(item.name, filters)
+		with (
+			patch.object(leakage, "SALES_CHILD_BATCH_SIZE", 1),
+			patch.object(sales_reporting, "INVOICE_BATCH_SIZE", 1),
+			patch.object(sales_reporting, "SALES_CHILD_BATCH_SIZE", 1),
+		):
+			evidence = leakage.get_margin_leakage_evidence(item.name, filters)
+			with patch.object(leakage, "MAX_LEAKAGE_EVIDENCE_ROWS", 1):
+				limited = leakage.get_margin_leakage_evidence(item.name, filters)
+			with patch.object(leakage, "should_hide_cost_price", return_value=True):
+				try:
+					leakage.get_margin_leakage_evidence(item.name, filters)
+				except frappe.PermissionError:
+					pass
+				else:
+					raise AssertionError("Cost-restricted reader accessed margin evidence.")
+		assert evidence == baseline
+		assert evidence["row_count"] == evidence["matching_invoice_count"] == 3
+		assert not evidence["truncated"]
+		assert limited["row_count"] == 1 and limited["matching_invoice_count"] == 3 and limited["truncated"]
+		assert limited["rows"] == evidence["rows"][:1]
+		by_name = {row["invoice"]: row for row in evidence["rows"]}
+		assert set(by_name) == set(names)
+		for row in native:
+			result = by_name[row.parent]
+			reference = flt(row.base_price_list_rate) * flt(row.qty)
+			cost = flt(row.incoming_rate) * flt(row.stock_qty)
+			net = flt(row.base_net_amount)
+			assert result["branch"] == branch and result["line_count"] == 1
+			assert abs(result["price_list_value"] - reference) < 0.01
+			assert abs(result["qty"] - flt(row.stock_qty)) < 0.01
+			assert abs(result["net_sales"] - net) < 0.01
+			assert abs(result["cost_of_sales"] - cost) < 0.01
+			assert abs(result["gross_profit"] - (net - cost)) < 0.01
+			if reference > 0:
+				assert abs(result["effective_discount_percent"] - (reference - net) / reference * 100) < 0.01
+			else:
+				assert result["effective_discount_percent"] is None
+		assert by_name[created[0]]["price_list_value"] == 2400
+		assert by_name[created[0]]["qty"] == 24
+		assert by_name[credit.name]["price_list_value"] == -2400
+		assert by_name[credit.name]["qty"] == -24
+		frappe.set_user("browser-no-access@example.com")
+		try:
+			leakage.get_margin_leakage_evidence(item.name, filters)
+		except frappe.PermissionError:
+			pass
+		else:
+			raise AssertionError("Unauthorized persona accessed margin evidence.")
+		finally:
+			frappe.set_user("Administrator")
+		return {
+			"status": "NATIVE_MARGIN_LEAKAGE_BATCHING_PASS",
+			"submitted_sales": 2, "submitted_returns": 1,
+			"matching_invoices": 3, "carton_stock_qty": 24,
+			"carton_price_list_value": 2400, "return_price_list_value": -2400,
+			"forced_batch_size": 1, "native_amount_cost_and_discount_parity": True,
+			"complete_matching_count_and_disclosure": True,
+			"companion_lines_excluded": True, "cost_restricted_and_unauthorized_denied": True,
+		}
+	finally:
+		frappe.set_user("Administrator")
+		frappe.db.rollback()
+		frappe.clear_cache()
