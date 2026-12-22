@@ -7,16 +7,16 @@ from typing import Any
 
 import frappe
 from frappe import _
-from frappe.utils import cstr, flt, get_first_day, nowdate
+from frappe.utils import cstr, flt, get_first_day, getdate, nowdate
 
 from retailedge.branch_context import has_field
 from retailedge.branch_performance import assert_can_access_branch_performance
 from retailedge.operating_context import get_operational_branch_scope
-from retailedge.sales_reporting import MAX_INVOICE_SCAN_ROWS, MAX_ITEM_SCAN_ROWS
+from retailedge.reporting_batches import iter_named_rows
+from retailedge.sales_reporting import INVOICE_BATCH_SIZE, _read_sales_invoice_children
 from retailedge.sales_team_allocation import get_sales_team_allocations, resolve_sales_team_allocations
 
 MAX_PAGE_SIZE = 100
-MAX_EXPORT_ROWS = 500
 MAX_LINK_RESULTS = 20
 
 
@@ -69,7 +69,8 @@ def resolve_salesperson_performance_read_scope(filters=None, *, user: str | None
 	return frappe._dict(value)
 
 
-def _salesperson_invoice_branch_predicate(filters, *, alias: str = "si") -> tuple[str, list[str]]:
+def _salesperson_invoice_filters(filters) -> dict[str, Any] | None:
+	"""Translate validated operating scope into native Sales Invoice filters."""
 	branch_field = (
 		"retailedge_branch"
 		if has_field("Sales Invoice", "retailedge_branch")
@@ -78,17 +79,16 @@ def _salesperson_invoice_branch_predicate(filters, *, alias: str = "si") -> tupl
 	branch = cstr(filters.get("branch") or "").strip()
 	restricted = bool(filters.get("_branch_scope_restricted"))
 	allowed_branches = list(filters.get("_allowed_branches") or [])
-
+	query = {"docstatus": 1, "company": filters.company}
 	if branch:
 		if not branch_field:
-			return "1=0", []
-		return f"{alias}.`{branch_field}` = %s", [branch]
-	if not restricted:
-		return "", []
-	if not branch_field or not allowed_branches:
-		return "1=0", []
-	placeholders = ", ".join(["%s"] * len(allowed_branches))
-	return f"{alias}.`{branch_field}` IN ({placeholders})", allowed_branches
+			return None
+		query[branch_field] = branch
+	elif restricted:
+		if not branch_field or not allowed_branches:
+			return None
+		query[branch_field] = ["in", allowed_branches]
+	return query
 
 
 def get_salesperson_performance_branch_options(company: str = "", *, user: str | None = None) -> list[str]:
@@ -114,13 +114,18 @@ def get_salesperson_performance_branch_options(company: str = "", *, user: str |
 
 @frappe.whitelist()
 def get_salesperson_performance(filters=None):
-	"""Aggregate salesperson performance from submitted, Company/Branch-scoped Sales Invoices.
+	return _build_salesperson_performance(filters)
 
-	R11 uses the same Sales Team allocation contract as profitability intelligence. Invoice
-	amounts are allocated in Python after a bounded invoice scan so missing allocation
-	percentages cannot cause every Sales Team row to receive 100% of the invoice.
+
+def _build_salesperson_performance(filters=None, *, all_filtered: bool = False):
+	"""Read the complete authorized invoice population before allocation and pagination.
+
+	Only the governed dashboard file service requests all filtered rows; the
+	whitelisted data endpoint always remains paginated.
 	"""
 	assert_can_access_branch_performance(frappe.session.user)
+	if not frappe.has_permission("Sales Invoice", "read"):
+		frappe.throw(_("You do not have permission to view Sales Invoices."), frappe.PermissionError)
 	filters = frappe.parse_json(filters) if isinstance(filters, str) else dict(filters or {})
 
 	preset = filters.get("date_range_preset")
@@ -134,70 +139,11 @@ def get_salesperson_performance(filters=None):
 
 	from_date = filters.get("from_date") or get_first_day(nowdate())
 	to_date = filters.get("to_date") or nowdate()
+	if getdate(from_date) > getdate(to_date):
+		frappe.throw(_("From Date cannot be after To Date."))
 	filters = resolve_salesperson_performance_read_scope(filters)
-	company = filters.get("company")
-
-	conditions = ["si.docstatus = 1"]
-	params: list[Any] = []
-	if company:
-		conditions.append("si.company = %s")
-		params.append(company)
-	if from_date:
-		conditions.append("si.posting_date >= %s")
-		params.append(from_date)
-	if to_date:
-		conditions.append("si.posting_date <= %s")
-		params.append(to_date)
-	if filters.get("customer"):
-		conditions.append("si.customer = %s")
-		params.append(filters.get("customer"))
-
-	branch_condition, branch_params = _salesperson_invoice_branch_predicate(filters)
-	if branch_condition:
-		conditions.append(branch_condition)
-		params.extend(branch_params)
-
-	if filters.get("item"):
-		conditions.append(
-			"""EXISTS (
-				SELECT 1 FROM `tabSales Invoice Item` sii_filter
-				WHERE sii_filter.parent = si.name AND sii_filter.item_code = %s
-			)"""
-		)
-		params.append(filters.get("item"))
-	if filters.get("item_group"):
-		conditions.append(
-			"""EXISTS (
-				SELECT 1 FROM `tabSales Invoice Item` sii_filter
-				WHERE sii_filter.parent = si.name AND sii_filter.item_group = %s
-			)"""
-		)
-		params.append(filters.get("item_group"))
-
-	where_sql = " AND ".join(conditions)
-	invoice_query = f"""
-		SELECT
-			si.name,
-			si.posting_date,
-			si.creation,
-			si.customer,
-			COALESCE(si.grand_total, 0) AS grand_total,
-			COALESCE(si.discount_amount, 0) AS discount_amount,
-			COALESCE(si.net_total, 0) AS net_total,
-			COALESCE(si.outstanding_amount, 0) AS outstanding_amount,
-			si.status
-		FROM `tabSales Invoice` si
-		WHERE {where_sql}
-		ORDER BY si.posting_date DESC, si.creation DESC, si.name DESC
-		LIMIT %s
-	"""
-	invoices = frappe.db.sql(invoice_query, [*params, MAX_INVOICE_SCAN_ROWS + 1], as_dict=True)
-	if len(invoices) > MAX_INVOICE_SCAN_ROWS:
-		frappe.throw(
-			_(
-				"More than {0} submitted Sales Invoices match this salesperson scope. Narrow the date range or filters."
-			).format(MAX_INVOICE_SCAN_ROWS)
-		)
+	company = filters.company
+	invoices = _get_permitted_performance_invoices(filters, from_date=from_date, to_date=to_date)
 
 	invoice_names = [str(row.name) for row in invoices]
 	allocations = get_sales_team_allocations(invoice_names)
@@ -215,10 +161,9 @@ def get_salesperson_performance(filters=None):
 
 	summary = _salesperson_summary(all_rows)
 	requested_limit = int(filters.get("limit") or 50)
-	limit_cap = MAX_EXPORT_ROWS if filters.get("export_mode") else MAX_PAGE_SIZE
-	limit = min(max(1, requested_limit), limit_cap)
-	offset = max(0, int(filters.get("offset") or 0))
-	rows = all_rows[offset : offset + limit]
+	limit = len(all_rows) if all_filtered else min(max(1, requested_limit), MAX_PAGE_SIZE)
+	offset = 0 if all_filtered else max(0, int(filters.get("offset") or 0))
+	rows = all_rows if all_filtered else all_rows[offset : offset + limit]
 	return {
 		"summary": summary,
 		"rows": rows,
@@ -228,10 +173,45 @@ def get_salesperson_performance(filters=None):
 		"company": company,
 		"metadata": {
 			"sales_truth": "Submitted ERPNext Sales Invoice",
-			"salesperson_truth": "ERPNext Sales Team using the shared R8/R11 allocation contract",
+			"salesperson_truth": "ERPNext Sales Team allocation percentages",
+			"item_filter_basis": "Matching invoices qualify; invoice amounts remain whole-invoice allocations.",
 			"allocation_rule": "Positive percentages are respected; residual is unallocated; zero/missing allocations split evenly; invoices without Sales Team are unassigned",
 		},
 	}
+
+
+def _get_permitted_performance_invoices(filters, *, from_date, to_date):
+	query = _salesperson_invoice_filters(filters)
+	if query is None:
+		return []
+	query["posting_date"] = ["between", [from_date, to_date]]
+	if filters.get("customer"):
+		query["customer"] = filters.customer
+	invoices = list(
+		iter_named_rows(
+			lambda **kwargs: frappe.get_list("Sales Invoice", **kwargs),
+			filters=query,
+			fields=[
+				"name", "posting_date", "creation", "customer", "grand_total",
+				"discount_amount", "net_total", "outstanding_amount", "status",
+			],
+			batch_size=INVOICE_BATCH_SIZE,
+		)
+	)
+	# Preserve the previous independent item and item-group membership tests.
+	# The selected invoice's financial amounts are not apportioned to its lines.
+	for filter_name, fieldname in (("item", "item_code"), ("item_group", "item_group")):
+		if filters.get(filter_name):
+			matches = _read_sales_invoice_children(
+				"Sales Invoice Item",
+				[row.name for row in invoices],
+				fields=["parent"],
+				filters={fieldname: filters.get(filter_name)},
+			)
+			parents = {row.parent for row in matches}
+			invoices = [row for row in invoices if row.name in parents]
+	invoices.sort(key=lambda row: (str(row.posting_date), str(row.creation), str(row.name)), reverse=True)
+	return invoices
 
 
 def _get_invoice_item_context(
@@ -247,19 +227,12 @@ def _get_invoice_item_context(
 		query_filters["item_code"] = item
 	if item_group:
 		query_filters["item_group"] = item_group
-	rows = frappe.get_all(
+	rows = _read_sales_invoice_children(
 		"Sales Invoice Item",
+		invoice_names,
 		filters=query_filters,
 		fields=["parent", "item_code", "qty"],
-		order_by="parent asc, idx asc",
-		limit=MAX_ITEM_SCAN_ROWS + 1,
 	)
-	if len(rows) > MAX_ITEM_SCAN_ROWS:
-		frappe.throw(
-			_(
-				"More than {0} Sales Invoice Item rows match this salesperson scope. Narrow the date range or filters."
-			).format(MAX_ITEM_SCAN_ROWS)
-		)
 	context: dict[str, dict[str, Any]] = {}
 	for row in rows:
 		invoice = str(row.parent)

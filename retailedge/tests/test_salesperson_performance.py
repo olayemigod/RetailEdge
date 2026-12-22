@@ -321,8 +321,8 @@ class TestSalespersonPerformance(FrappeTestCase):
 			)
 			self.assertFalse([key for key, count in counts.items() if key[1] and count > 1])
 
-	@patch("retailedge.salesperson_performance.frappe.db.sql", return_value=[])
-	def test_salesperson_performance_api_date_presets(self, mock_sql):
+	@patch("retailedge.salesperson_performance.frappe.get_list", return_value=[])
+	def test_salesperson_performance_api_date_presets(self, mock_list):
 		from retailedge.salesperson_performance import get_salesperson_performance
 
 		with (
@@ -341,4 +341,4 @@ class TestSalespersonPerformance(FrappeTestCase):
 					"offset": 0,
 				}
 			)
-		mock_sql.assert_called()
+		mock_list.assert_called()

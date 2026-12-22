@@ -17,16 +17,16 @@ BUNDLE = APP_ROOT / "public" / "js" / "salesperson_performance.bundle.js"
 
 def test_salesperson_backend_enforces_company_and_branch_scope():
 	source = BACKEND.read_text()
-	assert 'conditions.append("si.company = %s")' in source
+	assert '"docstatus": 1, "company": filters.company' in source
 	assert "resolve_salesperson_performance_read_scope" in source
 	assert "get_operational_branch_scope" in source
-	assert "_salesperson_invoice_branch_predicate" in source
-	assert 'return "1=0", []' in source
+	assert "_salesperson_invoice_filters" in source
+	assert "return None" in source
 	assert "get_branch_query_filters" not in source
 	assert "MAX_PAGE_SIZE = 100" in source
-	assert "MAX_EXPORT_ROWS = 500" in source
-	assert "si.docstatus = 1" in source
-	assert "allocated_percentage" in source
+	assert "MAX_EXPORT_ROWS" not in source
+	assert "iter_named_rows" in source
+	assert "get_sales_team_allocations" in source
 	assert "ignore_permissions" not in source
 	assert "frappe.db.commit()" not in source
 
@@ -34,7 +34,8 @@ def test_salesperson_backend_enforces_company_and_branch_scope():
 def test_salesperson_dashboard_adapter_uses_existing_engine_and_bounded_searches():
 	source = DASHBOARD_API.read_text()
 	assert "get_salesperson_performance" in source
-	assert "MAX_EXPORT_ROWS" in source
+	assert "MAX_EXPORT_ROWS" not in source
+	assert "_build_salesperson_performance" in source
 	assert "MAX_LINK_RESULTS" in source
 	assert 'DASHBOARD_KEY = "salesperson-performance"' in source
 	assert "require_dashboard_action(" in source

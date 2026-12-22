@@ -6,13 +6,13 @@ Salesperson Performance may aggregate submitted Sales Invoices and their ERPNext
 
 ## B4B6 scope
 
-This slice covers the Salesperson Performance aggregate, legacy dashboard Branch options, and current dashboard option searches. It does not change Sales Team allocation, KPI calculations, pagination, export limits, dashboard capabilities, native document permissions, or any write workflow.
+This slice covers the Salesperson Performance aggregate, legacy dashboard Branch options, and current dashboard option searches. The original scope hardening is extended by #268: native permission-aware invoice batching, complete child reads, complete governed all-filtered exports and complete salesperson search. Sales Team allocation, invoice monetary attribution, page sizes, dashboard capabilities and write workflows remain unchanged.
 
 ## Company contract
 
-- Company is mandatory before the raw Sales Invoice aggregate can run.
+- Company is mandatory before the permission-aware Sales Invoice aggregate can run.
 - The current reader must have native read permission for the selected Company.
-- A missing Company never becomes a cross-company SQL query.
+- A missing Company never becomes a cross-company read.
 - Company option searches continue to use permission-aware Frappe list reads.
 
 ## Branch contract
@@ -22,7 +22,7 @@ This slice covers the Salesperson Performance aggregate, legacy dashboard Branch
 - Unrestricted/advanced readers retain company-wide blank-Branch reads.
 - A restricted reader with one allowed Branch and a blank Branch resolves to that Branch.
 - A restricted reader with multiple allowed Branches and a blank Branch reads only their allowed union.
-- A restricted reader with zero active Branches receives an impossible SQL predicate and no Branch options.
+- A restricted reader with zero active Branches receives no eligible invoice population and no Branch options.
 - An explicit Branch outside the current reader's allowed Branches fails closed.
 - If the Sales Invoice schema has no supported Branch field, a restricted read fails closed instead of becoming company-wide.
 
