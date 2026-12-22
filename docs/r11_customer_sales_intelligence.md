@@ -122,9 +122,9 @@ Acknowledgement, snooze, assignment and scheduling remain follow-up metadata onl
 
 ## Performance and safety
 
-- Sales Invoice scans are bounded by the existing 2,000-row contract.
-- Sales Invoice Item scans are bounded by the existing 10,000-row contract.
-- Sales Team scans are bounded by the existing 5,000-row contract.
+- Customer & Sales Intelligence and transactional profitability use complete permission-filtered Sales Invoice reads and bounded child batches; no 2,000-invoice or 10,000-item result ceiling.
+- First-purchase groups use bounded customer batches, retaining submitted non-return, through-date and branch scope predicates.
+- Sales Team allocation uses complete bounded child reads for authorized invoice parents. Other intelligence surfaces may retain separate safety limits pending their own qualification.
 - Basket analysis has additional combinatorial fail-closed limits.
 - Customer first/latest purchase uses aggregate server-side queries rather than N+1 lookups.
 - Customer 360 limits recent invoice/top-item display.

@@ -9,13 +9,12 @@ from retailedge.profitability_intelligence import (
 	_add_to_bucket,
 	_dimension_rows,
 	_get_costed_items,
-	_get_invoice_dimension_metadata,
-	_get_sales_allocations,
 	_new_bucket,
 	_normalise_filters,
 	get_profitability_intelligence,
 )
 from retailedge.sales_reporting import _get_permitted_invoice_headers
+from retailedge.sales_team_allocation import get_sales_team_allocations
 
 
 def build_profitability_export_dataset(
@@ -81,14 +80,14 @@ def build_profitability_export_dataset(
 def _build_full_dimensions(filters: dict[str, Any] | str | None) -> dict[str, list[dict[str, Any]]]:
 	"""Rebuild export dimensions without the 25-row UI presentation cap.
 
-	The underlying invoice/item scan remains bounded by the profitability engine's
-	existing safety ceilings and starts from the permission-filtered invoice set.
+	The underlying invoice/item reads are complete, in bounded database batches,
+	and start from the permission-filtered invoice set.
 	"""
 	filters = _normalise_filters(filters)
 	headers = _get_permitted_invoice_headers(filters)
 	invoice_names = [row.name for row in headers]
-	header_map = _get_invoice_dimension_metadata(invoice_names)
-	sales_allocations = _get_sales_allocations(invoice_names)
+	header_map = {row.name: row for row in headers}
+	sales_allocations = get_sales_team_allocations(invoice_names)
 	items = _get_costed_items(invoice_names)
 
 	branch_buckets: dict[str, dict[str, Any]] = {}

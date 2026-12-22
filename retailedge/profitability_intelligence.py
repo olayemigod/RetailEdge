@@ -10,16 +10,15 @@ from frappe.utils import add_days, date_diff, flt, get_first_day, getdate, today
 from retailedge.accounting_profitability import build_profit_reconciliation, get_accounting_profitability
 from retailedge.cost_visibility import should_hide_cost_price
 from retailedge.sales_reporting import (
-	MAX_ITEM_SCAN_ROWS,
 	_assert_report_access,
 	_company_currency,
 	_coerce_filters,
 	_get_permitted_invoice_headers,
+	_read_sales_invoice_children,
 	_validate_filters,
 )
 from retailedge.sales_team_allocation import get_sales_team_allocations
 
-MAX_PROFITABILITY_ROWS = MAX_ITEM_SCAN_ROWS
 DEFAULT_LOW_MARGIN_PERCENT = 10.0
 
 
@@ -69,7 +68,7 @@ def get_profitability_intelligence(filters: dict[str, Any] | str | None = None) 
 			"financial_truth": "ERPNext Profit and Loss Statement / Gross and Net Profit Report",
 			"transactional_revenue_truth": "Submitted Sales Invoice / Sales Invoice Item",
 			"transactional_cost_truth": "Sales Invoice Item incoming_rate × stock_qty",
-			"salesperson_truth": "ERPNext Sales Team using the shared R8/R11 allocation contract",
+			"salesperson_truth": "ERPNext Sales Team allocation percentages",
 			"low_margin_threshold_percent": DEFAULT_LOW_MARGIN_PERCENT,
 			"invoice_count": current["invoice_count"],
 			"item_row_count": current["item_row_count"],
@@ -112,7 +111,7 @@ def _normalise_filters(filters: dict[str, Any] | str | None) -> frappe._dict:
 def _build_period(filters: frappe._dict) -> dict[str, Any]:
 	headers = _get_permitted_invoice_headers(filters)
 	invoice_names = [row.name for row in headers]
-	header_map = _get_invoice_dimension_metadata(invoice_names)
+	header_map = {row.name: row for row in headers}
 	sales_allocations = get_sales_team_allocations(invoice_names)
 	items = _get_costed_items(invoice_names)
 	item_rows = _aggregate_items(items)
@@ -123,18 +122,6 @@ def _build_period(filters: frappe._dict) -> dict[str, Any]:
 		"invoice_count": len(invoice_names),
 		"item_row_count": len(items),
 	}
-
-
-def _get_invoice_dimension_metadata(invoice_names: list[str]) -> dict[str, frappe._dict]:
-	if not invoice_names:
-		return {}
-	rows = frappe.get_list(
-		"Sales Invoice",
-		filters={"name": ["in", invoice_names], "docstatus": 1},
-		fields=["name", "customer", "customer_name", "branch"],
-		limit=max(len(invoice_names), 1),
-	)
-	return {row.name: row for row in rows}
 
 
 def _previous_period_filters(filters: frappe._dict) -> frappe._dict:
@@ -220,18 +207,11 @@ def _assert_cost_visibility() -> None:
 
 
 def _get_costed_items(invoice_names: list[str]) -> list[frappe._dict]:
-	if not invoice_names:
-		return []
-	rows = frappe.get_all(
+	return _read_sales_invoice_children(
 		"Sales Invoice Item",
-		filters={"parent": ["in", invoice_names], "parenttype": "Sales Invoice"},
+		invoice_names,
 		fields=["parent", "item_code", "item_name", "item_group", "stock_qty", "base_net_amount", "incoming_rate"],
-		order_by="parent asc, idx asc",
-		limit=MAX_PROFITABILITY_ROWS + 1,
 	)
-	if len(rows) > MAX_PROFITABILITY_ROWS:
-		frappe.throw(_("More than {0} sales item rows match this profitability scope. Narrow the date range or Branch before loading profitability intelligence.").format(MAX_PROFITABILITY_ROWS))
-	return rows
 
 
 def _aggregate_items(items: list[frappe._dict]) -> list[dict[str, Any]]:

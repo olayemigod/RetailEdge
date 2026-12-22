@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
 import frappe
 
@@ -158,6 +159,117 @@ class TestCustomerSalesIntelligence(unittest.TestCase):
 		)[0]
 		self.assertEqual(row["last_purchase_date"], "2026-08-05")
 		self.assertEqual(row["days_since_last_purchase"], 26)
+
+
+	def test_complete_customer_and_profitability_population_above_old_ceilings(self):
+		from retailedge import customer_sales_intelligence as customer
+		from retailedge import profitability_intelligence as profit
+
+		count = 2101
+		codes = [f"CUST-{i:06d}" for i in range(count)]
+		names = [f"INV-{i:06d}" for i in range(count)]
+		headers = [
+			frappe._dict(
+				name=name, customer=code, customer_name=code, posting_date="2026-08-10",
+				base_net_total=100, is_return=0, branch="Abuja",
+			)
+			for name, code in zip(names, codes)
+		]
+		items = [
+			frappe._dict(
+				name=f"ITEM-{i:06d}", parent=name, idx=j + 1, item_code="Product",
+				item_name="Product", item_group="Products", stock_qty=1, base_net_amount=20, incoming_rate=6,
+			)
+			for i, (name, j) in enumerate((name, j) for name in names for j in range(5))
+		]
+		# One authorized invoice has an additional full child page.
+		items.extend(
+			frappe._dict(
+				name=f"ZZ-{j:06d}", parent=names[0], idx=j + 6, item_code="Product",
+				item_name="Product", item_group="Products", stock_qty=0, base_net_amount=0, incoming_rate=0,
+			)
+			for j in range(501)
+		)
+		seen_customers = []
+		def read_history(doctype, **kwargs):
+			self.assertEqual(doctype, "Sales Invoice")
+			filters = kwargs["filters"]
+			self.assertEqual(filters["company"], "Merchant")
+			self.assertEqual(filters["retailedge_branch"], "Abuja")
+			self.assertEqual(filters["docstatus"], 1)
+			self.assertEqual(filters["is_return"], 0)
+			self.assertEqual(filters["posting_date"], ["<=", "2026-08-31"])
+			self.assertEqual(kwargs["fields"], ["customer", {"MIN": "posting_date", "as": "first_purchase_date"}])
+			self.assertEqual(kwargs["group_by"], "customer")
+			batch = filters["customer"][1]
+			self.assertLessEqual(len(batch), 500)
+			self.assertEqual(kwargs["limit"], len(batch))
+			seen_customers.extend(batch)
+			return [
+				frappe._dict(customer=code, first_purchase_date="2026-07-01" if code == codes[-1] else "2026-08-10")
+				for code in batch
+			]
+
+		def read_items(doctype, **kwargs):
+			self.assertEqual(doctype, "Sales Invoice Item")
+			filters = kwargs["filters"]
+			self.assertEqual(filters["parenttype"], "Sales Invoice")
+			parents = set(filters["parent"][1])
+			self.assertTrue(parents.issubset(names))
+			self.assertLessEqual(len(parents), 500)
+			self.assertLessEqual(kwargs["limit_page_length"], 500)
+			cursor = filters.get("name", ["", ""])[1]
+			return [row for row in items if row.parent in parents and row.name > cursor][:kwargs["limit_page_length"]]
+
+		filters = {
+			"company": "Merchant", "branch": "Abuja", "from_date": "2026-08-01", "to_date": "2026-08-31",
+		}
+		with (
+			patch.object(customer, "_get_permitted_invoice_headers", return_value=headers),
+			patch.object(customer, "_validate_filters"),
+			patch.object(customer, "_assert_report_access"),
+			patch.object(customer, "_invoice_branch_scope", return_value=("retailedge_branch", "Abuja")),
+			patch.object(customer, "_get_receivable_exposure", return_value={}),
+			patch.object(customer, "_company_currency", return_value="NGN"),
+			patch.object(customer, "should_hide_cost_price", return_value=False),
+			patch.object(customer.frappe, "get_list", side_effect=read_history),
+			patch.object(customer.frappe, "get_all", side_effect=read_items),
+		):
+			report = customer.get_customer_sales_intelligence(filters, page=85, page_size=25)
+			export = customer.get_customer_sales_intelligence_export(filters)
+			costed = profit._get_costed_items(names)
+		self.assertEqual(seen_customers, codes + codes)
+		self.assertEqual(report["pagination"]["total_rows"], count)
+		self.assertEqual(report["rows"], export["rows"][2100:])
+		self.assertEqual(report["summary"], export["summary"])
+		self.assertEqual(len(export["rows"]), count)
+		self.assertEqual(len(costed), 11006)
+		self.assertEqual(sum(row["net_sales"] for row in export["rows"]), count * 100)
+		self.assertEqual(sum(row["cost_of_sales"] for row in export["rows"]), count * 30)
+		self.assertEqual(sum(row["gross_profit"] for row in export["rows"]), count * 70)
+		self.assertEqual(export["rows"][-1]["segment"], SEGMENT_RETURNING)
+		self.assertEqual(export["rows"][-1]["first_purchase_date"], "2026-07-01")
+
+	def test_cost_restricted_report_does_not_load_profitability_items(self):
+		from retailedge import customer_sales_intelligence as customer
+
+		filters = frappe._dict(company="Merchant", from_date="2026-08-01", to_date="2026-08-31")
+		with (
+			patch.object(customer, "_validate_filters"),
+			patch.object(customer, "_assert_report_access"),
+			patch.object(customer, "_get_permitted_invoice_headers", return_value=[
+				frappe._dict(name="INV-1", customer="CUST-1", base_net_total=100, posting_date="2026-08-10"),
+			]),
+			patch.object(customer, "_get_first_purchase_dates", return_value={"CUST-1": "2026-08-10"}),
+			patch.object(customer, "_get_receivable_exposure", return_value={}),
+			patch.object(customer, "_company_currency", return_value="NGN"),
+			patch.object(customer, "should_hide_cost_price", return_value=True),
+			patch.object(customer, "_get_costed_items") as read_costs,
+		):
+			result = customer._build_customer_sales_dataset(filters)
+		read_costs.assert_not_called()
+		self.assertNotIn("gross_profit", result["rows"][0])
+		self.assertNotIn("cost_of_sales", result["rows"][0])
 
 
 if __name__ == "__main__":

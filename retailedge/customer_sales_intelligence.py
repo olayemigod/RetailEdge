@@ -11,9 +11,9 @@ from frappe.utils import cint, date_diff, flt, get_first_day, getdate, nowdate
 from retailedge.cost_visibility import should_hide_cost_price
 from retailedge.customer_receivables import _build_customer_receivables_dataset
 from retailedge.profitability_intelligence import _get_costed_items, _margin_percent
+from retailedge.reporting_batches import batched_names
 from retailedge.sales_reporting import (
 	DEFAULT_PAGE_SIZE,
-	MAX_INVOICE_SCAN_ROWS,
 	MAX_PAGE_SIZE,
 	_assert_report_access,
 	_coerce_filters,
@@ -23,6 +23,7 @@ from retailedge.sales_reporting import (
 	_validate_filters,
 )
 
+CUSTOMER_BATCH_SIZE = 500
 SEGMENT_NEW = "New"
 SEGMENT_RETURNING = "Returning"
 
@@ -106,12 +107,12 @@ def _build_customer_sales_dataset(filters: frappe._dict) -> dict[str, Any]:
 			"customer": str(filters.get("customer") or ""),
 			"segment": segment,
 		},
-		"scan": {"period_invoices": len(headers), "invoice_limit": MAX_INVOICE_SCAN_ROWS},
+		"scan": {"period_invoices": len(headers), "customer_batch_size": CUSTOMER_BATCH_SIZE},
 		"metadata": {
 			"sales_truth": "Submitted ERPNext Sales Invoice",
 			"customer_status_truth": "Earliest submitted non-return Sales Invoice in the same company/branch access scope",
 			"receivable_truth": "RetailEdge Customer Receivables using current ERPNext Sales Invoice outstanding balances",
-			"profitability_truth": "R8 transactional profitability: Sales Invoice Item incoming_rate × stock_qty",
+			"profitability_truth": "Recorded sales item cost multiplied by stock quantity",
 			"average_purchase_value_basis": "Submitted non-return sales value divided by submitted non-return invoice count",
 			"returns_treatment": "Returns reduce net sales but do not establish first purchase status",
 			"profitability_hidden_when_cost_restricted": True,
@@ -128,25 +129,29 @@ def _get_first_purchase_dates(filters: frappe._dict, customer_codes: list[str]) 
 		"company": filters.company,
 		"is_return": 0,
 		"posting_date": ["<=", filters.to_date],
-		"customer": ["in", customer_codes],
 	}
 	if branch_field and branch_condition is not None:
 		query_filters[branch_field] = branch_condition
-	rows = frappe.get_list(
-		"Sales Invoice",
-		filters=query_filters,
-		fields=["customer", {"MIN": "posting_date", "as": "first_purchase_date"}],
-		group_by="customer",
-		order_by="customer asc",
-		limit=min(len(customer_codes), MAX_INVOICE_SCAN_ROWS) + 1,
-	)
-	if len(rows) > MAX_INVOICE_SCAN_ROWS:
-		frappe.throw(_("Too many customers match this intelligence scope. Narrow the date range or Customer filter."))
-	return {
-		str(row.customer): str(row.first_purchase_date)
-		for row in rows
-		if row.get("customer") and row.get("first_purchase_date")
-	}
+	# Each grouped customer can produce at most one row in its bounded batch.
+	# Do not apply a global customer ceiling or fall back to an unscoped query.
+	result: dict[str, str] = {}
+	for batch in batched_names(customer_codes, CUSTOMER_BATCH_SIZE):
+		rows = frappe.get_list(
+			"Sales Invoice",
+			filters={**query_filters, "customer": ["in", batch]},
+			fields=["customer", {"MIN": "posting_date", "as": "first_purchase_date"}],
+			group_by="customer",
+			order_by="customer asc",
+			limit=len(batch),
+		)
+		result.update(
+			{
+				str(row.customer): str(row.first_purchase_date)
+				for row in rows
+				if row.get("customer") and row.get("first_purchase_date")
+			}
+		)
+	return result
 
 
 def _get_receivable_exposure(filters: frappe._dict) -> dict[str, dict[str, Any]]:

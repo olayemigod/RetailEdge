@@ -1403,3 +1403,135 @@ def qualify_native_payment_entry_batching() -> dict:
 		frappe.set_user("Administrator")
 		frappe.db.rollback()
 		frappe.clear_cache()
+
+
+def qualify_native_customer_intelligence_batching() -> dict:
+	"""Qualify native MIN aggregates and shared cost reads on a disposable CI site."""
+	import os
+	from unittest.mock import patch
+
+	from frappe.utils import flt, nowtime
+
+	from retailedge import customer_sales_intelligence as customer
+	from retailedge import sales_reporting
+	from retailedge.profitability_export import build_profitability_export_dataset
+	from retailedge.profitability_intelligence import _get_costed_items
+
+	if (
+		frappe.local.site != "retail-browser.localhost"
+		or not frappe.conf.allow_tests
+		or os.environ.get("RETAILEDGE_CASHIER_POSTING_QA") != "ephemeral-ci-only"
+		or frappe.session.user != "Administrator"
+	):
+		raise RuntimeError("Native customer intelligence qualification requires the disposable CI site.")
+
+	branch = BRANCHES[0]
+	today = nowdate()
+	historical_date = str(add_days(today, -1))
+	filters = {"company": COMPANY, "branch": branch, "from_date": today, "to_date": today}
+	try:
+		source_customer = frappe.get_doc("Customer", CUSTOMER)
+		codes = []
+		for suffix in ("Returning", "New"):
+			codes.append(frappe.get_doc({
+				"doctype": "Customer",
+				"customer_name": f"RetailEdge Customer Batch QA {suffix}",
+				"customer_type": "Company",
+				"customer_group": source_customer.customer_group,
+				"territory": source_customer.territory,
+			}).insert().name)
+		for code, date in ((codes[0], historical_date), (codes[0], today), (codes[1], today)):
+			values = _sales_invoice_values(branch, "Customer intelligence batching QA")
+			# ERPNext resets posting_date to today unless Edit Posting Date and Time is enabled.
+			values.update(
+				customer=code,
+				posting_date=date,
+				posting_time=nowtime(),
+				set_posting_time=1,
+				due_date=add_days(date, 30),
+			)
+			invoice = frappe.get_doc(values)
+			if invoice.meta.has_field("branch"):
+				invoice.branch = branch
+			invoice.insert()
+			invoice.submit()
+			invoice.reload()
+			assert str(invoice.posting_date) == date, (invoice.name, invoice.posting_date, date)
+			assert invoice.docstatus == 1 and invoice.retailedge_branch == branch
+			assert invoice.customer == code and not invoice.is_return
+
+		native_headers = frappe.get_list(
+			"Sales Invoice",
+			filters={"company": COMPANY, "retailedge_branch": branch, "docstatus": 1, "posting_date": ["<=", today]},
+			fields=["name", "customer", "posting_date", "base_net_total", "is_return"],
+			limit_page_length=0,
+		)
+		period = [row for row in native_headers if str(row.posting_date) == today]
+		first = {}
+		for row in native_headers:
+			if not row.is_return:
+				date = str(row.posting_date)
+				first[row.customer] = min(date, first.get(row.customer, date))
+		assert first.get(codes[0]) == historical_date, first
+		assert first.get(codes[1]) == today, first
+		names = [row.name for row in period]
+		native_items = frappe.get_all(
+			"Sales Invoice Item",
+			filters={"parenttype": "Sales Invoice", "parent": ["in", names]},
+			fields=["name", "parent", "base_net_amount", "incoming_rate", "stock_qty"],
+			limit_page_length=0,
+		)
+		baseline = customer.get_customer_sales_intelligence_export(filters)
+		with (
+			patch.object(customer, "CUSTOMER_BATCH_SIZE", 1),
+			patch.object(sales_reporting, "INVOICE_BATCH_SIZE", 1),
+			patch.object(sales_reporting, "SALES_CHILD_BATCH_SIZE", 1),
+		):
+			report = customer.get_customer_sales_intelligence(filters, page=1, page_size=25)
+			export = customer.get_customer_sales_intelligence_export(filters)
+			costed = _get_costed_items(names)
+			profitability = build_profitability_export_dataset(filters)
+		assert export["rows"] == baseline["rows"]
+		assert export["summary"] == report["summary"] == baseline["summary"]
+		assert report["pagination"]["total_rows"] == len(export["rows"])
+		rows = {row["customer"]: row for row in export["rows"]}
+		assert rows[codes[0]]["segment"] == "Returning", rows[codes[0]]
+		assert rows[codes[1]]["segment"] == "New", rows[codes[1]]
+		assert all(row["first_purchase_date"] == first.get(code) for code, row in rows.items())
+		assert len(costed) == len(native_items)
+		cost = sum(flt(row.incoming_rate) * flt(row.stock_qty) for row in native_items)
+		revenue = sum(flt(row.base_net_amount) for row in native_items)
+		assert abs(sum(flt(row["cost_of_sales"]) for row in rows.values()) - cost) < 0.01
+		assert abs(sum(flt(row["gross_profit"]) for row in rows.values()) - (revenue - cost)) < 0.01
+		item_export = [row for row in profitability["rows"] if row["section"] == "Item Profitability"]
+		assert abs(sum(flt(row["gross_profit"]) for row in item_export) - (revenue - cost)) < 0.01
+
+		frappe.set_user("browser-no-access@example.com")
+		try:
+			for read in (customer.get_customer_sales_intelligence_export, build_profitability_export_dataset):
+				try:
+					read(filters)
+				except frappe.PermissionError:
+					pass
+				else:
+					raise AssertionError("Unauthorized persona accessed customer or profitability export.")
+		finally:
+			frappe.set_user("Administrator")
+		return {
+			"status": "NATIVE_CUSTOMER_INTELLIGENCE_BATCHING_PASS",
+			"native_customers_created": len(codes),
+			"native_invoice_rows": len(period),
+			"native_item_rows": len(native_items),
+			"forced_batch_size": 1,
+			"historical_invoice_posting_date": historical_date,
+			"report_date": today,
+			"first_purchase_and_segmentation_parity": True,
+			"native_cost_and_profit_parity": True,
+			"report_export_parity": True,
+			"profitability_export_parity": True,
+			"unauthorized_exports_denied": True,
+		}
+	finally:
+		frappe.set_user("Administrator")
+		frappe.db.rollback()
+		frappe.clear_cache()

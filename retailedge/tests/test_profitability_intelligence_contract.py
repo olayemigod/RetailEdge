@@ -7,9 +7,12 @@ def test_profitability_backend_uses_submitted_sales_cost_truth_and_cost_policy()
 	assert '"incoming_rate"' in text
 	assert '"base_net_amount"' in text
 	assert "should_hide_cost_price" in text
-	assert "MAX_PROFITABILITY_ROWS" in text
-	assert "allocated_percentage" in text
-	assert "total_weight" in text
+	assert "_read_sales_invoice_children" in text
+	assert "MAX_PROFITABILITY_ROWS" not in text
+	assert "get_sales_team_allocations" in text
+	allocation = Path("retailedge/sales_team_allocation.py").read_text()
+	assert "allocated_percentage" in allocation
+	assert "total_weight" in allocation
 	assert "ignore_permissions" not in text
 	assert "frappe.db.commit" not in text
 
