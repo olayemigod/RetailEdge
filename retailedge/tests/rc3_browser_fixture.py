@@ -772,3 +772,100 @@ def qualify_native_pos_tender_consolidation() -> dict:
 		# documents, temporary POS settings or accounting entries.
 		frappe.db.rollback()
 		frappe.clear_cache()
+
+
+def qualify_native_receivables_batching() -> dict:
+	"""Compare real submitted invoices, native balances and report/export across pages."""
+	import os
+	from unittest.mock import patch
+
+	from frappe.utils import flt
+
+	from retailedge import customer_receivables, receivables_collections
+
+	if (
+		frappe.local.site != "retail-browser.localhost"
+		or not frappe.conf.allow_tests
+		or os.environ.get("RETAILEDGE_CASHIER_POSTING_QA") != "ephemeral-ci-only"
+		or frappe.session.user != "Administrator"
+	):
+		raise RuntimeError("Native receivables qualification requires the disposable CI site.")
+
+	branch = BRANCHES[0]
+	filters = {"company": COMPANY, "branch": branch, "customer": CUSTOMER}
+	created = {}
+	try:
+		for index in range(3):
+			invoice = frappe.get_doc(_sales_invoice_values(branch, f"Receivables batch QA {index}"))
+			if invoice.meta.has_field("branch"):
+				invoice.branch = branch
+			invoice.insert()
+			invoice.submit()
+			invoice.reload()
+			assert flt(invoice.outstanding_amount) > 0
+			created[invoice.name] = flt(invoice.outstanding_amount)
+
+		native = frappe.get_list(
+			"Sales Invoice",
+			filters={
+				"company": COMPANY,
+				"customer": CUSTOMER,
+				"retailedge_branch": branch,
+				"docstatus": 1,
+				"is_return": 0,
+				"outstanding_amount": [">", 0],
+			},
+			fields=["name", "outstanding_amount"],
+			limit_page_length=0,
+		)
+		expected = {row.name: flt(row.outstanding_amount) for row in native}
+		assert len(expected) >= 3
+		assert all(expected.get(name) == value for name, value in created.items())
+		baseline = customer_receivables.get_customer_receivables_export(filters)
+		with (
+			patch.object(customer_receivables, "INVOICE_BATCH_SIZE", 1),
+			patch.object(receivables_collections, "COLLECTION_BATCH_SIZE", 1),
+		):
+			report = customer_receivables.get_customer_receivables(filters, page=1, page_size=25)
+			export = customer_receivables.get_customer_receivables_export(filters)
+			history = customer_receivables._get_permitted_invoice_headers(frappe._dict(filters))
+			assert set(expected).issubset({row.name for row in history})
+
+		assert export["rows"] == baseline["rows"]
+		assert export["summary"] == report["summary"] == baseline["summary"]
+		assert export["collections"] == baseline["collections"]
+		assert report["pagination"]["total_rows"] == len(export["rows"])
+		assert {row["invoice"]: flt(row["outstanding"]) for row in export["rows"]} == expected
+		assert len(export["rows"]) == len(expected)
+		for name, amount in created.items():
+			gl = frappe.get_all(
+				"GL Entry",
+				filters={"voucher_type": "Sales Invoice", "voucher_no": name, "account": frappe.db.get_value("Sales Invoice", name, "debit_to"), "is_cancelled": 0},
+				fields=["debit", "credit"],
+			)
+			assert abs(sum(flt(row.debit) - flt(row.credit) for row in gl) - amount) < 0.01
+
+		frappe.set_user("browser-no-access@example.com")
+		try:
+			customer_receivables.get_customer_receivables_export(filters)
+		except frappe.PermissionError:
+			pass
+		else:
+			raise AssertionError("Unauthorized persona accessed receivables export.")
+		finally:
+			frappe.set_user("Administrator")
+
+		return {
+			"status": "NATIVE_RECEIVABLES_BATCHING_PASS",
+			"native_submitted_invoices_created": len(created),
+			"eligible_invoice_count": len(expected),
+			"native_outstanding_total": sum(expected.values()),
+			"forced_batch_size": 1,
+			"export_summary_parity": True,
+			"receivable_gl_parity": True,
+			"unauthorized_export_denied": True,
+		}
+	finally:
+		frappe.set_user("Administrator")
+		frappe.db.rollback()
+		frappe.clear_cache()
