@@ -1410,7 +1410,7 @@ def qualify_native_customer_intelligence_batching() -> dict:
 	import os
 	from unittest.mock import patch
 
-	from frappe.utils import flt
+	from frappe.utils import flt, nowtime
 
 	from retailedge import customer_sales_intelligence as customer
 	from retailedge import sales_reporting
@@ -1426,7 +1426,9 @@ def qualify_native_customer_intelligence_batching() -> dict:
 		raise RuntimeError("Native customer intelligence qualification requires the disposable CI site.")
 
 	branch = BRANCHES[0]
-	filters = {"company": COMPANY, "branch": branch, "from_date": nowdate(), "to_date": nowdate()}
+	today = nowdate()
+	historical_date = str(add_days(today, -1))
+	filters = {"company": COMPANY, "branch": branch, "from_date": today, "to_date": today}
 	try:
 		source_customer = frappe.get_doc("Customer", CUSTOMER)
 		codes = []
@@ -1438,27 +1440,40 @@ def qualify_native_customer_intelligence_batching() -> dict:
 				"customer_group": source_customer.customer_group,
 				"territory": source_customer.territory,
 			}).insert().name)
-		for code, date in ((codes[0], add_days(nowdate(), -1)), (codes[0], nowdate()), (codes[1], nowdate())):
+		for code, date in ((codes[0], historical_date), (codes[0], today), (codes[1], today)):
 			values = _sales_invoice_values(branch, "Customer intelligence batching QA")
-			values.update(customer=code, posting_date=date, due_date=add_days(date, 30))
+			# ERPNext resets posting_date to today unless Edit Posting Date and Time is enabled.
+			values.update(
+				customer=code,
+				posting_date=date,
+				posting_time=nowtime(),
+				set_posting_time=1,
+				due_date=add_days(date, 30),
+			)
 			invoice = frappe.get_doc(values)
 			if invoice.meta.has_field("branch"):
 				invoice.branch = branch
 			invoice.insert()
 			invoice.submit()
+			invoice.reload()
+			assert str(invoice.posting_date) == date, (invoice.name, invoice.posting_date, date)
+			assert invoice.docstatus == 1 and invoice.retailedge_branch == branch
+			assert invoice.customer == code and not invoice.is_return
 
 		native_headers = frappe.get_list(
 			"Sales Invoice",
-			filters={"company": COMPANY, "retailedge_branch": branch, "docstatus": 1, "posting_date": ["<=", nowdate()]},
+			filters={"company": COMPANY, "retailedge_branch": branch, "docstatus": 1, "posting_date": ["<=", today]},
 			fields=["name", "customer", "posting_date", "base_net_total", "is_return"],
 			limit_page_length=0,
 		)
-		period = [row for row in native_headers if str(row.posting_date) == nowdate()]
+		period = [row for row in native_headers if str(row.posting_date) == today]
 		first = {}
 		for row in native_headers:
 			if not row.is_return:
 				date = str(row.posting_date)
 				first[row.customer] = min(date, first.get(row.customer, date))
+		assert first.get(codes[0]) == historical_date, first
+		assert first.get(codes[1]) == today, first
 		names = [row.name for row in period]
 		native_items = frappe.get_all(
 			"Sales Invoice Item",
@@ -1480,8 +1495,8 @@ def qualify_native_customer_intelligence_batching() -> dict:
 		assert export["summary"] == report["summary"] == baseline["summary"]
 		assert report["pagination"]["total_rows"] == len(export["rows"])
 		rows = {row["customer"]: row for row in export["rows"]}
-		assert rows[codes[0]]["segment"] == "Returning"
-		assert rows[codes[1]]["segment"] == "New"
+		assert rows[codes[0]]["segment"] == "Returning", rows[codes[0]]
+		assert rows[codes[1]]["segment"] == "New", rows[codes[1]]
 		assert all(row["first_purchase_date"] == first.get(code) for code, row in rows.items())
 		assert len(costed) == len(native_items)
 		cost = sum(flt(row.incoming_rate) * flt(row.stock_qty) for row in native_items)
@@ -1508,6 +1523,8 @@ def qualify_native_customer_intelligence_batching() -> dict:
 			"native_invoice_rows": len(period),
 			"native_item_rows": len(native_items),
 			"forced_batch_size": 1,
+			"historical_invoice_posting_date": historical_date,
+			"report_date": today,
 			"first_purchase_and_segmentation_parity": True,
 			"native_cost_and_profit_parity": True,
 			"report_export_parity": True,
