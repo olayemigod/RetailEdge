@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import frappe
 
-from retailedge import operating_report_defaults, sales_reporting
+from retailedge import operating_report_defaults, purchase_reporting, sales_reporting
 
 
 class TestPrereportingSalesReportingScope(unittest.TestCase):
@@ -252,6 +252,69 @@ class TestPrereportingSalesReportingScope(unittest.TestCase):
 					endpoint(**kwargs)
 
 				self.assertEqual(events, ["constrain", "dispatch"])
+
+
+	def test_report_warehouse_resolution_uses_branch_value_and_scope_fallback(self):
+		for module, validate_name in (
+			(sales_reporting, "_validate_sales_branch"),
+			(purchase_reporting, "_validate_purchase_branch"),
+		):
+			for resolved, allowed_rows, permitted in (
+				("Branch A", [], True),
+				(None, [("WH-A",)], True),
+				(None, [("WH-B",)], False),
+				("Branch B", [], False),
+			):
+				with self.subTest(module=module.__name__, resolved=resolved, permitted=permitted):
+					filters = frappe._dict(company="Scope Co", branch="Branch A", warehouse="WH-A")
+					with (
+						patch.object(module, "require_report_view_access"),
+						patch.object(module.frappe, "has_permission", return_value=True),
+						patch.object(module, "_assert_named_read"),
+						patch.object(module.frappe.db, "get_value", return_value="Scope Co"),
+						patch.object(module, validate_name) as validate,
+						patch.object(
+							module, "resolve_branch_from_warehouse",
+							return_value={"branch": resolved, "company": "Scope Co", "source": None, "messages": []},
+						),
+						patch.object(module, "warehouse_query", return_value=allowed_rows) as lookup,
+					):
+						if permitted:
+							module._assert_report_access(filters)
+						else:
+							with self.assertRaises((frappe.PermissionError, frappe.ValidationError)):
+								module._assert_report_access(filters)
+						self.assertEqual(
+							[call.kwargs["branch"] for call in validate.call_args_list],
+							["Branch A"] + ([resolved] if resolved else []),
+						)
+						if resolved:
+							lookup.assert_not_called()
+						else:
+							lookup.assert_called_once_with(
+								"Warehouse", "WH-A", "name", 0, module.MAX_LINK_RESULTS,
+								{"company": "Scope Co", "branch": "Branch A"},
+							)
+
+	def test_report_warehouse_cross_company_rejected_before_branch_resolution(self):
+		for module, validate_name in (
+			(sales_reporting, "_validate_sales_branch"),
+			(purchase_reporting, "_validate_purchase_branch"),
+		):
+			with self.subTest(module=module.__name__):
+				with (
+					patch.object(module, "require_report_view_access"),
+					patch.object(module.frappe, "has_permission", return_value=True),
+					patch.object(module, "_assert_named_read"),
+					patch.object(module, validate_name),
+					patch.object(module.frappe.db, "get_value", return_value="Foreign Co"),
+					patch.object(module, "resolve_branch_from_warehouse") as resolve,
+				):
+					with self.assertRaises(frappe.ValidationError):
+						module._assert_report_access(
+							frappe._dict(company="Scope Co", branch="Branch A", warehouse="WH-A")
+						)
+					resolve.assert_not_called()
 
 
 if __name__ == "__main__":

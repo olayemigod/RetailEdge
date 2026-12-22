@@ -901,7 +901,8 @@ def _assert_report_access(filters: frappe._dict) -> None:
 			frappe.throw(
 				_("Warehouse {0} does not belong to Company {1}.").format(warehouse, filters.company)
 			)
-		resolved_branch = resolve_branch_from_warehouse(warehouse, company=filters.company)
+		resolved = resolve_branch_from_warehouse(warehouse, company=filters.company)
+		resolved_branch = str(resolved.get("branch") or "").strip()
 		if resolved_branch:
 			_validate_sales_branch(
 				company=filters.company,

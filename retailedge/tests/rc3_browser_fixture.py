@@ -1646,6 +1646,14 @@ def qualify_native_sales_quality_batching() -> dict:
 		assert len(return_rows) == 1
 		expected_return = abs(flt(return_rows[0].base_net_amount))
 		assert 0 < expected_return < abs(flt(credit.base_net_total))
+		# The same native warehouse must not be accepted under another Branch.
+		for validator in (sales_reporting._assert_report_access,):
+			try:
+				validator(frappe._dict({**filters, "branch": BRANCHES[2]}))
+			except (frappe.PermissionError, frappe.ValidationError):
+				pass
+			else:
+				raise AssertionError("Foreign Branch accepted a Warehouse outside its scope.")
 		baseline = quality.get_sales_quality_intelligence_export(filters)
 		with (
 			patch.object(quality, "INVOICE_BATCH_SIZE", 1),
@@ -1707,6 +1715,7 @@ def qualify_native_sales_quality_batching() -> dict:
 			"forced_batch_size": 1,
 			"scoped_sales_discount_and_cost_parity": True,
 			"companion_items_excluded": True,
+			"foreign_branch_warehouse_denied": True,
 			"report_export_parity": True,
 			"restricted_cost_fields_omitted": True,
 			"unauthorized_export_denied": True,
