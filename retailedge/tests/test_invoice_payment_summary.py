@@ -124,7 +124,15 @@ class TestInvoicePaymentSummary(TestCase):
 
 		def read(doctype, **kwargs):
 			filters = kwargs["filters"]
-			identifiers = next(value[1] for value in filters.values() if isinstance(value, list) and value[0] == "in" and len(value[1]) > 0)
+			identifier_field = {
+				"Sales Invoice Payment": "parent",
+				"Payment Ledger Entry": "against_voucher_no",
+				"Payment Entry": "name",
+				"Account": "name",
+			}[doctype]
+			operator, identifiers = filters[identifier_field]
+			self.assertEqual(operator, "in")
+			self.assertTrue(identifiers)
 			self.assertLessEqual(len(identifiers), 500)
 			self.assertEqual(kwargs["limit_page_length"], 0)
 			if doctype == "Sales Invoice Payment":
@@ -134,6 +142,8 @@ class TestInvoicePaymentSummary(TestCase):
 				return [row for row in ledger_rows if row["against_voucher_no"] in identifiers]
 			if doctype == "Payment Entry":
 				self.assertEqual(filters["docstatus"], 1)
+				self.assertEqual(filters["payment_type"], ["in", ["Receive", "Pay"]])
+				self.assertTrue(all(name.startswith("PE-") for name in identifiers))
 				return [
 					{
 						"name": name,
