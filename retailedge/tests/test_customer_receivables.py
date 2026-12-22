@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
-from retailedge.customer_receivables import MAX_INVOICE_SCAN_ROWS, _ageing_bucket
+from retailedge.customer_receivables import INVOICE_BATCH_SIZE, _ageing_bucket
 
 APP_ROOT = Path(__file__).resolve().parents[1]
 
@@ -25,8 +25,8 @@ class RetailEdgeCustomerReceivablesTests(unittest.TestCase):
 		self.assertIn('"is_return": 0', source)
 		self.assertIn('"company": filters.company', source)
 		self.assertIn('"outstanding_amount"', source)
-		self.assertIn("limit_page_length=MAX_INVOICE_SCAN_ROWS + 1", source)
-		self.assertEqual(MAX_INVOICE_SCAN_ROWS, 2000)
+		self.assertIn("iter_named_rows(", source)
+		self.assertEqual(INVOICE_BATCH_SIZE, 500)
 		self.assertNotIn("ignore_permissions", source)
 		self.assertIn('return frappe.get_all("Sales Invoice", **kwargs)', source)
 		self.assertIn("_assert_controlled_sales_invoice_scope", source)

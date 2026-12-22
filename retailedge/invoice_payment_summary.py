@@ -11,6 +11,8 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt
 
+from retailedge.reporting_batches import batched_names
+
 
 def _invoice_rate(row):
 	return flt(row.get("conversion_rate")) or 1.0
@@ -364,10 +366,13 @@ def summaries_for_authorized_names(names, *, doctype="Sales Invoice"):
 		return {}
 	meta = frappe.get_meta(doctype)
 	fields = [field for field in SUMMARY_FIELDS if field in ("name", "docstatus") or meta.has_field(field)]
-	rows = frappe.get_all(
-		doctype, filters={"name": ["in", list(dict.fromkeys(names))]}, fields=fields, limit_page_length=0
-	)
-	return invoice_payment_summaries(rows, doctype=doctype)
+	result = {}
+	for batch in batched_names(names, 500):
+		rows = frappe.get_all(
+			doctype, filters={"name": ["in", batch]}, fields=fields, limit_page_length=0
+		)
+		result.update(invoice_payment_summaries(rows, doctype=doctype))
+	return result
 
 
 def payment_columns(summary):
