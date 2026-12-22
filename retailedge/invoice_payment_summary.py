@@ -14,6 +14,13 @@ from frappe.utils import cint, flt
 from retailedge.reporting_batches import batched_names
 
 
+def _read_identifier_batches(doctype, identifier_field, identifiers, *, filters, **kwargs):
+	"""Bound identifier predicates; retain all matching native rows in each batch."""
+	for batch in batched_names(identifiers, 500):
+		query = {**filters, identifier_field: ["in", batch]}
+		yield from frappe.get_all(doctype, filters=query, **kwargs)
+
+
 def _invoice_rate(row):
 	return flt(row.get("conversion_rate")) or 1.0
 
@@ -50,9 +57,11 @@ def collect_payment_breakdown(
 		if include_money and account:
 			entries.append((name, mode, amount, account))
 
-	rows = frappe.get_all(
+	rows = _read_identifier_batches(
 		"Sales Invoice Payment",
-		filters={"parenttype": doctype, "parent": ["in", names]},
+		"parent",
+		names,
+		filters={"parenttype": doctype},
 		fields=["parent", "mode_of_payment", "amount", "base_amount", "account"],
 		order_by="parent asc, idx asc",
 		limit_page_length=0,
@@ -84,36 +93,40 @@ def collect_payment_breakdown(
 	# The invoice's own POS tender is already counted above. Only live Payment
 	# Entry allocations are added from the receivable ledger, not invoice
 	# creation, credit notes, write-offs or unrelated/unallocated receipts.
-	ledger = frappe.get_all(
-		"Payment Ledger Entry",
-		filters={
-			"against_voucher_type": doctype,
-			"against_voucher_no": ["in", names],
-			"voucher_type": "Payment Entry",
-			"account_type": "Receivable",
-			"party_type": "Customer",
-			"delinked": 0,
-		},
-		fields=[
-			"voucher_no",
+	ledger = list(
+		_read_identifier_batches(
+			"Payment Ledger Entry",
 			"against_voucher_no",
-			"company",
-			"party",
-			"account",
-			"amount",
-			"account_currency",
-			"amount_in_account_currency",
-		],
-		limit_page_length=0,
+			names,
+			filters={
+				"against_voucher_type": doctype,
+				"voucher_type": "Payment Entry",
+				"account_type": "Receivable",
+				"party_type": "Customer",
+				"delinked": 0,
+			},
+			fields=[
+				"voucher_no",
+				"against_voucher_no",
+				"company",
+				"party",
+				"account",
+				"amount",
+				"account_currency",
+				"amount_in_account_currency",
+			],
+			limit_page_length=0,
+		)
 	)
 	payment_names = sorted({row["voucher_no"] for row in ledger if row.get("voucher_no")})
 	payments = (
 		{
 			row["name"]: row
-			for row in frappe.get_all(
+			for row in _read_identifier_batches(
 				"Payment Entry",
+				"name",
+				payment_names,
 				filters={
-					"name": ["in", payment_names],
 					"docstatus": 1,
 					"party_type": "Customer",
 					"payment_type": ["in", ["Receive", "Pay"]],
@@ -155,10 +168,11 @@ def collect_payment_breakdown(
 
 	monetary = defaultdict(float)
 	if entries:
-		accounts = frappe.get_all(
+		accounts = _read_identifier_batches(
 			"Account",
+			"name",
+			sorted({entry[3] for entry in entries}),
 			filters={
-				"name": ["in", list({entry[3] for entry in entries})],
 				"account_type": ["in", ["Cash", "Bank"]],
 			},
 			fields=["name", "company"],
@@ -313,9 +327,11 @@ def invoice_payment_summaries(rows, *, doctype="Sales Invoice", breakdown=None):
 		}
 		if linked:
 			parents = list({row["consolidated_invoice"] for row in linked.values()})
-			sources = frappe.get_all(
+			sources = _read_identifier_batches(
 				"POS Invoice",
-				filters={"consolidated_invoice": ["in", parents], "docstatus": 1},
+				"consolidated_invoice",
+				parents,
+				filters={"docstatus": 1},
 				fields=["name", "consolidated_invoice"],
 				limit_page_length=0,
 			)
@@ -334,9 +350,11 @@ def invoice_payment_summaries(rows, *, doctype="Sales Invoice", breakdown=None):
 					for field in SUMMARY_FIELDS
 					if field in ("name", "docstatus") or meta.has_field(field)
 				]
-				accounting = frappe.get_all(
+				accounting = _read_identifier_batches(
 					"Sales Invoice",
-					filters={"name": ["in", list(exact)], "docstatus": 1, "is_consolidated": 1},
+					"name",
+					list(exact),
+					filters={"docstatus": 1, "is_consolidated": 1},
 					fields=fields,
 					limit_page_length=0,
 				)
