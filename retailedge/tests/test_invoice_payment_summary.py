@@ -113,6 +113,61 @@ class TestInvoicePaymentSummary(TestCase):
 		self.assertEqual(get_all.call_count, 4)
 		self.assertEqual(get_all.call_args_list[1].kwargs["filters"]["delinked"], 0)
 
+	@patch("retailedge.invoice_payment_summary.frappe.get_all")
+	def test_large_payment_fanout_keeps_every_allocation(self, get_all):
+		names = [f"INV-{i:05d}" for i in range(2001)]
+		payment_ids = [f"PE-{i:05d}" for i in range(2501)]
+		ledger_rows = [
+			allocation(names[i % len(names)], voucher, -1)
+			for i, voucher in enumerate(payment_ids)
+		]
+
+		def read(doctype, **kwargs):
+			filters = kwargs["filters"]
+			identifier_field = {
+				"Sales Invoice Payment": "parent",
+				"Payment Ledger Entry": "against_voucher_no",
+				"Payment Entry": "name",
+				"Account": "name",
+			}[doctype]
+			operator, identifiers = filters[identifier_field]
+			self.assertEqual(operator, "in")
+			self.assertTrue(identifiers)
+			self.assertLessEqual(len(identifiers), 500)
+			self.assertEqual(kwargs["limit_page_length"], 0)
+			if doctype == "Sales Invoice Payment":
+				return [tender(name, "Cash", 2, "Till") for name in identifiers]
+			if doctype == "Payment Ledger Entry":
+				self.assertEqual(filters["delinked"], 0)
+				return [row for row in ledger_rows if row["against_voucher_no"] in identifiers]
+			if doctype == "Payment Entry":
+				self.assertEqual(filters["docstatus"], 1)
+				self.assertEqual(filters["payment_type"], ["in", ["Receive", "Pay"]])
+				self.assertTrue(all(name.startswith("PE-") for name in identifiers))
+				return [
+					{
+						"name": name,
+						"company": "Co",
+						"party": "Customer",
+						"payment_type": "Receive",
+						"mode_of_payment": "Bank Transfer",
+						"paid_to": "Bank",
+					}
+					for name in identifiers
+				]
+			self.assertEqual(doctype, "Account")
+			return [{"name": name, "company": "Co"} for name in identifiers]
+
+		get_all.side_effect = read
+		total, modes, per_invoice, breakdown = collect_payment_breakdown(
+			[invoice(name) for name in names], include_money=True
+		)
+		self.assertEqual(total, 6503)
+		self.assertEqual(len(per_invoice), 2001)
+		self.assertEqual(sum(row["amount"] for row in modes), total)
+		self.assertEqual(sum(row["money_amount"] for mix in breakdown.values() for row in mix), total)
+		self.assertEqual(per_invoice[names[-1]], 3)
+
 	@patch("retailedge.invoice_payment_summary.frappe.get_cached_value", return_value="NGN")
 	def test_company_and_account_currency(self, _currency):
 		row = invoice(

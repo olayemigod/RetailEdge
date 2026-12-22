@@ -7,9 +7,11 @@ import frappe
 from frappe import _
 from frappe.utils import getdate, today
 
+from retailedge.reporting_batches import batched_names, iter_named_rows
+
 ACTIVE_DUNNING_STATUSES = {"Draft", "Unresolved"}
 ACTIVE_PAYMENT_REQUEST_STATUSES = {"Draft", "Requested", "Initiated", "Partially Paid", "Failed"}
-MAX_COLLECTION_ROWS = 2000
+COLLECTION_BATCH_SIZE = 500
 
 
 def enrich_receivable_rows(rows: list[dict[str, Any]], *, company: str) -> dict[str, Any]:
@@ -83,18 +85,22 @@ def enrich_receivable_rows(rows: list[dict[str, Any]], *, company: str) -> dict[
 def _payment_request_map(invoice_names: list[str]) -> dict[str, dict[str, Any]]:
 	if not invoice_names or not _can_read_doctype("Payment Request"):
 		return {}
-	rows = frappe.get_list(
-		"Payment Request",
-		filters={
-			"reference_doctype": "Sales Invoice",
-			"reference_name": ["in", invoice_names],
-			"docstatus": ["<", 2],
-			"status": ["in", sorted(ACTIVE_PAYMENT_REQUEST_STATUSES)],
-		},
-		fields=["name", "reference_name", "status", "creation"],
-		order_by="creation desc",
-		limit=MAX_COLLECTION_ROWS,
-	)
+	rows = [
+		row
+		for batch in batched_names(invoice_names, COLLECTION_BATCH_SIZE)
+		for row in iter_named_rows(
+			lambda **kwargs: frappe.get_list("Payment Request", **kwargs),
+			filters={
+					"reference_doctype": "Sales Invoice",
+					"reference_name": ["in", batch],
+					"docstatus": ["<", 2],
+					"status": ["in", sorted(ACTIVE_PAYMENT_REQUEST_STATUSES)],
+				},
+			fields=["name", "reference_name", "status", "creation"],
+			batch_size=COLLECTION_BATCH_SIZE,
+		)
+	]
+	rows.sort(key=lambda row: (str(row.creation or ""), row.name), reverse=True)
 	result: dict[str, dict[str, Any]] = {}
 	for row in rows:
 		invoice = str(row.reference_name or "")
@@ -110,16 +116,20 @@ def _dunning_eligible_invoice_names(
 	"""Mirror ERPNext Dunning eligibility for already-permitted Sales Invoices."""
 	if not invoice_names:
 		return set()
-	rows = frappe.get_all(
-		"Payment Schedule",
-		filters={
-			"parenttype": "Sales Invoice",
-			"parentfield": "payment_schedule",
-			"parent": ["in", invoice_names],
-		},
-		fields=["parent", "due_date", "outstanding"],
-		limit=MAX_COLLECTION_ROWS,
-	)
+	rows = [
+		row
+		for batch in batched_names(invoice_names, COLLECTION_BATCH_SIZE)
+		for row in iter_named_rows(
+			lambda **kwargs: frappe.get_all("Payment Schedule", **kwargs),
+			filters={
+					"parenttype": "Sales Invoice",
+					"parentfield": "payment_schedule",
+					"parent": ["in", batch],
+				},
+			fields=["name", "parent", "due_date", "outstanding"],
+			batch_size=COLLECTION_BATCH_SIZE,
+		)
+	]
 
 	today_date = getdate(today())
 	scheduled_invoices = {str(row.parent) for row in rows if row.parent}
@@ -143,16 +153,20 @@ def _active_dunning_map(invoice_names: list[str], *, company: str) -> dict[str, 
 	# Overdue Payment is a child table with no standalone permission model. Read it
 	# only to discover candidate Dunning parents for the already-permitted invoice
 	# set, then apply normal permission-filtered Dunning reads before exposing data.
-	candidate_links = frappe.get_all(
-		"Overdue Payment",
-		filters={
-			"parenttype": "Dunning",
-			"parentfield": "overdue_payments",
-			"sales_invoice": ["in", invoice_names],
-		},
-		fields=["parent", "sales_invoice"],
-		limit=MAX_COLLECTION_ROWS,
-	)
+	candidate_links = [
+		row
+		for batch in batched_names(invoice_names, COLLECTION_BATCH_SIZE)
+		for row in iter_named_rows(
+			lambda **kwargs: frappe.get_all("Overdue Payment", **kwargs),
+			filters={
+					"parenttype": "Dunning",
+					"parentfield": "overdue_payments",
+					"sales_invoice": ["in", batch],
+				},
+			fields=["name", "parent", "sales_invoice"],
+			batch_size=COLLECTION_BATCH_SIZE,
+		)
+	]
 	if not candidate_links:
 		return {}
 
@@ -165,19 +179,23 @@ def _active_dunning_map(invoice_names: list[str], *, company: str) -> dict[str, 
 	if not invoices_by_parent:
 		return {}
 
-	parents = frappe.get_list(
-		"Dunning",
-		filters={
-			"name": ["in", list(invoices_by_parent)],
-			"company": company,
-			"docstatus": ["<", 2],
-			"status": ["in", sorted(ACTIVE_DUNNING_STATUSES)],
-		},
-		fields=["name", "status", "creation"],
-		order_by="creation desc",
-		limit=MAX_COLLECTION_ROWS,
-	)
+	parents = [
+		row
+		for batch in batched_names(list(invoices_by_parent), COLLECTION_BATCH_SIZE)
+		for row in iter_named_rows(
+			lambda **kwargs: frappe.get_list("Dunning", **kwargs),
+			filters={
+					"name": ["in", batch],
+					"company": company,
+					"docstatus": ["<", 2],
+					"status": ["in", sorted(ACTIVE_DUNNING_STATUSES)],
+				},
+			fields=["name", "status", "creation"],
+			batch_size=COLLECTION_BATCH_SIZE,
+		)
+	]
 
+	parents.sort(key=lambda row: (str(row.creation or ""), row.name), reverse=True)
 	result: dict[str, dict[str, Any]] = {}
 	for parent in parents:
 		for invoice in invoices_by_parent.get(str(parent.name or ""), set()):

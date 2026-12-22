@@ -19,26 +19,26 @@ class TestCustomerReceivablesCollections(TestCase):
 
 	def test_collections_enrichment_uses_native_permission_filtered_documents(self):
 		self.assertIn('frappe.has_permission(doctype, "read")', self.collections)
-		self.assertIn('frappe.get_list(\n\t\t"Payment Request"', self.collections)
-		self.assertIn('frappe.get_list(\n\t\t"Dunning"', self.collections)
+		self.assertIn('frappe.get_list("Payment Request"', self.collections)
+		self.assertIn('frappe.get_list("Dunning"', self.collections)
 		self.assertIn('"company": company', self.collections)
 		self.assertNotIn('frappe.get_all(\n\t\t"Dunning"', self.collections)
 		self.assertNotIn("ignore_permissions", self.collections)
 
 	def test_dunning_lookup_and_readiness_use_native_child_sources(self):
-		self.assertIn('frappe.get_all(\n\t\t"Overdue Payment"', self.collections)
+		self.assertIn('frappe.get_all("Overdue Payment"', self.collections)
 		self.assertIn('"parenttype": "Dunning"', self.collections)
 		self.assertIn('"parentfield": "overdue_payments"', self.collections)
-		self.assertIn('"sales_invoice": ["in", invoice_names]', self.collections)
-		self.assertIn('"name": ["in", list(invoices_by_parent)]', self.collections)
-		self.assertIn('frappe.get_all(\n\t\t"Payment Schedule"', self.collections)
+		self.assertIn('"sales_invoice": ["in", batch]', self.collections)
+		self.assertIn('"name": ["in", batch]', self.collections)
+		self.assertIn('frappe.get_all("Payment Schedule"', self.collections)
 		self.assertIn('float(row.outstanding or 0) > 0', self.collections)
 		self.assertIn('getdate(row.due_date) < today_date', self.collections)
 		self.assertIn("already-permitted invoice", self.collections)
 
 	def test_collections_enrichment_is_bounded_and_only_exposes_draft_handoffs(self):
-		self.assertIn("MAX_COLLECTION_ROWS = 2000", self.collections)
-		self.assertGreaterEqual(self.collections.count("limit=MAX_COLLECTION_ROWS"), 4)
+		self.assertIn("COLLECTION_BATCH_SIZE = 500", self.collections)
+		self.assertGreaterEqual(self.collections.count("batch_size=COLLECTION_BATCH_SIZE"), 4)
 		self.assertIn('"read_only_enrichment": True', self.collections)
 		self.assertIn('"draft_handoffs_only": True', self.collections)
 		self.assertIn('"automatic_submit": False', self.collections)
@@ -64,7 +64,7 @@ class TestCustomerReceivablesCollections(TestCase):
 
 	def test_payment_request_state_uses_native_invoice_reference_and_includes_drafts(self):
 		self.assertIn('"reference_doctype": "Sales Invoice"', self.collections)
-		self.assertIn('"reference_name": ["in", invoice_names]', self.collections)
+		self.assertIn('"reference_name": ["in", batch]', self.collections)
 		self.assertIn('"docstatus": ["<", 2]', self.collections)
 		self.assertIn("ACTIVE_PAYMENT_REQUEST_STATUSES", self.collections)
 		self.assertIn('return f"Payment {payment_request.get(\'status\') or \'Requested\'}"', self.collections)

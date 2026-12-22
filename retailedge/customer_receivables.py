@@ -13,6 +13,7 @@ from retailedge.branch_context import (
 	has_field,
 )
 from retailedge.operating_context import get_operational_branch_scope, validate_operating_branch
+from retailedge.reporting_batches import iter_named_rows
 from retailedge.receivables_collections import enrich_receivable_rows
 from retailedge.reporting_capabilities import require_report_view_access
 from retailedge.stock_movement_filters import branch_query
@@ -21,7 +22,7 @@ DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 100
 MAX_LINK_RESULTS = 20
 MAX_CUSTOMER_OPTION_SCAN = 60
-MAX_INVOICE_SCAN_ROWS = 2000
+INVOICE_BATCH_SIZE = 500
 NO_BRANCH_SCOPE_SENTINEL = "__never__"
 CONTROLLED_COMPANY_WIDE_ROLES = {
 	"System Manager",
@@ -63,7 +64,7 @@ def get_customer_receivables_context() -> dict[str, Any]:
 		"current_balance_date": today,
 		"balance_basis": "current_outstanding",
 		"limits": {
-			"invoice_scan": MAX_INVOICE_SCAN_ROWS,
+			"invoice_batch_size": INVOICE_BATCH_SIZE,
 			"page_size": MAX_PAGE_SIZE,
 			"link_results": MAX_LINK_RESULTS,
 		},
@@ -198,7 +199,7 @@ def get_customer_receivables_export(
 def _build_customer_receivables_dataset(filters: frappe._dict) -> dict[str, Any]:
 	_validate_filters(filters)
 	_assert_report_access(filters)
-	headers = _get_permitted_invoice_headers(filters)
+	headers = _get_permitted_invoice_headers(filters, open_only=True)
 	currency = _company_currency(filters.company)
 	outstanding_is_base = _outstanding_is_company_currency()
 	balance_date = getdate(nowdate())
@@ -287,11 +288,13 @@ def _build_customer_receivables_dataset(filters: frappe._dict) -> dict[str, Any]
 		"current_balance_date": str(balance_date),
 		"balance_basis": "current_outstanding",
 		"collections": collection_meta,
-		"scan": {"invoices": len(headers), "invoice_limit": MAX_INVOICE_SCAN_ROWS},
+		"scan": {"invoices": len(headers), "invoice_batch_size": INVOICE_BATCH_SIZE},
 	}
 
 
-def _get_permitted_invoice_headers(filters: frappe._dict) -> list[frappe._dict]:
+def _get_permitted_invoice_headers(
+	filters: frappe._dict, *, open_only: bool = False
+) -> list[frappe._dict]:
 	branch_field, branch_condition = _invoice_branch_scope(filters)
 	query_filters: dict[str, Any] = {
 		"docstatus": 1,
@@ -320,19 +323,14 @@ def _get_permitted_invoice_headers(filters: frappe._dict) -> list[frappe._dict]:
 	if branch_field:
 		fields.append(branch_field)
 
-	rows = _sales_invoice_rows(
-		filters=query_filters,
-		fields=fields,
-		order_by="posting_date desc, name desc",
-		limit_page_length=MAX_INVOICE_SCAN_ROWS + 1,
-	)
-	if len(rows) > MAX_INVOICE_SCAN_ROWS:
-		frappe.throw(
-			_(
-				"More than {0} submitted Sales Invoices match these filters. "
-				"Narrow the scope before loading Customer Receivables."
-			).format(MAX_INVOICE_SCAN_ROWS)
+	if open_only:
+		query_filters["outstanding_amount"] = [">", 0]
+	rows = list(
+		iter_named_rows(
+			_sales_invoice_rows, filters=query_filters, fields=fields, batch_size=INVOICE_BATCH_SIZE
 		)
+	)
+	rows.sort(key=lambda row: (str(row.posting_date or ""), row.name), reverse=True)
 	for row in rows:
 		row["branch"] = row.get(branch_field) if branch_field else ""
 	return rows
@@ -624,7 +622,7 @@ def _columns(currency: str) -> list[dict[str, Any]]:
 		},
 		{
 			"fieldname": "payment_request_status",
-			"label": _("Payment Status"),
+			"label": _("Payment Request Status"),
 			"fieldtype": "Data",
 		},
 		{"fieldname": "dunning", "label": _("Dunning"), "fieldtype": "Link", "options": "Dunning"},
