@@ -901,7 +901,18 @@ def qualify_native_sales_batching() -> dict:
 	created = []
 	try:
 		group = frappe.db.get_value("Sales Person", {"is_group": 1}, "name")
-		assert group
+		if not group:
+			# A fresh ERPNext installation can have an entirely empty Sales
+			# Person tree. Create its root through the native NestedSet model.
+			assert not frappe.db.count("Sales Person"), "Sales Person tree has records but no group"
+			group = frappe.get_doc(
+				{
+					"doctype": "Sales Person",
+					"sales_person_name": "RetailEdge Batch QA Sales Team",
+					"is_group": 1,
+					"enabled": 1,
+				}
+			).insert().name
 		seller = frappe.get_doc(
 			{
 				"doctype": "Sales Person",
