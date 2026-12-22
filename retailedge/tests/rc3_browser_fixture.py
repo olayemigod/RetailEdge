@@ -28,6 +28,7 @@ CASHIER_USER = "browser-cashier@example.com"
 CASHIER_UNFINISHED_MARKER = "RetailEdge browser cashier unfinished sale fixture"
 CASHIER_RECEIPT_MARKER = "RetailEdge browser cashier unpaid receipt fixture"
 CASHIER_TEST_MODE = "RetailEdge Browser Cash Receipt"
+REPORT_TENDER_MODE = "RetailEdge Browser Split Tender"
 SECOND_ITEM = "RE-UPGRADE-SERVICE-SECOND"
 
 EXTRA_PERSONAS = {
@@ -347,7 +348,7 @@ def _ensure_cashier_receivable_invoice(branch_name: str) -> str:
 	return str(invoice.name)
 
 
-def _ensure_cashier_test_mode() -> str:
+def _ensure_cashier_test_mode(mode_name: str = CASHIER_TEST_MODE) -> str:
 	"""CI-only cash mode bound to a real native Company cash ledger account.
 
 	This helper runs exclusively inside the browser-persona fixture on an
@@ -360,18 +361,18 @@ def _ensure_cashier_test_mode() -> str:
 	)
 	if not cash_account:
 		frappe.throw(f"Browser receipt fixture: no enabled Cash ledger account in {COMPANY}.")
-	if frappe.db.exists("Mode of Payment", CASHIER_TEST_MODE):
-		mode = frappe.get_doc("Mode of Payment", CASHIER_TEST_MODE)
+	if frappe.db.exists("Mode of Payment", mode_name):
+		mode = frappe.get_doc("Mode of Payment", mode_name)
 	else:
 		mode = frappe.get_doc(
 		{
 			"doctype": "Mode of Payment",
-			"mode_of_payment": CASHIER_TEST_MODE,
+			"mode_of_payment": mode_name,
 			"type": "Cash",
 			"enabled": 1,
 		}
 		)
-	changed = bool(not mode.name or not frappe.db.exists("Mode of Payment", CASHIER_TEST_MODE))
+	changed = bool(not mode.name or not frappe.db.exists("Mode of Payment", mode_name))
 	if int(mode.enabled or 0) != 1:
 		mode.enabled = 1
 		changed = True
@@ -390,7 +391,46 @@ def _ensure_cashier_test_mode() -> str:
 			mode.insert(ignore_permissions=True)
 		else:
 			mode.save(ignore_permissions=True)
-	return CASHIER_TEST_MODE
+	return mode_name
+
+
+def _ensure_report_tender_invoice(branch_name: str) -> str:
+	"""Create a genuine submitted split-payment invoice in the disposable browser site."""
+	marker = f"RetailEdge browser split tender: {branch_name}"
+	if existing := frappe.db.get_value(
+		"Sales Invoice",
+		{"company": COMPANY, "remarks": marker, "retailedge_branch": branch_name, "docstatus": 1},
+		"name",
+	):
+		return str(existing)
+
+	_ensure_cashier_test_mode(REPORT_TENDER_MODE)
+	_ensure_cashier_test_mode()
+	account = frappe.db.get_value(
+		"Mode of Payment Account",
+		{"parent": REPORT_TENDER_MODE, "company": COMPANY},
+		"default_account",
+	)
+	values = _sales_invoice_values(branch_name, marker)
+	values.update(
+		is_pos=1,
+		is_created_using_pos=0,
+		account_for_change_amount=account,
+		payments=[
+			{"mode_of_payment": REPORT_TENDER_MODE, "account": account, "amount": 750},
+			{"mode_of_payment": CASHIER_TEST_MODE, "account": account, "amount": 1750},
+		],
+	)
+	invoice = frappe.get_doc(values)
+	if invoice.meta.has_field("branch"):
+		invoice.branch = branch_name
+	invoice.flags.ignore_pos_profile = True
+	invoice.flags.ignore_permissions = True
+	invoice.insert(ignore_permissions=True)
+	invoice.submit()
+	if invoice.docstatus != 1 or invoice.paid_amount != 2500 or invoice.outstanding_amount:
+		frappe.throw("The browser split-payment invoice did not submit with the expected settlement.")
+	return str(invoice.name)
 
 
 def _ensure_expense_category() -> str:
@@ -504,6 +544,12 @@ def seed_rc3_personas() -> dict:
 	cashier_unfinished_sale = _ensure_cashier_unfinished_sale(BRANCHES[0])
 	cashier_receivable_invoice = _ensure_cashier_receivable_invoice(BRANCHES[0])
 	cashier_receipt_mode = _ensure_cashier_test_mode()
+	report_tender_invoices = {}
+	if frappe.local.site == "retail-browser.localhost" and frappe.conf.allow_tests:
+		report_tender_invoices = {
+			branch_name: _ensure_report_tender_invoice(branch_name)
+			for branch_name in (BRANCHES[0], BRANCHES[2])
+		}
 	branch_cashier_expenses = {
 		branch_name: _ensure_branch_cashier_expense(branch_name) for branch_name in (BRANCHES[0], BRANCHES[1])
 	}
@@ -519,6 +565,7 @@ def seed_rc3_personas() -> dict:
 		"cashier_unfinished_sale": cashier_unfinished_sale,
 		"cashier_receivable_invoice": cashier_receivable_invoice,
 		"cashier_receipt_mode": cashier_receipt_mode,
+		"report_tender_invoices": report_tender_invoices,
 		"branch_cashier_expenses": branch_cashier_expenses,
 		"extra_users": {email: list(roles) for email, (_name, roles) in EXTRA_PERSONAS.items()},
 		"active_assignments": {
@@ -527,3 +574,201 @@ def seed_rc3_personas() -> dict:
 		},
 		"ended_assignment_users": sorted(ENDED_ASSIGNMENTS),
 	}
+
+def qualify_native_pos_tender_consolidation() -> dict:
+	"""Exercise native receipts and merge log only on the disposable browser runner."""
+	import os
+
+	from frappe.utils import flt, now_datetime, nowtime
+
+	from retailedge.payment_tender_events import invoice_tender_events
+
+	if (
+		frappe.local.site != "retail-browser.localhost"
+		or not frappe.conf.allow_tests
+		or os.environ.get("RETAILEDGE_CASHIER_POSTING_QA") != "ephemeral-ci-only"
+		or frappe.session.user != "Administrator"
+	):
+		raise RuntimeError("Native POS tender qualification requires the disposable CI site.")
+
+	branch = BRANCHES[0]
+	mode = "RetailEdge Native POS Tender QA"
+	second_mode = "RetailEdge Native POS Second Tender QA"
+	profile_name = "RetailEdge Native POS Consolidation QA"
+	try:
+		_ensure_cashier_test_mode(mode)
+		_ensure_cashier_test_mode(second_mode)
+		account = frappe.db.get_value(
+			"Mode of Payment Account", {"parent": mode, "company": COMPANY}, "default_account"
+		)
+		frappe.db.set_single_value("POS Settings", "invoice_type", "POS Invoice")
+		values = _sales_invoice_values(branch, profile_name)
+		cost_center = values["items"][0]["cost_center"]
+		profile = frappe.get_doc(
+			{
+				"doctype": "POS Profile",
+				"name": profile_name,
+				"company": COMPANY,
+				"currency": values["currency"],
+				"customer": CUSTOMER,
+				"warehouse": values["set_warehouse"],
+				"selling_price_list": PRICE_LIST,
+				"cost_center": cost_center,
+				"income_account": values["items"][0]["income_account"],
+				"expense_account": _first_leaf_account(COMPANY, root_type="Expense"),
+				"write_off_account": _first_leaf_account(COMPANY, root_type="Expense"),
+				"write_off_cost_center": cost_center,
+				"account_for_change_amount": account,
+				"disable_rounded_total": 1,
+				"payments": [
+					{"mode_of_payment": mode, "default": 1},
+					{"mode_of_payment": second_mode},
+				],
+			}
+		)
+		for field in ("retailedge_branch", "branch"):
+			if profile.meta.has_field(field):
+				profile.set(field, branch)
+		profile.insert()
+		opening = frappe.get_doc(
+			{
+				"doctype": "POS Opening Entry",
+				"company": COMPANY,
+				"pos_profile": profile.name,
+				"user": "Administrator",
+				"period_start_date": now_datetime(),
+				"balance_details": [
+					{"mode_of_payment": mode, "opening_amount": 0},
+					{"mode_of_payment": second_mode, "opening_amount": 0},
+				],
+			}
+		).insert()
+		opening.submit()
+
+		receipts = []
+		for index in range(2):
+			values = _sales_invoice_values(branch, f"{profile_name}: {index}")
+			values.pop("retailedge_branch", None)
+			values.update(
+				doctype="POS Invoice",
+				pos_profile=profile.name,
+				is_pos=1,
+				update_stock=1,
+				account_for_change_amount=account,
+				payments=[
+					{"mode_of_payment": mode, "account": account, "amount": 750},
+					{"mode_of_payment": second_mode, "account": account, "amount": 1750},
+				],
+			)
+			receipt = frappe.get_doc(values)
+			for field in ("retailedge_branch", "branch"):
+				if receipt.meta.has_field(field):
+					receipt.set(field, branch)
+			receipt.insert()
+			receipt.submit()
+			assert receipt.docstatus == 1 and not receipt.consolidated_invoice
+			assert flt(receipt.grand_total) == 2500 and flt(receipt.paid_amount) == 2500
+			assert not flt(receipt.outstanding_amount)
+			assert receipt.items[0].uom and receipt.items[0].stock_uom
+			assert flt(receipt.items[0].qty) == flt(receipt.items[0].stock_qty) == 2
+			receipts.append(receipt.name)
+
+		filters = frappe._dict(
+			company=COMPANY,
+			branch="",
+			from_date=nowdate(),
+			to_date=nowdate(),
+			mode_of_payment=mode,
+			payment_type="All",
+			party_type="All",
+		)
+
+		def selected_events():
+			events, excluded = invoice_tender_events(filters, limit=5000)
+			assert "POS Invoice" not in excluded
+			return sorted((event.source, event.name, flt(event.tender_amount)) for event in events)
+
+		expected = sorted(("POS Invoice", name, 750.0) for name in receipts)
+		before = selected_events()
+		assert before == expected, (before, expected)
+		assert not frappe.db.count(
+			"GL Entry", {"voucher_type": "POS Invoice", "voucher_no": ["in", receipts]}
+		)
+
+		merge = frappe.get_doc(
+			{
+				"doctype": "POS Invoice Merge Log",
+				"company": COMPANY,
+				"customer": CUSTOMER,
+				"posting_date": nowdate(),
+				"posting_time": nowtime(),
+				"pos_invoices": [{"pos_invoice": name, "customer": CUSTOMER} for name in receipts],
+			}
+		).insert()
+		merge.submit()
+		consolidated = frappe.get_doc("Sales Invoice", merge.consolidated_invoice)
+		assert consolidated.docstatus == 1 and consolidated.is_consolidated
+		assert flt(consolidated.grand_total) == 5000
+		assert sum(
+			flt(row.base_amount) for row in consolidated.payments if row.mode_of_payment == mode
+		) == 1500
+		for name in receipts:
+			assert frappe.db.get_value("POS Invoice", name, "consolidated_invoice") == consolidated.name
+		assert selected_events() == before
+		cash_gl = frappe.get_all(
+			"GL Entry",
+			filters={
+				"voucher_type": "Sales Invoice",
+				"voucher_no": consolidated.name,
+				"account": account,
+				"is_cancelled": 0,
+			},
+			fields=["debit", "credit"],
+		)
+		assert sum(flt(row.debit) - flt(row.credit) for row in cash_gl) == 5000
+		assert not frappe.db.count(
+			"GL Entry", {"voucher_type": "POS Invoice", "voucher_no": ["in", receipts]}
+		)
+		# Verify the explicit branch-filter behavior on real native documents.
+		branch_field = next(
+			(
+				field
+				for field in ("retailedge_branch", "branch")
+				if frappe.get_meta("POS Invoice").has_field(field)
+			),
+			None,
+		)
+		scoped, omitted = invoice_tender_events(frappe._dict(filters, branch=branch), limit=5000)
+		if branch_field:
+			assert all(
+				frappe.db.get_value("POS Invoice", name, branch_field) == branch for name in receipts
+			)
+			assert sorted(
+				(event.source, event.name, flt(event.tender_amount)) for event in scoped
+			) == expected
+			foreign, _omitted = invoice_tender_events(frappe._dict(filters, branch=BRANCHES[2]), limit=5000)
+			assert not foreign
+		else:
+			assert "POS Invoice" in omitted and not scoped
+		# Repeat with both methods rather than trusting a single filter.
+		other_filters = frappe._dict(filters, mode_of_payment=second_mode)
+		other, excluded = invoice_tender_events(other_filters, limit=5000)
+		assert "POS Invoice" not in excluded
+		assert sorted((event.source, event.name, flt(event.tender_amount)) for event in other) == sorted(
+			("POS Invoice", name, 1750.0) for name in receipts
+		)
+
+		return {
+			"status": "NATIVE_POS_TENDER_CONSOLIDATION_PASS",
+			"source_receipts": receipts,
+			"consolidated_invoice": consolidated.name,
+			"selected_mode_total_before": 1500,
+			"selected_mode_total_after": 1500,
+			"both_methods_total": 5000,
+		}
+	finally:
+		# This execute call runs independently after the browser suite, using
+		# the committed disposable fixtures as its base. Never retain the test
+		# documents, temporary POS settings or accounting entries.
+		frappe.db.rollback()
+		frappe.clear_cache()

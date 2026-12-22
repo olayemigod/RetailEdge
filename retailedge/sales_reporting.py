@@ -114,6 +114,8 @@ def search_sales_reporting_options(
 		return [{"value": row[0], "label": row[0]} for row in rows]
 	if kind == "company":
 		return _search_named("Company", txt)
+	if kind == "mode_of_payment":
+		return _search_named("Mode of Payment", txt)
 	if kind in {"customer", "salesperson"}:
 		if not company:
 			return []
@@ -540,6 +542,14 @@ def _build_sales_by_item_dataset(filters: frappe._dict) -> dict[str, Any]:
 	}
 
 
+def _matching_payment_amount(summary, mode):
+	return sum(
+		flt(payment["amount"])
+		for payment in summary.get("payment_breakdown", [])
+		if payment["mode_of_payment"] == mode
+	)
+
+
 def _build_sales_invoice_register_dataset(filters: frappe._dict) -> dict[str, Any]:
 	_validate_filters(filters)
 	_assert_report_access(filters)
@@ -554,6 +564,12 @@ def _build_sales_invoice_register_dataset(filters: frappe._dict) -> dict[str, An
 	from retailedge.invoice_payment_summary import payment_columns, summaries_for_authorized_names
 
 	payment_summaries = summaries_for_authorized_names([row.name for row in headers])
+	mode = str(filters.get("mode_of_payment") or "").strip()
+	if mode and not frappe.has_permission("Mode of Payment", "read", doc=mode):
+		frappe.throw(_("You do not have access to this Mode of Payment."), frappe.PermissionError)
+	matching = {name: _matching_payment_amount(summary, mode) for name, summary in payment_summaries.items()}
+	if mode:
+		headers = [row for row in headers if matching.get(row.name)]
 	team_map = _salespeople_by_invoice([row.name for row in headers])
 	currency = _company_currency(filters.company)
 	outstanding_is_base = _outstanding_is_company_currency()
@@ -571,6 +587,7 @@ def _build_sales_invoice_register_dataset(filters: frappe._dict) -> dict[str, An
 			{
 				"invoice": row.name,
 				**payment_columns(payment_summaries.get(row.name, {})),
+				"matching_payment_amount": matching.get(row.name) if mode else None,
 				"posting_date": row.posting_date,
 				"customer": row.customer,
 				"customer_name": row.customer_name or row.customer,
@@ -615,8 +632,13 @@ def _build_sales_invoice_register_dataset(filters: frappe._dict) -> dict[str, An
 			"datatype": "Currency",
 		},
 	]
+	if mode:
+		summary.append({"label": _("Matching Payment Amount"), "value": sum(flt(row["matching_payment_amount"]) for row in rows), "datatype": "Currency"})
+	columns = _invoice_register_columns(currency)
+	if mode:
+		columns.append({"fieldname": "matching_payment_amount", "label": _("Matching Payment Amount"), "fieldtype": "Currency", "options": currency})
 	return {
-		"columns": _invoice_register_columns(currency),
+		"columns": columns,
 		"rows": rows,
 		"summary": summary,
 		"company_currency": currency,
@@ -1056,3 +1078,4 @@ def _coerce_filters(filters: dict[str, Any] | str | None) -> frappe._dict:
 def _page_size(value: Any) -> int:
 	resolved = cint(value) or DEFAULT_PAGE_SIZE
 	return max(25, min(resolved, MAX_PAGE_SIZE))
+

@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import patch
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
 from retailedge.payment_settlement_analysis import (
 	SUPPORTED_GROUP_BY,
+	_add_invoice_tender,
 	_add_payment,
 	_finalise_bucket,
 	_new_bucket,
@@ -46,6 +48,8 @@ class TestPaymentSettlementAnalysis(FrappeTestCase):
 				"Party Type",
 				"Party",
 				"Settlement Account",
+				"Payment Source",
+				"Payment Document",
 			),
 		)
 		self.assertNotIn("Cashier", SUPPORTED_GROUP_BY)
@@ -128,7 +132,7 @@ class TestPaymentSettlementAnalysis(FrappeTestCase):
 			self.assertEqual(row["customer_advance_available"], 0)
 			self.assertEqual(row["multi_currency_exception_count"], 1)
 
-	def test_backend_is_payment_entry_owned_and_does_not_infer_cashier_or_invoice_payment_mode(self):
+	def test_backend_uses_recorded_tender_and_does_not_infer_cashier_or_invoice_payment_mode(self):
 		source = BACKEND.read_text(encoding="utf-8")
 		for token in (
 			'"docstatus": 1',
@@ -139,9 +143,10 @@ class TestPaymentSettlementAnalysis(FrappeTestCase):
 			"constrain_report_filters",
 			"_payment_branch_field",
 			'"cashier_dimension": "Not exposed; Payment Entry owner is not treated as cashier"',
-			'"invoice_payment_mode_policy": "Payment Mode is not inferred from Sales Invoice"',
+			'"invoice_payment_mode_policy": "Payment Mode is not inferred from Sales Invoice; uses recorded tender rows"',
 		):
 			self.assertIn(token, source)
+		self.assertIn("invoice_tender_events(filters", source)
 		for forbidden in (
 			"frappe.db.sql",
 			"frappe.db.commit",
@@ -150,6 +155,97 @@ class TestPaymentSettlementAnalysis(FrappeTestCase):
 			"Sales Invoice.owner",
 		):
 			self.assertNotIn(forbidden, source)
+
+	def test_split_tender_and_change_not_double_counted_with_payment_entries(self):
+		from retailedge.payment_tender_events import _net_tender_rows
+
+		tender = _net_tender_rows(
+			{"name": "SI", "base_change_amount": 20, "account_for_change_amount": "Till"},
+			[
+				{"mode_of_payment": "Cash", "account": "Till", "base_amount": 50},
+				{"mode_of_payment": "Moniepoint", "account": "Bank", "base_amount": 70},
+			],
+		)
+		self.assertEqual(tender, [("Cash", "Till", 30), ("Moniepoint", "Bank", 70)])
+		bucket = _new_bucket("All", "All")
+		for _mode, _account, amount in tender:
+			_add_invoice_tender(bucket, {"tender_amount": amount}, monetary=True)
+		_add_invoice_tender(bucket, {"tender_amount": -10}, monetary=True)
+		_add_invoice_tender(bucket, {"tender_amount": 25}, monetary=False)
+		_add_payment(bucket, frappe._dict(payment_type="Receive", base_received_amount=40), company_currency="NGN")
+		row = _finalise_bucket(bucket)
+		self.assertEqual(row["money_in"], 140)
+		self.assertEqual(row["money_out"], 10)
+		self.assertEqual(row["invoice_tender_net"], 115)
+		self.assertEqual(row["other_tender_net"], 25)
+		self.assertEqual(row["payment_entry_count"], 1)
+		self.assertEqual(row["invoice_tender_count"], 4)
+		self.assertEqual(row["customer_advance_available"], 0)
+
+	def test_mode_filter_matches_only_selected_settlement(self):
+		from retailedge.sales_reporting import _matching_payment_amount
+
+		summary = {"payment_breakdown": [
+			{"mode_of_payment": "Cash", "amount": 30},
+			{"mode_of_payment": "Moniepoint", "amount": 70},
+		]}
+		self.assertEqual(_matching_payment_amount(summary, "Moniepoint"), 70)
+		self.assertEqual(_matching_payment_amount(summary, "Monie"), 0)
+
+	def test_native_pos_and_sales_invoice_sources_scoped_before_tender_query(self):
+		from retailedge.payment_tender_events import invoice_tender_events
+
+		queries = {}
+		child_queries = []
+
+		def get_list(doctype, **kwargs):
+			queries[doctype] = kwargs["filters"]
+			return [frappe._dict(name=doctype, posting_date="2026-12-21", customer="C", branch="Abuja")]
+
+		def get_all(doctype, **kwargs):
+			child_queries.append(kwargs["filters"])
+			parent = kwargs["filters"]["parent"][1][0]
+			return [frappe._dict(parent=parent, mode_of_payment="Moniepoint", account="Bank", base_amount=100)]
+
+		meta = frappe._dict(
+			has_field=lambda name: name == "branch",
+			get_field=lambda name: frappe._dict(permlevel=0),
+			get_permlevel_access=lambda **kwargs: [0],
+		)
+		permitted = ["name", "posting_date", "company", "customer", "conversion_rate", "branch",
+			"mode_of_payment", "account", "amount", "base_amount"]
+		filters = frappe._dict(company="Merchant", branch="Abuja", from_date="2026-12-01",
+			to_date="2026-12-21", mode_of_payment="Moniepoint")
+		with (
+			patch("frappe.has_permission", return_value=True),
+			patch("frappe.get_meta", return_value=meta),
+			patch("frappe.model.get_permitted_fields", return_value=permitted),
+			patch("frappe.get_list", side_effect=get_list),
+			patch("frappe.get_all", side_effect=get_all),
+		):
+			events, excluded = invoice_tender_events(filters, limit=20)
+		self.assertEqual(excluded, [])
+		self.assertEqual({event.source for event in events}, {"Sales Invoice", "POS Invoice"})
+		self.assertEqual(queries["Sales Invoice"]["is_consolidated"], 0)
+		for query in queries.values():
+			self.assertEqual(query["company"], "Merchant")
+			self.assertEqual(query["branch"], "Abuja")
+			self.assertEqual(query["docstatus"], 1)
+		self.assertEqual([query["parenttype"] for query in child_queries], ["Sales Invoice", "POS Invoice"])
+		self.assertTrue(all(query["parentfield"] == "payments" for query in child_queries))
+
+	def test_unreadable_or_unattributed_invoice_source_is_disclosed(self):
+		from retailedge.payment_tender_events import invoice_tender_events
+
+		with (
+			patch("frappe.has_permission", side_effect=lambda doctype, *args: doctype == "Sales Invoice"),
+			patch("frappe.get_meta", return_value=frappe._dict(has_field=lambda name: False)),
+			patch("frappe.get_list") as get_list,
+		):
+			events, excluded = invoice_tender_events(frappe._dict(branch="Abuja"), limit=20)
+		self.assertEqual(events, [])
+		self.assertEqual(excluded, ["Sales Invoice", "POS Invoice"])
+		get_list.assert_not_called()
 
 	def test_manager_payment_entry_read_patch_is_minimal_and_registered(self):
 		patch = PAYMENT_PERMISSION_PATCH.read_text(encoding="utf-8")
@@ -206,3 +302,4 @@ class TestPaymentSettlementAnalysis(FrappeTestCase):
 		self.assertIn('if key == "payment-settlement-analysis"', actions)
 		self.assertIn('"/app/payment-settlement-analysis": "payment-settlement-analysis"', shell)
 		self.assertIn('"payment-settlement-analysis": frozenset', sorting)
+
