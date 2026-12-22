@@ -64,8 +64,8 @@ Cost-restricted users do not merely have cost columns hidden. The backend decide
 
 ## Performance and safety
 
-- Reuses the existing 2,000 submitted-invoice scan cap.
-- Reuses the existing 10,000 Sales Invoice Item scan cap.
+- Reads the complete permission-filtered submitted invoice population in bounded batches.
+- Reads matching invoice items in bounded parent and child batches, without an overall item ceiling; invoice discount details are also bounded by authorized invoice names.
 - Branch/company/customer/product/warehouse/salesperson permissions reuse existing sales-reporting validation.
 - No Sales Invoice or other submitted accounting document is mutated.
 - No discount, margin or sales-quality DocType is introduced.

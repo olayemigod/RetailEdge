@@ -10,13 +10,15 @@ from frappe.utils import cint, flt
 from retailedge.cost_visibility import should_hide_cost_price
 from retailedge.customer_sales_intelligence import _normalise_filters
 from retailedge.profitability_intelligence import _margin_percent
+from retailedge.reporting_batches import batched_names
 from retailedge.sales_reporting import (
 	DEFAULT_PAGE_SIZE,
-	MAX_ITEM_SCAN_ROWS,
+	INVOICE_BATCH_SIZE,
 	MAX_PAGE_SIZE,
 	_assert_report_access,
 	_filter_headers_by_salesperson,
 	_get_permitted_invoice_headers,
+	_read_sales_invoice_children,
 	_salespeople_by_invoice,
 	_validate_filters,
 )
@@ -134,10 +136,12 @@ def _build_sales_quality_dataset(filters: dict[str, Any] | str | None) -> dict[s
 def _matching_invoice_parents(invoice_names: list[str], filters: frappe._dict) -> set[str]:
 	if not invoice_names:
 		return set()
-	query_filters = _item_query_filters(invoice_names, filters)
-	rows = frappe.get_all("Sales Invoice Item", filters=query_filters, fields=["parent"], limit=MAX_ITEM_SCAN_ROWS + 1)
-	if len(rows) > MAX_ITEM_SCAN_ROWS:
-		frappe.throw(_("Too many Sales Invoice Item rows match this sales-quality scope. Narrow the filters."))
+	rows = _read_sales_invoice_children(
+		"Sales Invoice Item",
+		invoice_names,
+		filters=_item_query_filters(invoice_names, filters),
+		fields=["parent"],
+	)
 	return {str(row.parent) for row in rows}
 
 
@@ -156,13 +160,17 @@ def _item_query_filters(invoice_names: list[str], filters: frappe._dict | None =
 def _get_invoice_discount_details(invoice_names: list[str]) -> dict[str, frappe._dict]:
 	if not invoice_names:
 		return {}
-	rows = frappe.get_list(
-		"Sales Invoice",
-		filters={"name": ["in", invoice_names], "docstatus": 1},
-		fields=["name", "base_discount_amount", "additional_discount_percentage"],
-		limit=max(len(invoice_names), 1),
-	)
-	return {str(row.name): row for row in rows}
+	result = {}
+	for batch in batched_names(invoice_names, INVOICE_BATCH_SIZE):
+		rows = frappe.get_list(
+			"Sales Invoice",
+			filters={"name": ["in", batch], "docstatus": 1},
+			fields=["name", "base_discount_amount", "additional_discount_percentage"],
+			order_by="name asc",
+			limit=len(batch),
+		)
+		result.update({str(row.name): row for row in rows})
+	return result
 
 
 def _get_sales_quality_items(
@@ -185,16 +193,12 @@ def _get_sales_quality_items(
 	]
 	if show_costs:
 		fields.extend(["stock_qty", "incoming_rate"])
-	rows = frappe.get_all(
+	return _read_sales_invoice_children(
 		"Sales Invoice Item",
+		invoice_names,
 		filters=_item_query_filters(invoice_names, filters),
 		fields=fields,
-		order_by="parent asc, idx asc",
-		limit=MAX_ITEM_SCAN_ROWS + 1,
 	)
-	if len(rows) > MAX_ITEM_SCAN_ROWS:
-		frappe.throw(_("More than {0} Sales Invoice Item rows match this sales-quality scope. Narrow the filters.").format(MAX_ITEM_SCAN_ROWS))
-	return rows
 
 
 def build_sales_quality_rows(

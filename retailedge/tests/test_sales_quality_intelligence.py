@@ -124,5 +124,106 @@ class TestSalesQualityIntelligence(FrappeTestCase):
 		self.assertTrue(rows[0]["high_reduction"])
 
 
+	def test_complete_scoped_sales_quality_above_old_item_ceiling(self):
+		from retailedge import sales_quality_intelligence as quality
+
+		names = [f"INV-{i:06d}" for i in range(2101)]
+		return_name = "RETURN-000001"
+		eligible = names + [return_name]
+		headers = [
+			frappe._dict(name=name, customer="Customer", branch="Abuja", is_return=0)
+			for name in names
+		] + [frappe._dict(name=return_name, customer="Customer", branch="Abuja", is_return=1)]
+		items = [
+			frappe._dict(
+				name=f"ITEM-{i:06d}", parent=name, idx=j + 1, item_code="Selected",
+				qty=1, stock_qty=1, base_price_list_rate=100, base_rate_with_margin=0,
+				base_net_amount=80, incoming_rate=60, discount_percentage=20,
+			)
+			for i, (name, j) in enumerate((name, j) for name in names for j in range(5))
+		]
+		items.extend(
+			frappe._dict(
+				name=f"ZZ-{j:06d}", parent=names[-1], idx=j + 6, item_code="Selected",
+				qty=1, stock_qty=1, base_price_list_rate=100, base_net_amount=80, incoming_rate=60,
+			)
+			for j in range(501)
+		)
+		items.append(frappe._dict(
+			name="RETURN-ITEM", parent=return_name, idx=1, item_code="Selected",
+			qty=-1, base_net_amount=-80,
+		))
+		items.append(frappe._dict(
+			name="OTHER-ITEM", parent=names[-1], idx=999, item_code="Companion",
+			qty=1, base_net_amount=999999,
+		))
+		items.append(frappe._dict(
+			name="FOREIGN-ITEM", parent="FOREIGN", idx=1, item_code="Selected",
+			qty=1, base_net_amount=999999,
+		))
+		items.sort(key=lambda row: row.name)
+
+		def read_children(doctype, **kwargs):
+			self.assertEqual(doctype, "Sales Invoice Item")
+			query = kwargs["filters"]
+			self.assertEqual(query["parenttype"], "Sales Invoice")
+			self.assertEqual(query["item_code"], "Selected")
+			self.assertEqual(query["item_group"], "Products")
+			self.assertEqual(query["warehouse"], "Abuja - RE")
+			parents = set(query["parent"][1])
+			self.assertTrue(parents.issubset(eligible))
+			self.assertLessEqual(len(parents), 500)
+			self.assertLessEqual(kwargs["limit_page_length"], 500)
+			cursor = query.get("name", ["", ""])[1]
+			return [
+				row for row in items
+				if row.parent in parents and row.item_code == "Selected" and row.name > cursor
+			][:kwargs["limit_page_length"]]
+
+		def read_discounts(doctype, **kwargs):
+			self.assertEqual(doctype, "Sales Invoice")
+			query = kwargs["filters"]
+			self.assertEqual(query["docstatus"], 1)
+			batch = query["name"][1]
+			self.assertTrue(set(batch).issubset(names))
+			self.assertLessEqual(len(batch), 500)
+			self.assertEqual(kwargs["limit"], len(batch))
+			return [
+				frappe._dict(name=name, base_discount_amount=5, additional_discount_percentage=1)
+				for name in batch
+			]
+
+		filters = {
+			"company": "Merchant", "branch": "Abuja", "from_date": "2026-08-01",
+			"to_date": "2026-08-31", "item_code": "Selected", "item_group": "Products",
+			"warehouse": "Abuja - RE",
+		}
+		with (
+			patch.object(quality, "_validate_filters"),
+			patch.object(quality, "_assert_report_access"),
+			patch.object(quality, "_get_permitted_invoice_headers", return_value=headers),
+			patch.object(quality, "_salespeople_by_invoice", return_value={}),
+			patch.object(quality, "should_hide_cost_price", return_value=False),
+			patch("frappe.get_all", side_effect=read_children),
+			patch("frappe.get_list", side_effect=read_discounts),
+		):
+			report = quality.get_sales_quality_intelligence(filters, page=1, page_size=25)
+			export = quality.get_sales_quality_intelligence_export(filters)
+		count = 2101 * 5 + 501
+		self.assertEqual(report["pagination"]["total_rows"], 2101)
+		self.assertEqual(report["rows"], export["rows"][:25])
+		self.assertEqual(report["summary"], export["summary"])
+		self.assertEqual(export["scan"]["item_rows"], count)
+		self.assertEqual(sum(row["net_sales"] for row in export["rows"]), count * 80)
+		self.assertEqual(sum(row["reference_value"] for row in export["rows"]), count * 100)
+		self.assertEqual(sum(row["price_reduction"] for row in export["rows"]), count * 20)
+		self.assertEqual(sum(row["cost_of_sales"] for row in export["rows"]), count * 60)
+		self.assertEqual(sum(row["gross_profit"] for row in export["rows"]), count * 20)
+		self.assertEqual(sum(row["additional_discount_amount"] for row in export["rows"]), 2101 * 5)
+		summary = {row["label"]: row["value"] for row in export["summary"]}
+		self.assertEqual(summary["Returns"], 1)
+		self.assertEqual(summary["Return Value"], 80)
+
+
 if __name__ == "__main__":
 	unittest.main()
