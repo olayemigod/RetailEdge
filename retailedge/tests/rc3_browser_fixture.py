@@ -869,3 +869,152 @@ def qualify_native_receivables_batching() -> dict:
 		frappe.set_user("Administrator")
 		frappe.db.rollback()
 		frappe.clear_cache()
+
+
+def qualify_native_sales_batching() -> dict:
+	"""Compare native submitted sales and child rows with forced report batches."""
+	import os
+	from unittest.mock import patch
+
+	from frappe.utils import flt
+
+	from retailedge import sales_analysis, sales_reporting
+	from retailedge.sales_team_allocation import get_sales_team_allocations
+
+	if (
+		frappe.local.site != "retail-browser.localhost"
+		or not frappe.conf.allow_tests
+		or os.environ.get("RETAILEDGE_CASHIER_POSTING_QA") != "ephemeral-ci-only"
+		or frappe.session.user != "Administrator"
+	):
+		raise RuntimeError("Native sales qualification requires the disposable CI site.")
+
+	branch = BRANCHES[0]
+	filters = {
+		"company": COMPANY,
+		"branch": branch,
+		"customer": CUSTOMER,
+		"from_date": nowdate(),
+		"to_date": nowdate(),
+		"invoice_kind": "Sales",
+	}
+	created = []
+	try:
+		group = frappe.db.get_value("Sales Person", {"is_group": 1}, "name")
+		if not group:
+			# A fresh ERPNext installation can have an entirely empty Sales
+			# Person tree. Create its root through the native NestedSet model.
+			assert not frappe.db.count("Sales Person"), "Sales Person tree has records but no group"
+			group = frappe.get_doc(
+				{
+					"doctype": "Sales Person",
+					"sales_person_name": "RetailEdge Batch QA Sales Team",
+					"is_group": 1,
+					"enabled": 1,
+				}
+			).insert().name
+		seller = frappe.get_doc(
+			{
+				"doctype": "Sales Person",
+				"sales_person_name": "RetailEdge Batch QA Salesperson",
+				"parent_sales_person": group,
+				"enabled": 1,
+				"is_group": 0,
+			}
+		).insert()
+		for index in range(3):
+			invoice = frappe.get_doc(_sales_invoice_values(branch, f"Sales batch QA {index}"))
+			if invoice.meta.has_field("branch"):
+				invoice.branch = branch
+			invoice.append(
+				"sales_team", {"sales_person": seller.name, "allocated_percentage": 100}
+			)
+			invoice.insert()
+			invoice.submit()
+			created.append(invoice.name)
+
+		native = frappe.get_list(
+			"Sales Invoice",
+			filters={
+				"company": COMPANY,
+				"customer": CUSTOMER,
+				"retailedge_branch": branch,
+				"docstatus": 1,
+				"is_return": 0,
+				"posting_date": nowdate(),
+			},
+			fields=["name", "base_net_total"],
+			limit_page_length=0,
+		)
+		expected = {row.name: flt(row.base_net_total) for row in native}
+		assert set(created).issubset(expected)
+		native_items = frappe.get_all(
+			"Sales Invoice Item",
+			filters={"parenttype": "Sales Invoice", "parent": ["in", list(expected)]},
+			fields=["name", "base_net_amount"],
+			limit_page_length=0,
+		)
+		item_total = sum(flt(row.base_net_amount) for row in native_items)
+		baseline = sales_reporting.get_sales_invoice_register_export(filters)
+		baseline_items = sales_reporting.get_sales_by_item_export(filters)
+		baseline_analysis = sales_analysis.get_sales_analysis_export({**filters, "group_by": "Item"})
+		with (
+			patch.object(sales_reporting, "INVOICE_BATCH_SIZE", 1),
+			patch.object(sales_reporting, "SALES_CHILD_BATCH_SIZE", 1),
+		):
+			report = sales_reporting.get_sales_invoice_register(filters, page=1, page_size=25)
+			export = sales_reporting.get_sales_invoice_register_export(filters)
+			items = sales_reporting.get_sales_by_item_export(filters)
+			analysis = sales_analysis.get_sales_analysis_export({**filters, "group_by": "Item"})
+			headers = sales_reporting._get_permitted_invoice_headers(frappe._dict(filters))
+			allocations = get_sales_team_allocations(created)
+			scoped = sales_reporting._filter_headers_by_salesperson(headers, seller.name)
+			options = sales_reporting._search_salespeople(
+				"RetailEdge Batch QA",
+				{
+					"company": COMPANY,
+					"retailedge_branch": branch,
+					"docstatus": 1,
+					"posting_date": nowdate(),
+				},
+			)
+		assert export["rows"] == baseline["rows"]
+		assert export["summary"] == report["summary"] == baseline["summary"]
+		assert report["pagination"]["total_rows"] == len(expected) == len(export["rows"])
+		assert {row["invoice"]: flt(row["net_amount"]) for row in export["rows"]} == expected
+		assert items["rows"] == baseline_items["rows"]
+		assert items["summary"] == baseline_items["summary"]
+		assert abs(sum(flt(row["net_sales"]) for row in items["rows"]) - item_total) < 0.01
+		assert analysis["rows"] == baseline_analysis["rows"]
+		assert analysis["summary"] == baseline_analysis["summary"]
+		assert {row.name for row in scoped} == set(created)
+		assert all(allocations[name] == [(seller.name, 1.0)] for name in created)
+		assert seller.name in {option["value"] for option in options}
+
+		frappe.set_user("browser-no-access@example.com")
+		try:
+			sales_reporting.get_sales_invoice_register_export(filters)
+		except frappe.PermissionError:
+			pass
+		else:
+			raise AssertionError("Unauthorized persona accessed sales export.")
+		finally:
+			frappe.set_user("Administrator")
+
+		return {
+			"status": "NATIVE_SALES_BATCHING_PASS",
+			"submitted_invoices_created": len(created),
+			"eligible_invoices": len(expected),
+			"native_item_rows": len(native_items),
+			"native_net_sales": sum(expected.values()),
+			"native_item_total": item_total,
+			"forced_batch_size": 1,
+			"report_export_parity": True,
+			"sales_analysis_parity": True,
+			"salesperson_allocation_and_search": True,
+			"unauthorized_export_denied": True,
+		}
+	finally:
+		frappe.set_user("Administrator")
+		frappe.db.rollback()
+		frappe.clear_cache()

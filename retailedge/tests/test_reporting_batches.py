@@ -117,3 +117,118 @@ class TestReportingBatches(TestCase):
 			self.assertEqual(len(dunnings), 2100)
 			self.assertNotIn(names[0], dunnings)
 			self.assertIn(names[-1], dunnings)
+
+
+	def test_sales_headers_complete_and_permission_scoped(self):
+		from retailedge import sales_reporting
+
+		for count in (1999, 2000, 2001, 10001):
+			with self.subTest(count=count):
+				names = [f"SALE-{i:06d}" for i in range(count)]
+				def read(doctype, **kwargs):
+					self.assertEqual(doctype, "Sales Invoice")
+					filters = kwargs["filters"]
+					self.assertEqual(filters["company"], "Merchant")
+					self.assertEqual(filters["retailedge_branch"], "Abuja")
+					self.assertEqual(filters["docstatus"], 1)
+					self.assertEqual(filters["is_return"], 0)
+					self.assertEqual(filters["posting_date"], ["between", ["2026-01-01", "2026-12-31"]])
+					cursor = filters.get("name", ["", ""])[1]
+					self.assertLessEqual(kwargs["limit_page_length"], 500)
+					return [
+						frappe._dict(name=name, posting_date="2026-06-01", retailedge_branch="Abuja")
+						for name in names if name > cursor
+					][:kwargs["limit_page_length"]]
+				with (
+					patch.object(sales_reporting, "_invoice_branch_scope", return_value=("retailedge_branch", "Abuja")),
+					patch.object(sales_reporting.frappe, "get_list", side_effect=read),
+					patch.object(sales_reporting.frappe, "get_all") as unscoped,
+				):
+					rows = sales_reporting._get_permitted_invoice_headers(
+						frappe._dict(company="Merchant", branch="Abuja", from_date="2026-01-01", to_date="2026-12-31", invoice_kind="Sales")
+					)
+				self.assertEqual([row.name for row in rows], list(reversed(names)))
+				self.assertTrue(all(row.branch == "Abuja" for row in rows))
+				unscoped.assert_not_called()
+
+	def test_salesperson_options_include_late_permitted_invoice(self):
+		from retailedge import sales_reporting
+
+		names = [f"SALE-{i:06d}" for i in range(2001)]
+		def read_list(doctype, **kwargs):
+			if doctype == "Sales Invoice":
+				filters = kwargs["filters"]
+				self.assertEqual(filters["company"], "Merchant")
+				self.assertEqual(filters["retailedge_branch"], "Abuja")
+				cursor = filters.get("name", ["", ""])[1]
+				return [frappe._dict(name=name) for name in names if name > cursor][:kwargs["limit_page_length"]]
+			self.assertEqual(doctype, "Sales Person")
+			self.assertIn(["Sales Person", "enabled", "=", 1], kwargs["filters"])
+			return [frappe._dict(name=name) for name in kwargs["filters"][0][3] if name == "Late Allowed"]
+
+		def read_children(doctype, **kwargs):
+			self.assertEqual(doctype, "Sales Team")
+			filters = kwargs["filters"]
+			self.assertEqual(filters["parenttype"], "Sales Invoice")
+			self.assertLessEqual(len(filters["parent"][1]), 500)
+			return [
+				frappe._dict(name=f"TEAM-{name}", sales_person="Late Allowed" if name == names[-1] else "Denied")
+				for name in filters["parent"][1] if f"TEAM-{name}" > filters.get("name", ["", ""])[1]
+			][:kwargs["limit_page_length"]]
+
+		with (
+			patch.object(sales_reporting.frappe, "get_list", side_effect=read_list),
+			patch.object(sales_reporting.frappe, "get_all", side_effect=read_children),
+		):
+			result = sales_reporting._search_salespeople("", {"company": "Merchant", "retailedge_branch": "Abuja", "docstatus": 1})
+		self.assertEqual(result, [{"value": "Late Allowed", "label": "Late Allowed"}])
+
+
+	def test_complete_sales_child_rows_and_allocations(self):
+		from retailedge import sales_analysis, sales_reporting
+		from retailedge.sales_team_allocation import get_sales_team_allocations
+
+		names = [f"SALE-{i:06d}" for i in range(2001)]
+		items = [
+			frappe._dict(name=f"ITEM-{i:06d}", parent=names[i % len(names)], idx=i // len(names) + 1, item_code="Product", base_net_amount=10)
+			for i in range(10001)
+		]
+		teams = [
+			frappe._dict(name=f"TEAM-{i:06d}", parent=names[i % len(names)], idx=i // len(names) + 1, sales_person=f"Seller {i // len(names)}", allocated_percentage=0)
+			for i in range(6003)
+		]
+
+		def read(doctype, **kwargs):
+			filters = kwargs["filters"]
+			self.assertEqual(filters["parenttype"], "Sales Invoice")
+			parents = set(filters["parent"][1])
+			self.assertTrue(parents.issubset(names))
+			self.assertLessEqual(len(parents), 500)
+			self.assertLessEqual(kwargs["limit_page_length"], 500)
+			self.assertEqual(kwargs["order_by"], "name asc")
+			cursor = filters.get("name", ["", ""])[1]
+			source = items if doctype == "Sales Invoice Item" else teams
+			rows = [row for row in source if row.parent in parents and row.name > cursor]
+			if filters.get("sales_person"):
+				rows = [row for row in rows if row.sales_person == filters["sales_person"]]
+			return rows[:kwargs["limit_page_length"]]
+
+		with patch.object(sales_reporting.frappe, "get_all", side_effect=read):
+			report_items = sales_reporting._get_invoice_items(names, frappe._dict())
+			analysis_items = sales_analysis._get_analysis_items(names, frappe._dict(), include_cost=False)
+			allocations = get_sales_team_allocations(names)
+			salespeople = sales_reporting._salespeople_by_invoice(names)
+			headers = [frappe._dict(name=name) for name in names]
+			filtered = sales_reporting._filter_headers_by_salesperson(headers, "Seller 2")
+
+		self.assertEqual(len(report_items), 10001)
+		self.assertEqual(sum(row.base_net_amount for row in report_items), 100010)
+		self.assertEqual(len(analysis_items), 10001)
+		self.assertNotIn("incoming_rate", analysis_items[0])
+		self.assertNotIn("name", report_items[0])
+		self.assertEqual(len(allocations), 2001)
+		self.assertEqual(len(salespeople), 2001)
+		self.assertEqual(len(filtered), 2001)
+		self.assertTrue(all(people == ["Seller 0", "Seller 1", "Seller 2"] for people in salespeople.values()))
+		for allocation in allocations.values():
+			self.assertAlmostEqual(sum(weight for _, weight in allocation), 1.0)

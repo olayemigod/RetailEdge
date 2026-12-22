@@ -146,8 +146,9 @@ class TestSalesAnalysis(FrappeTestCase):
 			"should_hide_cost_price",
 			'frappe.get_doc("Page", "profitability-intelligence").is_permitted()',
 			'"cashier_dimension": "Not exposed; document owner is not treated as cashier"',
-			"MAX_ITEM_SCAN_ROWS",
-			"MAX_INVOICE_SCAN_ROWS",
+			"SALES_CHILD_BATCH_SIZE",
+			"INVOICE_BATCH_SIZE",
+			"_read_sales_invoice_children",
 		):
 			self.assertIn(token, source)
 
