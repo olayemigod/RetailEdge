@@ -50,15 +50,15 @@ class TestPurchaseReportingEdgeUI(unittest.TestCase):
 	def test_backend_is_submitted_purchase_invoice_based_permission_aware_and_bounded(self):
 		source = self.read(BACKEND)
 		for contract in (
-			"MAX_INVOICE_SCAN_ROWS = 2000",
-			"MAX_ITEM_SCAN_ROWS = 10000",
+			"INVOICE_BATCH_SIZE = 500",
+			"ITEM_BATCH_SIZE = 500",
 			"MAX_PAGE_SIZE = 100",
 			"MAX_LINK_RESULTS = 20",
 			'"docstatus": 1',
-			'frappe.get_list(\n\t\t"Purchase Invoice"',
-			"limit=MAX_INVOICE_SCAN_ROWS + 1",
+			'frappe.get_list("Purchase Invoice", **kwargs)',
+			"batch_size=INVOICE_BATCH_SIZE",
 			'"parenttype": "Purchase Invoice"',
-			"limit=MAX_ITEM_SCAN_ROWS + 1",
+			"batch_size=ITEM_BATCH_SIZE",
 			"get_operational_branch_scope",
 			"validate_operating_branch",
 			'frappe.has_permission("Purchase Invoice", "read")',
@@ -71,7 +71,7 @@ class TestPurchaseReportingEdgeUI(unittest.TestCase):
 		source = inspect.getsource(purchase_reporting._build_purchase_register_dataset)
 		self.assertLess(source.index("_get_permitted_invoice_headers"), source.index("_get_invoice_items"))
 		item_source = inspect.getsource(purchase_reporting._get_invoice_items)
-		self.assertIn('"parent": ["in", invoice_names]', item_source)
+		self.assertIn('"parent": ["in", batch]', item_source)
 
 	def test_purchase_register_next_action_is_permission_and_state_aware(self):
 		self.assertEqual(
