@@ -300,6 +300,7 @@ export default {
 			const dialog = new frappe.ui.Dialog({
 				title: __(`Margin Evidence — ${evidence.item_name || evidence.item_code}`),
 				fields: [
+					{ fieldtype: "Data", fieldname: "evidence_coverage", label: __("Evidence Coverage"), read_only: 1, default: __("Showing {0} of {1} matching invoices", [rows.length, evidence.matching_invoice_count ?? rows.length]) },
 					{ fieldtype: "Select", fieldname: "invoice", label: __("Sales Invoice"), options, default: rows[0].invoice, reqd: 1 },
 					{ fieldtype: "Data", fieldname: "customer", label: __("Customer"), read_only: 1 },
 					{ fieldtype: "Date", fieldname: "posting_date", label: __("Posting Date"), read_only: 1 },
