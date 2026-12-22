@@ -684,7 +684,7 @@ def qualify_native_pos_tender_consolidation() -> dict:
 		)
 
 		def selected_events():
-			events, excluded = invoice_tender_events(filters, limit=5000)
+			events, excluded = invoice_tender_events(filters, batch_size=1)
 			assert "POS Invoice" not in excluded
 			return sorted((event.source, event.name, flt(event.tender_amount)) for event in events)
 
@@ -738,7 +738,7 @@ def qualify_native_pos_tender_consolidation() -> dict:
 			),
 			None,
 		)
-		scoped, omitted = invoice_tender_events(frappe._dict(filters, branch=branch), limit=5000)
+		scoped, omitted = invoice_tender_events(frappe._dict(filters, branch=branch), batch_size=1)
 		if branch_field:
 			assert all(
 				frappe.db.get_value("POS Invoice", name, branch_field) == branch for name in receipts
@@ -746,13 +746,13 @@ def qualify_native_pos_tender_consolidation() -> dict:
 			assert sorted(
 				(event.source, event.name, flt(event.tender_amount)) for event in scoped
 			) == expected
-			foreign, _omitted = invoice_tender_events(frappe._dict(filters, branch=BRANCHES[2]), limit=5000)
+			foreign, _omitted = invoice_tender_events(frappe._dict(filters, branch=BRANCHES[2]), batch_size=1)
 			assert not foreign
 		else:
 			assert "POS Invoice" in omitted and not scoped
 		# Repeat with both methods rather than trusting a single filter.
 		other_filters = frappe._dict(filters, mode_of_payment=second_mode)
-		other, excluded = invoice_tender_events(other_filters, limit=5000)
+		other, excluded = invoice_tender_events(other_filters, batch_size=1)
 		assert "POS Invoice" not in excluded
 		assert sorted((event.source, event.name, flt(event.tender_amount)) for event in other) == sorted(
 			("POS Invoice", name, 1750.0) for name in receipts
@@ -1275,6 +1275,129 @@ def qualify_native_purchase_batching() -> dict:
 			"supplier_payables_gl_parity": True,
 			"cash_commitments_native_weekly_parity": True,
 			"unauthorized_exports_denied": True,
+		}
+	finally:
+		frappe.set_user("Administrator")
+		frappe.db.rollback()
+		frappe.clear_cache()
+
+
+def qualify_native_payment_entry_batching() -> dict:
+	"""Reconcile native receipts and their allocated balances with complete reports."""
+	import os
+	from unittest.mock import patch
+
+	from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
+	from frappe.utils import flt
+
+	from retailedge import payment_settlement_analysis as analysis
+
+	if (
+		frappe.local.site != "retail-browser.localhost"
+		or not frappe.conf.allow_tests
+		or os.environ.get("RETAILEDGE_CASHIER_POSTING_QA") != "ephemeral-ci-only"
+		or frappe.session.user != "Administrator"
+	):
+		raise RuntimeError("Native payment qualification requires the disposable CI site.")
+
+	branch = BRANCHES[0]
+	mode = "RetailEdge Batch QA Payment Receipt"
+	created = {}
+	try:
+		_ensure_cashier_test_mode(mode)
+		account = frappe.get_doc("Mode of Payment", mode).accounts[0].default_account
+		branch_field = analysis._payment_branch_field()
+		assert branch_field, "Payment Entry branch attribution is required"
+		for index in range(3):
+			invoice = frappe.get_doc(_sales_invoice_values(branch, f"Payment batch QA {index}"))
+			if invoice.meta.has_field("branch"):
+				invoice.branch = branch
+			invoice.insert()
+			invoice.submit()
+			invoice.reload()
+			outstanding = flt(invoice.outstanding_amount)
+			assert outstanding > 0
+
+			payment = get_payment_entry("Sales Invoice", invoice.name, bank_account=account)
+			payment.mode_of_payment = mode
+			payment.reference_no = f"BATCH-QA-RECEIPT-{index}"
+			payment.reference_date = nowdate()
+			payment.set(branch_field, branch)
+			if payment.meta.has_field("branch"):
+				payment.branch = branch
+			payment.insert()
+			payment.submit()
+			payment.reload()
+			invoice.reload()
+			assert abs(flt(invoice.outstanding_amount)) < 0.01
+			assert abs(flt(payment.base_received_amount) - outstanding) < 0.01
+			assert abs(flt(payment.unallocated_amount)) < 0.01
+			assert payment.get(branch_field) == branch
+
+			gl = frappe.get_all(
+				"GL Entry",
+				filters={"voucher_type": "Payment Entry", "voucher_no": payment.name, "is_cancelled": 0},
+				fields=["account", "debit", "credit"],
+			)
+			cash_net = sum(flt(row.debit) - flt(row.credit) for row in gl if row.account == account)
+			party_net = sum(flt(row.credit) - flt(row.debit) for row in gl if row.account == payment.paid_from)
+			assert abs(cash_net - outstanding) < 0.01
+			assert abs(party_net - outstanding) < 0.01
+			created[payment.name] = cash_net
+
+		filters = {
+			"company": COMPANY,
+			"branch": branch,
+			"from_date": nowdate(),
+			"to_date": nowdate(),
+			"group_by": "Payment Document",
+			"payment_type": "Receive",
+			"party_type": "Customer",
+			"party": CUSTOMER,
+			"mode_of_payment": mode,
+		}
+		baseline = analysis.get_payment_settlement_analysis_export(filters)
+		with patch.object(analysis, "PAYMENT_BATCH_SIZE", 1):
+			report = analysis.get_payment_settlement_analysis(filters, page=1, page_size=25)
+			export = analysis.get_payment_settlement_analysis_export(filters)
+			grouped = analysis.get_payment_settlement_analysis_export({**filters, "group_by": "Mode of Payment"})
+		assert export["rows"] == baseline["rows"] == report["rows"]
+		assert export["summary"] == baseline["summary"] == report["summary"]
+		assert report["pagination"]["total_rows"] == len(created)
+		assert export["scan"]["payment_rows"] == len(created)
+		assert export["scan"]["invoice_tender_events"] == 0
+		assert {row["group_key"]: flt(row["money_in"]) for row in export["rows"]} == {
+			f"Payment Entry:{name}": amount for name, amount in created.items()
+		}
+		assert all(row["payment_entry_count"] == 1 and row["invoice_tender_count"] == 0 for row in export["rows"])
+		assert len(grouped["rows"]) == 1
+		row = grouped["rows"][0]
+		assert row["group_key"] == mode
+		assert row["payment_entry_count"] == len(created)
+		assert abs(flt(row["money_in"]) - sum(created.values())) < 0.01
+		assert abs(flt(row["customer_receipts_allocated"]) - sum(created.values())) < 0.01
+		assert flt(row["customer_advance_available"]) == 0
+
+		frappe.set_user("browser-no-access@example.com")
+		try:
+			analysis.get_payment_settlement_analysis_export(filters)
+		except frappe.PermissionError:
+			pass
+		else:
+			raise AssertionError("Unauthorized persona accessed payment export.")
+		finally:
+			frappe.set_user("Administrator")
+
+		return {
+			"status": "NATIVE_PAYMENT_ENTRY_BATCHING_PASS",
+			"submitted_payment_entries": len(created),
+			"native_gl_money_in": sum(created.values()),
+			"forced_batch_size": 1,
+			"native_gl_parity": True,
+			"allocated_receipts_parity": True,
+			"report_export_parity": True,
+			"no_duplicate_tender": True,
+			"unauthorized_export_denied": True,
 		}
 	finally:
 		frappe.set_user("Administrator")

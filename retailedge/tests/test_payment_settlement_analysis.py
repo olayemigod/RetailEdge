@@ -223,7 +223,7 @@ class TestPaymentSettlementAnalysis(FrappeTestCase):
 			patch("frappe.get_list", side_effect=get_list),
 			patch("frappe.get_all", side_effect=get_all),
 		):
-			events, excluded = invoice_tender_events(filters, limit=20)
+			events, excluded = invoice_tender_events(filters, batch_size=20)
 		self.assertEqual(excluded, [])
 		self.assertEqual({event.source for event in events}, {"Sales Invoice", "POS Invoice"})
 		self.assertEqual(queries["Sales Invoice"]["is_consolidated"], 0)
@@ -242,7 +242,7 @@ class TestPaymentSettlementAnalysis(FrappeTestCase):
 			patch("frappe.get_meta", return_value=frappe._dict(has_field=lambda name: False)),
 			patch("frappe.get_list") as get_list,
 		):
-			events, excluded = invoice_tender_events(frappe._dict(branch="Abuja"), limit=20)
+			events, excluded = invoice_tender_events(frappe._dict(branch="Abuja"), batch_size=20)
 		self.assertEqual(events, [])
 		self.assertEqual(excluded, ["Sales Invoice", "POS Invoice"])
 		get_list.assert_not_called()
@@ -303,3 +303,84 @@ class TestPaymentSettlementAnalysis(FrappeTestCase):
 		self.assertIn('"/app/payment-settlement-analysis": "payment-settlement-analysis"', shell)
 		self.assertIn('"payment-settlement-analysis": frozenset', sorting)
 
+
+
+	def test_complete_payment_and_tender_population_above_old_ceiling(self):
+		from retailedge import payment_settlement_analysis as analysis
+
+		parent_names = {
+			"Sales Invoice": [f"SI-{i:06d}" for i in range(2601)],
+			"POS Invoice": [f"POS-{i:06d}" for i in range(2601)],
+		}
+		payment_names = [f"PE-{i:06d}" for i in range(5101)]
+		meta = frappe._dict(
+			has_field=lambda name: name in ("branch", "base_change_amount", "account_for_change_amount"),
+			get_field=lambda name: frappe._dict(permlevel=0),
+			get_permlevel_access=lambda **kwargs: [0],
+		)
+		permitted = ["name", "posting_date", "company", "customer", "conversion_rate", "branch",
+			"base_change_amount", "account_for_change_amount", "mode_of_payment", "account", "amount", "base_amount"]
+
+		def read_list(doctype, **kwargs):
+			query = kwargs["filters"]
+			self.assertEqual(query["company"], "Merchant")
+			self.assertEqual(query["branch"], "Abuja")
+			self.assertEqual(query["docstatus"], 1)
+			self.assertEqual(query["posting_date"], ["between", ["2026-12-01", "2026-12-21"]])
+			self.assertLessEqual(kwargs["limit_page_length"], 500)
+			cursor = query.get("name", ["", ""])[1]
+			if doctype == "Payment Entry":
+				return [
+					frappe._dict(name=name, posting_date="2026-12-21", payment_type="Receive", party_type="Customer",
+						mode_of_payment="Cash", base_paid_amount=10, base_received_amount=10,
+						paid_from_account_currency="NGN", unallocated_amount=0)
+					for name in payment_names if name > cursor
+				][:kwargs["limit_page_length"]]
+			if doctype == "Sales Invoice":
+				self.assertEqual(query["is_consolidated"], 0)
+			return [
+				frappe._dict(name=name, posting_date="2026-12-21", customer="C", branch="Abuja",
+					base_change_amount=2, account_for_change_amount="Till")
+				for name in parent_names[doctype] if name > cursor
+			][:kwargs["limit_page_length"]]
+
+		def read_all(doctype, **kwargs):
+			query = kwargs["filters"]
+			if doctype == "Account":
+				self.assertEqual(query["company"], "Merchant")
+				return ["Till", "Bank"]
+			self.assertEqual(doctype, "Sales Invoice Payment")
+			self.assertEqual(query["parentfield"], "payments")
+			parents = query["parent"][1]
+			self.assertTrue(set(parents).issubset(parent_names[query["parenttype"]]))
+			self.assertLessEqual(len(parents), 500)
+			cursor = query.get("name", ["", ""])[1]
+			rows = [
+				frappe._dict(name=f"{parent}-{suffix}", parent=parent, mode_of_payment=mode, account=account, base_amount=amount)
+				for parent in parents
+				for suffix, mode, account, amount in (("1", "Cash", "Till", 5), ("2", "Transfer", "Bank", 7))
+			]
+			return [row for row in sorted(rows, key=lambda row: row.name) if row.name > cursor][:kwargs["limit_page_length"]]
+
+		filters = frappe._dict(company="Merchant", branch="Abuja", from_date="2026-12-01",
+			to_date="2026-12-21", group_by="Mode of Payment")
+		with (
+			patch("frappe.has_permission", return_value=True),
+			patch("frappe.get_meta", return_value=meta),
+			patch("frappe.model.get_permitted_fields", return_value=permitted),
+			patch("frappe.get_cached_value", return_value="NGN"),
+			patch.object(analysis, "_payment_branch_field", return_value="branch"),
+			patch("frappe.get_list", side_effect=read_list),
+			patch("frappe.get_all", side_effect=read_all),
+		):
+			result = analysis._build_dataset(filters)
+
+		rows = {row["group_key"]: row for row in result["rows"]}
+		self.assertEqual(result["scan"]["payment_rows"], 5101)
+		self.assertEqual(result["scan"]["invoice_tender_events"], 10404)
+		self.assertEqual(rows["Cash"]["money_in"], 5101 * 10 + 5202 * 3)
+		self.assertEqual(rows["Transfer"]["money_in"], 5202 * 7)
+		self.assertEqual(rows["Cash"]["payment_entry_count"], 5101)
+		self.assertEqual(rows["Cash"]["invoice_tender_count"], 5202)
+		self.assertEqual(rows["Transfer"]["invoice_tender_count"], 5202)
+		self.assertEqual(result["metadata"]["excluded_invoice_sources"], [])

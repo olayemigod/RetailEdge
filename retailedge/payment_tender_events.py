@@ -5,10 +5,13 @@ Invoice is not another collection. Payment Entries are handled separately.
 """
 
 from collections import defaultdict
+from itertools import batched
 
 import frappe
 from frappe import _
 from frappe.utils import flt
+
+from retailedge.reporting_batches import iter_named_rows
 
 
 def _branch_field(doctype):
@@ -38,10 +41,10 @@ def _net_tender_rows(invoice, rows):
 	return [(mode, account, amount) for (mode, account), amount in amounts.items() if amount]
 
 
-def invoice_tender_events(filters, *, limit):
+def invoice_tender_events(filters, *, batch_size=500):
 	"""Use native list permission and stored branch on each parent before reading tender.
 
-	Returns bounded, complete events and disclosure of inaccessible sources. No
+	Returns complete events using bounded reads, with disclosure of inaccessible sources. No
 	fallback to current POS profile branch or unrestricted child-table joins.
 	"""
 	events = []
@@ -51,7 +54,6 @@ def invoice_tender_events(filters, *, limit):
 	if filters.get("payment_type") not in (None, "", "All", "Receive", "Pay"):
 		return events, excluded_sources
 
-	scanned = 0
 	for doctype in ("Sales Invoice", "POS Invoice"):
 		if not frappe.has_permission(doctype, "read"):
 			excluded_sources.append(doctype)
@@ -100,40 +102,34 @@ def invoice_tender_events(filters, *, limit):
 			excluded_sources.append(doctype)
 			continue
 		# Keep native parent permission, user permissions and permission query conditions.
-		invoices = frappe.get_list(
-			doctype, filters=query, fields=fields, order_by="name asc",
-			limit_page_length=limit - scanned + 1,
+		invoice_rows = iter_named_rows(
+			lambda **kwargs: frappe.get_list(doctype, **kwargs),
+			filters=query,
+			fields=fields,
+			batch_size=batch_size,
 		)
-		scanned += len(invoices)
-		if scanned > limit:
-			frappe.throw(_("Too many invoices match this analysis. Narrow the date, branch or customer."))
-		if not invoices:
-			continue
-
-		rows = frappe.get_all(
-			"Sales Invoice Payment",
-			filters={"parenttype": doctype, "parentfield": "payments", "parent": ["in", [row.name for row in invoices]]},
-			fields=child_fields,
-			limit_page_length=limit + 1,
-		)
-		if len(rows) > limit:
-			frappe.throw(_("Too many invoice payment rows match this analysis. Narrow the date, branch or customer."))
-		by_parent = defaultdict(list)
-		for row in rows:
-			by_parent[row.parent].append(row)
-		for invoice in invoices:
-			for mode, account, amount in _net_tender_rows(invoice, by_parent[invoice.name]):
-				if filters.get("mode_of_payment") and mode != filters.mode_of_payment:
-					continue
-				payment_type = "Receive" if amount > 0 else "Pay"
-				if filters.get("payment_type") not in (None, "", "All", payment_type):
-					continue
-				events.append(frappe._dict(
-					name=invoice.name, source=doctype, posting_date=invoice.posting_date,
-					party_type="Customer", party=invoice.customer, mode_of_payment=mode,
-					branch=invoice.get(branch_field) if branch_field else "",
-					payment_type=payment_type, settlement_account=account, tender_amount=amount,
-				))
-				if len(events) > limit:
-					frappe.throw(_("Too many invoice payments match this analysis. Narrow the date, branch or customer."))
+		for invoices in batched(invoice_rows, batch_size):
+			by_parent = defaultdict(list)
+			for row in iter_named_rows(
+				lambda **kwargs: frappe.get_all("Sales Invoice Payment", **kwargs),
+				filters={"parenttype": doctype, "parentfield": "payments", "parent": ["in", [row.name for row in invoices]]},
+				fields=[*child_fields, "name"],
+				batch_size=batch_size,
+			):
+				by_parent[row.parent].append(row)
+			for invoice in invoices:
+				# All tender rows for a parent are collected before netting
+				# change or filtering a payment method.
+				for mode, account, amount in _net_tender_rows(invoice, by_parent[invoice.name]):
+					if filters.get("mode_of_payment") and mode != filters.mode_of_payment:
+						continue
+					payment_type = "Receive" if amount > 0 else "Pay"
+					if filters.get("payment_type") not in (None, "", "All", payment_type):
+						continue
+					events.append(frappe._dict(
+						name=invoice.name, source=doctype, posting_date=invoice.posting_date,
+						party_type="Customer", party=invoice.customer, mode_of_payment=mode,
+						branch=invoice.get(branch_field) if branch_field else "",
+						payment_type=payment_type, settlement_account=account, tender_amount=amount,
+					))
 	return events, excluded_sources
