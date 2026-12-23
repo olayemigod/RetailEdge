@@ -2085,6 +2085,7 @@ def qualify_native_margin_leakage_batching() -> dict:
 		customer_result = _qualify_customer_360_for_native_invoices(
 			customer_scope, names, item.name, today,
 		)
+		basket_result = _qualify_basket_affinity_for_native_invoices(customer_scope, created, item.name)
 		frappe.set_user("browser-no-access@example.com")
 		try:
 			leakage.get_margin_leakage_evidence(item.name, filters)
@@ -2103,6 +2104,7 @@ def qualify_native_margin_leakage_batching() -> dict:
 			"complete_matching_count_and_disclosure": True,
 			"companion_lines_excluded": True, "cost_restricted_and_unauthorized_denied": True,
 			"customer_360": customer_result,
+			"basket_affinity": basket_result,
 		}
 	finally:
 		frappe.set_user("Administrator")
@@ -2223,4 +2225,80 @@ def _qualify_customer_360_for_native_invoices(
 		"net_carton_item_stock_qty": 3, "net_companion_stock_qty": 1,
 		"forced_batch_size": 1, "native_amount_and_receivable_parity": True,
 		"complete_display_coverage": True, "cost_visibility_and_branch_permission": True,
+	}
+
+def _qualify_basket_affinity_for_native_invoices(
+	filters: dict, sales_names: list[str], item_code: str,
+) -> dict:
+	"""Check product affinity on the same native sales and excluded return."""
+	from unittest.mock import patch
+
+	from retailedge import basket_affinity, sales_reporting
+
+	native = frappe.get_all(
+		"Sales Invoice Item",
+		filters={"parenttype": "Sales Invoice", "parent": ["in", sales_names]},
+		fields=["parent", "item_code", "qty", "item_group"],
+		limit_page_length=0,
+	)
+	assert len(native) == 4
+	membership = {}
+	for row in native:
+		if row.qty > 0:
+			membership.setdefault(row.parent, set()).add(row.item_code)
+	assert set(membership) == set(sales_names)
+	assert all(products == {item_code, SECOND_ITEM} for products in membership.values())
+	baseline = basket_affinity.get_basket_affinity_export(filters)
+	with (
+		patch.object(sales_reporting, "INVOICE_BATCH_SIZE", 1),
+		patch.object(sales_reporting, "SALES_CHILD_BATCH_SIZE", 1),
+	):
+		page = basket_affinity.get_basket_affinity(filters, page=1, page_size=1)
+		export = basket_affinity.get_basket_affinity_export(filters)
+		anchored = basket_affinity.get_basket_affinity_export({**filters, "item_code": item_code})
+		empty = basket_affinity.get_basket_affinity_export({**filters, "minimum_pair_count": 3})
+	assert page["rows"] == export["rows"] == baseline["rows"] == anchored["rows"]
+	assert page["summary"] == export["summary"] == anchored["summary"]
+	assert page["pagination"]["total_rows"] == len(export["rows"]) == 1
+	assert page["scan"] == export["scan"] == {
+		"invoices": 2, "item_rows": 4, "generated_unique_pairs": 1, "complete": True,
+		"items_per_basket_limit": basket_affinity.MAX_ITEMS_PER_BASKET,
+		"unique_pair_limit": basket_affinity.MAX_UNIQUE_PAIRS,
+	}
+	assert empty["rows"] == [] and empty["scan"] == export["scan"]
+	pair = export["rows"][0]
+	assert {pair["item_a"], pair["item_b"]} == {item_code, SECOND_ITEM}
+	assert pair["pair_invoice_count"] == pair["item_a_invoice_count"] == pair["item_b_invoice_count"] == 2
+	assert pair["basket_share_percent"] == pair["confidence_a_to_b_percent"] == pair["confidence_b_to_a_percent"] == 100
+
+	frappe.set_user("browser-multi-branch@example.com")
+	try:
+		allowed = basket_affinity.get_basket_affinity(filters)
+		assert allowed["rows"] == export["rows"]
+		try:
+			basket_affinity.get_basket_affinity({**filters, "branch": BRANCHES[2]})
+		except frappe.PermissionError:
+			pass
+		else:
+			raise AssertionError("Basket affinity accessed an unauthorized branch.")
+	finally:
+		frappe.set_user("Administrator")
+	frappe.set_user("browser-no-access@example.com")
+	try:
+		for read in (basket_affinity.get_basket_affinity, basket_affinity.get_basket_affinity_export):
+			try:
+				read(filters)
+			except frappe.PermissionError:
+				pass
+			else:
+				raise AssertionError("Unauthorized persona accessed basket affinity.")
+	finally:
+		frappe.set_user("Administrator")
+
+	return {
+		"status": "NATIVE_BASKET_AFFINITY_BATCHING_PASS",
+		"native_sales": 2, "native_item_rows": 4, "excluded_return": True,
+		"forced_batch_size": 1, "complete_pair_count": 2,
+		"page_export_anchor_parity": True, "minimum_pair_count": True,
+		"branch_and_no_access_permissions": True, "alternate_uom_membership_only": True,
 	}

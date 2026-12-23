@@ -32,17 +32,14 @@ Warehouse remains a source-row scope where supplied.
 
 ## Performance and safety
 
-The implementation reuses existing RetailEdge sales-reporting limits:
+The report uses complete permission-aware invoice and item batches. Neither the number of invoices nor the number of item lines is capped. The report and export disclose the same complete source counts.
 
-- maximum submitted invoices scanned: 2,000;
-- maximum Sales Invoice Item rows scanned: 10,000.
-
-R11.5 adds two explicit combinatorial controls:
+Two explicit combinatorial controls remain:
 
 - maximum distinct products in one basket: 50;
-- maximum unique generated product pairs: 5,000.
+- maximum unique pairs matching the selected Product and Product Group filters: 5,000.
 
-The report fails closed with a clear request to narrow scope when either combinatorial limit is exceeded. It never silently truncates pair generation because silent truncation would make support/confidence metrics misleading.
+All permitted baskets and product occurrences contribute to the share/confidence denominators, including single-product invoices for confidence. Product and group filters constrain pair generation, not those denominators, so unrelated pairs no longer exhaust the matching-pair budget. Minimum Times Together is applied after complete matching-pair aggregation. The report fails closed with a request to narrow the selection when either genuine calculation limit is exceeded; it never returns partial metrics.
 
 ## Navigation and UX
 
