@@ -744,6 +744,7 @@ def _get_invoice_items(invoice_names: list[str], filters: frappe._dict) -> list[
 			"brand",
 			"stock_uom",
 			"qty",
+			"stock_qty",
 			"base_net_amount",
 			"warehouse",
 		],

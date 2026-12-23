@@ -15,7 +15,6 @@ from retailedge.customer_sales_intelligence import (
 	_normalise_filters,
 )
 from retailedge.sales_reporting import (
-	MAX_ITEM_SCAN_ROWS,
 	_assert_report_access,
 	_company_currency,
 	_get_invoice_items,
@@ -44,6 +43,8 @@ def get_customer_360(filters: dict[str, Any] | str | None = None) -> dict[str, A
 	first_purchase = _get_first_purchase_dates(resolved, [customer]).get(customer)
 	latest_purchase = _get_latest_purchase_date(resolved, customer)
 	items = _get_invoice_items([row.name for row in headers], resolved)
+	top_items = aggregate_top_items(headers, items)
+	recent_invoices = _recent_invoices(headers)
 	receivables = _customer_receivables(resolved)
 	period = _period_summary(period_row)
 	period.update(
@@ -64,8 +65,12 @@ def get_customer_360(filters: dict[str, Any] | str | None = None) -> dict[str, A
 			to_date=resolved.to_date,
 		),
 		"period": period,
-		"top_items": _top_items(headers, items),
-		"recent_invoices": _recent_invoices(headers),
+		"top_items": top_items[:MAX_TOP_ITEMS],
+		"recent_invoices": recent_invoices,
+		"display_coverage": {
+			"top_items": {"shown": min(len(top_items), MAX_TOP_ITEMS), "total": len(top_items)},
+			"recent_invoices": {"shown": len(recent_invoices), "total": len(headers)},
+		},
 		"receivables": receivables,
 		"company_currency": _company_currency(resolved.company),
 		"show_profitability": cint(period_dataset.get("show_profitability")),
@@ -79,14 +84,15 @@ def get_customer_360(filters: dict[str, Any] | str | None = None) -> dict[str, A
 		"scan": {
 			"period_invoices": len(headers),
 			"item_rows": len(items),
-			"item_limit": MAX_ITEM_SCAN_ROWS,
+			"complete": True,
 		},
 		"metadata": {
 			"sales_truth": "Submitted ERPNext Sales Invoice",
 			"item_truth": "Submitted ERPNext Sales Invoice Item",
 			"relationship_truth": "First/latest submitted non-return Sales Invoice through the selected To Date in the same permitted company/branch scope; cadence remains selected-period only",
 			"receivable_truth": "RetailEdge Customer Receivables using current ERPNext Sales Invoice outstanding balances",
-			"profitability_truth": "R8 transactional profitability when RetailEdge cost visibility permits",
+			"profitability_truth": "Recorded sales item cost multiplied by stock quantity when cost visibility permits",
+			"top_item_quantity_basis": "Stock UOM; returns reduce stock quantity",
 			"receivables_are_current_not_historical_as_of": True,
 			"read_only": True,
 		},
@@ -200,10 +206,6 @@ def _period_summary(row: dict[str, Any] | None) -> dict[str, Any]:
 	}
 
 
-def _top_items(headers: list[frappe._dict], items: list[frappe._dict]) -> list[dict[str, Any]]:
-	return aggregate_top_items(headers, items)[:MAX_TOP_ITEMS]
-
-
 def aggregate_top_items(headers: list[frappe._dict], items: list[frappe._dict]) -> list[dict[str, Any]]:
 	return_map = {str(row.name): cint(row.get("is_return")) for row in headers}
 	buckets: dict[str, dict[str, Any]] = defaultdict(
@@ -212,6 +214,7 @@ def aggregate_top_items(headers: list[frappe._dict], items: list[frappe._dict]) 
 			"item_name": "",
 			"item_group": "",
 			"net_qty": 0.0,
+			"stock_uom": "",
 			"net_sales": 0.0,
 			"invoice_count": 0,
 			"_invoices": set(),
@@ -225,9 +228,10 @@ def aggregate_top_items(headers: list[frappe._dict], items: list[frappe._dict]) 
 		bucket["item_code"] = item_code
 		bucket["item_name"] = str(row.get("item_name") or item_code)
 		bucket["item_group"] = str(row.get("item_group") or "")
+		bucket["stock_uom"] = str(row.get("stock_uom") or "")
 		invoice = str(row.get("parent") or "")
 		is_return = return_map.get(invoice, 0)
-		qty = abs(flt(row.get("qty")))
+		qty = abs(flt(row.get("stock_qty")))
 		value = abs(flt(row.get("base_net_amount")))
 		if is_return:
 			bucket["net_qty"] -= qty
@@ -301,6 +305,7 @@ def _customer_receivables(filters: frappe._dict) -> dict[str, Any]:
 		"open_invoice_count": len(rows),
 		"ageing": dict(bucket_totals),
 		"rows": rows[:MAX_RECENT_INVOICES],
+		"displayed_invoice_count": min(len(rows), MAX_RECENT_INVOICES),
 		"balance_date": dataset.get("current_balance_date"),
 		"balance_basis": dataset.get("balance_basis"),
 	}
