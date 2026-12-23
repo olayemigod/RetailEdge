@@ -2076,6 +2076,15 @@ def qualify_native_margin_leakage_batching() -> dict:
 		assert by_name[created[0]]["qty"] == 24
 		assert by_name[credit.name]["price_list_value"] == -2400
 		assert by_name[credit.name]["qty"] == -24
+		# Reuse these submitted native documents for the Customer 360 contract
+		# before rollback. No warehouse/item filter: both item lines must count.
+		customer_scope = {
+			"company": COMPANY, "branch": branch, "customer": customer.name,
+			"from_date": today, "to_date": today,
+		}
+		customer_result = _qualify_customer_360_for_native_invoices(
+			customer_scope, names, item.name, today,
+		)
 		frappe.set_user("browser-no-access@example.com")
 		try:
 			leakage.get_margin_leakage_evidence(item.name, filters)
@@ -2093,8 +2102,125 @@ def qualify_native_margin_leakage_batching() -> dict:
 			"forced_batch_size": 1, "native_amount_cost_and_discount_parity": True,
 			"complete_matching_count_and_disclosure": True,
 			"companion_lines_excluded": True, "cost_restricted_and_unauthorized_denied": True,
+			"customer_360": customer_result,
 		}
 	finally:
 		frappe.set_user("Administrator")
 		frappe.db.rollback()
 		frappe.clear_cache()
+
+
+def _qualify_customer_360_for_native_invoices(
+	filters: dict, names: list[str], item_code: str, today: str,
+) -> dict:
+	"""Assert the complete Customer 360 read against the fixture's native documents."""
+	from unittest.mock import patch
+
+	from frappe.utils import flt
+
+	from retailedge import customer_360, customer_receivables, customer_sales_intelligence, sales_reporting
+
+	headers = frappe.get_list(
+		"Sales Invoice",
+		filters={"name": ["in", names], "docstatus": 1},
+		fields=["name", "is_return", "base_net_total", "outstanding_amount"],
+		limit_page_length=0,
+	)
+	lines = frappe.get_all(
+		"Sales Invoice Item",
+		filters={"parenttype": "Sales Invoice", "parent": ["in", names]},
+		fields=["parent", "item_code", "stock_qty", "stock_uom", "base_net_amount"],
+		limit_page_length=0,
+	)
+	assert {row.name for row in headers} == set(names)
+	assert len(lines) == 6
+	expected_open = {
+		row.name: flt(row.outstanding_amount)
+		for row in headers
+		if not row.is_return and flt(row.outstanding_amount) > 0
+	}
+	baseline = customer_360.get_customer_360(filters)
+	with (
+		patch.object(sales_reporting, "INVOICE_BATCH_SIZE", 1),
+		patch.object(sales_reporting, "SALES_CHILD_BATCH_SIZE", 1),
+		patch.object(customer_receivables, "INVOICE_BATCH_SIZE", 1),
+	):
+		result = customer_360.get_customer_360(filters)
+		with (
+			patch.object(customer_360, "MAX_TOP_ITEMS", 1),
+			patch.object(customer_360, "MAX_RECENT_INVOICES", 1),
+		):
+			limited = customer_360.get_customer_360(filters)
+		with patch.object(customer_sales_intelligence, "should_hide_cost_price", return_value=True):
+			hidden = customer_360.get_customer_360(filters)
+	assert result == baseline
+	assert result["scan"] == {"period_invoices": 3, "item_rows": 6, "complete": True}
+	assert result["relationship"]["first_purchase_date"] == today
+	assert result["relationship"]["last_purchase_date"] == today
+	assert result["relationship"]["period_purchase_count"] == 2
+	assert result["period"]["sales_invoice_count"] == 2
+	assert result["period"]["return_invoice_count"] == 1
+	net_sales = sum(flt(row.base_net_total) for row in headers)
+	assert abs(result["period"]["net_sales"] - net_sales) < 0.01
+	assert {row["invoice"] for row in result["recent_invoices"]} == set(names)
+	assert result["display_coverage"] == {
+		"top_items": {"shown": 2, "total": 2},
+		"recent_invoices": {"shown": 3, "total": 3},
+	}
+	by_item = {row["item_code"]: row for row in result["top_items"]}
+	assert set(by_item) == {item_code, SECOND_ITEM}
+	assert by_item[item_code]["net_qty"] == 3
+	assert by_item[SECOND_ITEM]["net_qty"] == 1
+	for code, detail in by_item.items():
+		matching = [row for row in lines if row.item_code == code]
+		assert {row.stock_uom for row in matching} == {detail["stock_uom"]} == {"Nos"}
+		assert detail["net_qty"] == sum(flt(row.stock_qty) for row in matching)
+		assert abs(detail["net_sales"] - sum(flt(row.base_net_amount) for row in matching)) < 0.01
+		assert detail["invoice_count"] == len({row.parent for row in matching}) == 3
+	assert {row["invoice"]: flt(row["outstanding"]) for row in result["receivables"]["rows"]} == expected_open
+	assert result["period"]["open_invoice_count"] == len(expected_open)
+	assert abs(result["period"]["current_outstanding"] - sum(expected_open.values())) < 0.01
+	assert limited["period"] == result["period"] and limited["scan"] == result["scan"]
+	assert limited["display_coverage"] == {
+		"top_items": {"shown": 1, "total": 2},
+		"recent_invoices": {"shown": 1, "total": 3},
+	}
+	assert limited["top_items"] == result["top_items"][:1]
+	assert limited["recent_invoices"] == result["recent_invoices"][:1]
+	assert limited["receivables"]["open_invoice_count"] == len(expected_open)
+	assert limited["receivables"]["displayed_invoice_count"] == min(1, len(expected_open))
+	assert not hidden["show_profitability"]
+	assert not {"cost_of_sales", "gross_profit", "gross_margin_percent"}.intersection(hidden["period"])
+	assert hidden["top_items"] == result["top_items"]
+
+	frappe.set_user("browser-multi-branch@example.com")
+	try:
+		allowed = customer_360.get_customer_360(filters)
+		assert allowed["scan"] == result["scan"]
+		assert allowed["top_items"] == result["top_items"]
+		assert {row["invoice"] for row in allowed["recent_invoices"]} == set(names)
+		try:
+			customer_360.get_customer_360({**filters, "branch": BRANCHES[2]})
+		except frappe.PermissionError:
+			pass
+		else:
+			raise AssertionError("Customer 360 accessed an unauthorized branch.")
+	finally:
+		frappe.set_user("Administrator")
+	frappe.set_user("browser-no-access@example.com")
+	try:
+		customer_360.get_customer_360(filters)
+	except frappe.PermissionError:
+		pass
+	else:
+		raise AssertionError("Unauthorized persona accessed Customer 360.")
+	finally:
+		frappe.set_user("Administrator")
+
+	return {
+		"status": "NATIVE_CUSTOMER_360_BATCHING_PASS",
+		"native_invoice_rows": 3, "native_item_rows": 6,
+		"net_carton_item_stock_qty": 3, "net_companion_stock_qty": 1,
+		"forced_batch_size": 1, "native_amount_and_receivable_parity": True,
+		"complete_display_coverage": True, "cost_visibility_and_branch_permission": True,
+	}

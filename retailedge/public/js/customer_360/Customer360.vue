@@ -97,13 +97,14 @@
 
 				<section class="customer-360-panel">
 					<h3>Top Items</h3>
+					<small v-if="data.display_coverage?.top_items">Showing {{ data.display_coverage.top_items.shown }} of {{ data.display_coverage.top_items.total }} items, ranked by net sales. Quantities use stock units.</small>
 					<div class="customer-360-table-wrap">
 						<table class="customer-360-table">
-							<thead><tr><th>Item</th><th>Group</th><th>Net Qty</th><th>Invoices</th><th>Net Sales</th></tr></thead>
+							<thead><tr><th>Item</th><th>Group</th><th>Net Stock Qty</th><th>Invoices</th><th>Net Sales</th></tr></thead>
 							<tbody>
 								<tr v-for="row in data.top_items || []" :key="row.item_code">
 									<td><button v-if="canUseNativeDesk" class="customer-360-link" type="button" @click="openDoc('Item', row.item_code)">{{ row.item_name || row.item_code }}</button><span v-else>{{ row.item_name || row.item_code }}</span></td>
-									<td>{{ row.item_group || "—" }}</td><td>{{ formatNumber(row.net_qty) }}</td><td>{{ row.invoice_count }}</td><td>{{ formatCurrency(row.net_sales) }}</td>
+									<td>{{ row.item_group || "—" }}</td><td>{{ formatNumber(row.net_qty) }} {{ row.stock_uom || '' }}</td><td>{{ row.invoice_count }}</td><td>{{ formatCurrency(row.net_sales) }}</td>
 								</tr>
 								<tr v-if="!(data.top_items || []).length"><td colspan="5">No item activity in this period.</td></tr>
 							</tbody>
@@ -113,6 +114,7 @@
 
 				<section class="customer-360-panel">
 					<h3>Recent Invoices</h3>
+					<small v-if="data.display_coverage?.recent_invoices">Showing {{ data.display_coverage.recent_invoices.shown }} of {{ data.display_coverage.recent_invoices.total }} invoices in the selected period.</small>
 					<div class="customer-360-table-wrap">
 						<table class="customer-360-table">
 							<thead><tr><th>Invoice</th><th>Date</th><th>Type</th><th>Net Amount</th><th>Outstanding</th><th>Status</th><th>Payment Methods</th><th>Payment Status</th></tr></thead>
