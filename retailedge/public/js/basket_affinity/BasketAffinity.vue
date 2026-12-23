@@ -18,7 +18,7 @@
 		<EdgeReportShell
 			title="Basket & Product Affinity"
 			eyebrow="Sales Intelligence"
-			subtitle="See which products appear together on submitted sales invoices using bounded, explainable basket support and confidence metrics."
+			subtitle="Discover products customers buy together and how often they appear in the same sale."
 			:columns="reportColumns"
 			:rows="rows"
 			:summary="summary"
@@ -27,13 +27,13 @@
 			rowKey="pair_key"
 			:formatter="formatCell"
 			emptyTitle="No product pairs found"
-			emptyDescription="Adjust the period, branch, customer, product anchor or minimum pair count and try again."
+			emptyDescription="Adjust the period, branch, customer, product, or minimum times together and try again."
 			loadingMessage="Analysing submitted sale baskets…"
-			@retry="fetchData"
+			@retry="fetchData()"
 			@cell-click="openReportCell"
 		>
 			<template #actions>
-				<EdgeExportMenu v-if="rows.length" :dataset="exportDataset" :loadDataset="loadExportDataset" />
+				<EdgeExportMenu v-if="rows.length && !loading && !metadataLoading" :dataset="exportDataset" :loadDataset="loadExportDataset" />
 			</template>
 
 			<template #filters>
@@ -51,8 +51,8 @@
 					/>
 					<EdgeLinkField v-model="filters.customer" label="Customer" placeholder="All customers" :searcher="customerSearch" @select="onCustomerSelected" @clear="clearCustomer" />
 					<EdgeLinkField v-model="filters.salesperson" label="Salesperson" placeholder="All salespeople" :searcher="salespersonSearch" @select="onSalespersonSelected" @clear="clearSalesperson" />
-					<EdgeLinkField v-model="filters.item_group" label="Product Group Anchor" placeholder="Any group" :searcher="itemGroupSearch" @select="onItemGroupSelected" @clear="clearItemGroup" />
-					<EdgeLinkField v-model="filters.item_code" label="Product Anchor" placeholder="Any product" :searcher="itemSearch" @select="onItemSelected" @clear="clearItem" />
+					<EdgeLinkField v-model="filters.item_group" label="Product Group" placeholder="Any group" :searcher="itemGroupSearch" @select="onItemGroupSelected" @clear="clearItemGroup" />
+					<EdgeLinkField v-model="filters.item_code" label="Product" placeholder="Any product" :searcher="itemSearch" @select="onItemSelected" @clear="clearItem" />
 					<label class="edge-field"><span class="edge-field-label">Minimum Times Together</span><input v-model.number="filters.minimum_pair_count" class="edge-input" type="number" min="1" step="1" /></label>
 					<EdgeDropdown :modelValue="String(pageSize)" :options="['25', '50', '100']" label="Rows per page" @update:modelValue="pageSize = Number($event || 50)" />
 					<div class="filter-action"><button class="edge-primary-button" type="button" :disabled="loading || !filters.company" @click="resetAndFetch">{{ loading ? "Analysing…" : "Apply / Refresh" }}</button></div>
@@ -60,11 +60,11 @@
 			</template>
 
 			<template #resultMeta>
-				<span>Submitted non-return Sales Invoices only</span>
-				<span>Duplicate product lines count once per basket</span>
-				<span>Basket share = pair baskets ÷ multi-item baskets</span>
-				<span>Confidence A→B = pair baskets ÷ invoices containing A</span>
-				<span>Product filters are anchors; companion products remain visible</span>
+				<span>Submitted sales only; returns excluded</span>
+				<span>Each product counts once per sale</span>
+				<span>Basket share: sales containing both products as a share of all sales with multiple products</span>
+				<span>A → B: share of sales containing A that also contain B</span>
+				<span>Product and group filters keep matching products and their companions</span>
 			</template>
 		</EdgeReportShell>
 		<div v-if="pagination.total_rows" class="basket-pagination">
@@ -88,15 +88,15 @@ export default {
 		return {
 			edgeUIValid: true, missingComponents: [], metadataLoading: true, loading: false, error: "",
 			rows: [], columns: [], summary: [], pagination: {}, metadata: {}, menuItems: [], tenantName: "", branchName: "", userName: "", canUseNativeDesk: false,
-			page: 1, pageSize: 50, smartDate: {}, smartDateReference: "",
+			page: 1, pageSize: 50, smartDate: {}, smartDateReference: "", appliedFilters: {}, requestSequence: 0,
 			filters: { company: "", branch: "", from_date: "", to_date: "", customer: "", salesperson: "", item_group: "", item_code: "", minimum_pair_count: 1 },
 		};
 	},
 	computed: {
 		reportColumns() { return (this.columns || []).map((column) => ({ ...column, clickable: this.canUseNativeDesk && ["item_a", "item_b"].includes(column.fieldname), sortable: false })); },
-		exportDataset() { return { title: "Basket & Product Affinity", filename: `ProcessEdge Retail Basket Affinity ${this.filters.company || ""}`.trim(), columns: this.columns, rows: this.rows, filters: this.exportFilters, summary: this.summary, metadata: this.exportMetadata }; },
-		exportFilters() { const labels = { company: "Company", branch: "Branch", from_date: "From Date", to_date: "To Date", customer: "Customer", salesperson: "Salesperson", item_group: "Product Group Anchor", item_code: "Product Anchor", minimum_pair_count: "Minimum Times Together" }; return Object.entries(labels).map(([key, label]) => ({ label, value: this.filters[key] })).filter((entry) => entry.value !== "" && entry.value !== null && entry.value !== undefined); },
-		exportMetadata() { return [ { label: "Sales Source", value: "Submitted non-return sales invoices" }, { label: "Pair Definition", value: this.metadata.pair_definition || "Distinct products on the same sale invoice" }, { label: "Returns", value: this.metadata.returns || "Return invoices do not create pairs" }, { label: "Interpretation", value: "Explainable association only; no recommendation claim" } ]; },
+		exportDataset() { return { title: "Basket & Product Affinity", filename: `ProcessEdge Retail Basket Affinity ${this.appliedFilters.company || ""}`.trim(), columns: this.columns, rows: this.rows, filters: this.exportFilters, summary: this.summary, metadata: this.exportMetadata }; },
+		exportFilters() { const labels = { company: "Company", branch: "Branch", from_date: "From Date", to_date: "To Date", customer: "Customer", salesperson: "Salesperson", item_group: "Product Group", item_code: "Product", minimum_pair_count: "Minimum Times Together" }; return Object.entries(labels).map(([key, label]) => ({ label, value: this.appliedFilters[key] })).filter((entry) => entry.value !== "" && entry.value !== null && entry.value !== undefined); },
+		exportMetadata() { return [ { label: "Sales Source", value: "Submitted non-return sales invoices" }, { label: "Pair Definition", value: this.metadata.pair_definition || "Distinct products on the same sale invoice" }, { label: "Returns", value: this.metadata.returns || "Return invoices do not create pairs" }, { label: "Interpretation", value: "Shows products bought together, not a prediction or recommendation" } ]; },
 	},
 	created() { const components = runtimeComponents(); this.missingComponents = REQUIRED_COMPONENTS.filter((name) => !components[name]); this.edgeUIValid = this.missingComponents.length === 0; },
 	mounted() { this.fetchMetadata(); },
@@ -145,9 +145,27 @@ export default {
 		onSalespersonSelected(option) { this.filters.salesperson = option?.value || ""; this.page = 1; }, clearSalesperson() { this.filters.salesperson = ""; this.page = 1; },
 		onItemGroupSelected(option) { this.filters.item_group = option?.value || ""; this.filters.item_code = ""; this.page = 1; }, clearItemGroup() { this.filters.item_group = ""; this.filters.item_code = ""; this.page = 1; },
 		onItemSelected(option) { this.filters.item_code = option?.value || ""; this.page = 1; }, clearItem() { this.filters.item_code = ""; this.page = 1; },
-		resetAndFetch() { this.page = 1; this.fetchData(); }, changePage(direction) { this.page = Math.max(1, this.page + direction); this.fetchData(); },
-		async fetchData() { if (!this.filters.company) return; this.loading = true; this.error = ""; try { const result = await callMethod(this.pageMethod, { filters: { ...this.filters }, page: this.page, page_size: this.pageSize }); this.rows = (result.rows || []).map((row) => ({ ...row, pair_key: `${row.item_a}::${row.item_b}` })); this.columns = result.columns || []; this.summary = result.summary || []; this.pagination = result.pagination || {}; this.metadata = result.metadata || {}; } catch (error) { this.rows = []; this.summary = []; this.error = errorMessage(error, "Basket & Product Affinity failed to load."); } finally { this.loading = false; } },
-		async loadExportDataset() { return callMethod(this.exportMethod, { filters: { ...this.filters } }); },
+		resetAndFetch() { this.page = 1; this.fetchData(); }, changePage(direction) { this.page = Math.max(1, Number(this.pagination.page || 1) + direction); this.fetchData(this.appliedFilters); },
+		async fetchData(scope = this.filters) {
+			if (!scope.company) return;
+			const request = ++this.requestSequence;
+			const filters = { ...scope };
+			this.loading = true; this.error = "";
+			try {
+				const result = await callMethod(this.pageMethod, { filters, page: this.page, page_size: this.pageSize });
+				if (request !== this.requestSequence) return;
+				this.appliedFilters = filters;
+				this.rows = (result.rows || []).map((row) => ({ ...row, pair_key: `${row.item_a}::${row.item_b}` }));
+				this.columns = result.columns || []; this.summary = result.summary || []; this.pagination = result.pagination || {}; this.metadata = result.metadata || {};
+			} catch (error) {
+				if (request !== this.requestSequence) return;
+				this.rows = []; this.summary = []; this.pagination = {}; this.metadata = {}; this.appliedFilters = {};
+				this.error = errorMessage(error, "Basket & Product Affinity failed to load.");
+			} finally {
+				if (request === this.requestSequence) this.loading = false;
+			}
+		},
+		async loadExportDataset() { return callMethod(this.exportMethod, { filters: { ...this.appliedFilters } }); },
 		openReportCell(payload) { if (!this.canUseNativeDesk) return; const row = payload?.row || {}; const field = payload?.column?.fieldname; const item = field === "item_a" ? row.item_a : field === "item_b" ? row.item_b : ""; if (item) window.open(`/app/item/${encodeURIComponent(item)}`, "_blank", "noopener,noreferrer"); },
 		formatCell(value, column) { if (column?.fieldtype === "Percent") return `${Number(value || 0).toFixed(1)}%`; if (value === null || value === undefined || value === "") return "—"; return String(value); },
 	},

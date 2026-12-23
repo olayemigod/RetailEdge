@@ -11,8 +11,6 @@ from frappe.utils import cint, flt
 from retailedge.customer_sales_intelligence import _normalise_filters
 from retailedge.sales_reporting import (
 	DEFAULT_PAGE_SIZE,
-	MAX_INVOICE_SCAN_ROWS,
-	MAX_ITEM_SCAN_ROWS,
 	MAX_PAGE_SIZE,
 	_assert_report_access,
 	_filter_headers_by_salesperson,
@@ -78,7 +76,7 @@ def _build_basket_affinity_dataset(filters: dict[str, Any] | str | None) -> dict
 		"columns": _columns(),
 		"rows": rows,
 		"summary": [
-			{"label": _("Sale Invoices Scanned"), "value": len(headers), "datatype": "Int"},
+			{"label": _("Sales Invoices"), "value": len(headers), "datatype": "Int"},
 			{"label": _("Multi-item Baskets"), "value": stats["eligible_baskets"], "datatype": "Int"},
 			{"label": _("Unique Products"), "value": stats["unique_items"], "datatype": "Int"},
 			{"label": _("Product Pairs"), "value": len(rows), "datatype": "Int"},
@@ -87,8 +85,7 @@ def _build_basket_affinity_dataset(filters: dict[str, Any] | str | None) -> dict
 			"invoices": len(headers),
 			"item_rows": len(items),
 			"generated_unique_pairs": stats["generated_unique_pairs"],
-			"invoice_limit": MAX_INVOICE_SCAN_ROWS,
-			"item_limit": MAX_ITEM_SCAN_ROWS,
+			"complete": True,
 			"items_per_basket_limit": MAX_ITEMS_PER_BASKET,
 			"unique_pair_limit": MAX_UNIQUE_PAIRS,
 		},
@@ -98,7 +95,8 @@ def _build_basket_affinity_dataset(filters: dict[str, Any] | str | None) -> dict
 			"basket_share_definition": "Pair invoice count divided by multi-item basket count",
 			"confidence_definition": "Pair invoice count divided by invoices containing the source product",
 			"returns": "Return invoices never create co-purchase pairs",
-			"anchor_filters": "Item and Item Group filter displayed pairs after full permitted basket construction",
+			"anchor_filters": "Product and Product Group limit matching pairs without changing the complete basket or product counts",
+			"pair_limits": "Each invoice and matching pair set must fit the analysis limits; results are never partial",
 			"recommendation_claimed": False,
 		},
 	}
@@ -124,39 +122,52 @@ def build_basket_affinity_rows(
 	pair_invoice_count: dict[tuple[str, str], int] = defaultdict(int)
 	eligible_baskets = 0
 
+	# Compute all denominators and the existing product-group mapping first.
+	# Product filters must never remove companions or change confidence/share.
 	for invoice, products in basket_items.items():
-		item_codes = sorted(products)
-		if len(item_codes) > MAX_ITEMS_PER_BASKET:
+		if len(products) > MAX_ITEMS_PER_BASKET:
 			frappe.throw(
-				_("Sales Invoice {0} contains more than {1} distinct products for basket analysis. Narrow the scope or review the invoice before continuing.").format(
+				_("Sales Invoice {0} contains more than {1} distinct products for basket analysis. Narrow the period, Branch, Customer, or Salesperson to exclude that invoice.").format(
 					invoice, MAX_ITEMS_PER_BASKET
 				)
 			)
-		for item_code in item_codes:
+		for item_code in sorted(products):
 			item_invoice_count[item_code] += 1
 			item_groups[item_code] = products.get(item_code) or item_groups.get(item_code, "")
-		if len(item_codes) < 2:
-			continue
-		eligible_baskets += 1
-		for pair in combinations(item_codes, 2):
+		if len(products) >= 2:
+			eligible_baskets += 1
+
+	anchor_item = str(anchor_item or "").strip()
+	anchor_item_group = str(anchor_item_group or "").strip()
+	# Generate only pairs that can appear in the report. Narrowing by product
+	# must not fail because of unrelated pairs elsewhere in the same scope.
+	for products in basket_items.values():
+		item_codes = sorted(products)
+		if anchor_item:
+			if anchor_item not in products:
+				continue
+			pairs = (
+				tuple(sorted((anchor_item, companion)))
+				for companion in item_codes
+				if companion != anchor_item
+			)
+		else:
+			pairs = combinations(item_codes, 2)
+		for pair in pairs:
+			if anchor_item_group and not any(item_groups.get(code, "") == anchor_item_group for code in pair):
+				continue
 			if pair not in pair_invoice_count and len(pair_invoice_count) >= MAX_UNIQUE_PAIRS:
 				frappe.throw(
-					_("Basket analysis produced more than {0} unique product pairs. Narrow the date range, Branch, Customer, or Salesperson before continuing.").format(
+					_("More than {0} product pairs match your selection. Narrow the period, Branch, Customer, Salesperson, Product, or Product Group to continue.").format(
 						MAX_UNIQUE_PAIRS
 					)
 				)
 			pair_invoice_count[pair] += 1
 
-	anchor_item = str(anchor_item or "").strip()
-	anchor_item_group = str(anchor_item_group or "").strip()
 	rows: list[dict[str, Any]] = []
 	for (item_a, item_b), pair_count in pair_invoice_count.items():
 		group_a = item_groups.get(item_a, "")
 		group_b = item_groups.get(item_b, "")
-		if anchor_item and anchor_item not in {item_a, item_b}:
-			continue
-		if anchor_item_group and anchor_item_group not in {group_a, group_b}:
-			continue
 		a_count = item_invoice_count[item_a]
 		b_count = item_invoice_count[item_b]
 		rows.append(
@@ -195,10 +206,10 @@ def _columns() -> list[dict[str, Any]]:
 		{"label": _("A Group"), "fieldname": "item_a_group", "fieldtype": "Data", "width": 130},
 		{"label": _("Product B"), "fieldname": "item_b", "fieldtype": "Link", "options": "Item", "width": 180},
 		{"label": _("B Group"), "fieldname": "item_b_group", "fieldtype": "Data", "width": 130},
-		{"label": _("Together"), "fieldname": "pair_invoice_count", "fieldtype": "Int", "width": 95},
+		{"label": _("Times Together"), "fieldname": "pair_invoice_count", "fieldtype": "Int", "width": 95},
 		{"label": _("Basket Share %"), "fieldname": "basket_share_percent", "fieldtype": "Percent", "width": 120},
-		{"label": _("A Invoices"), "fieldname": "item_a_invoice_count", "fieldtype": "Int", "width": 95},
-		{"label": _("B Invoices"), "fieldname": "item_b_invoice_count", "fieldtype": "Int", "width": 95},
+		{"label": _("Invoices with A"), "fieldname": "item_a_invoice_count", "fieldtype": "Int", "width": 95},
+		{"label": _("Invoices with B"), "fieldname": "item_b_invoice_count", "fieldtype": "Int", "width": 95},
 		{"label": _("A → B %"), "fieldname": "confidence_a_to_b_percent", "fieldtype": "Percent", "width": 105},
 		{"label": _("B → A %"), "fieldname": "confidence_b_to_a_percent", "fieldtype": "Percent", "width": 105},
 	]
