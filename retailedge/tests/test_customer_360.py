@@ -115,7 +115,7 @@ class TestCustomer360(unittest.TestCase):
 		with patch.object(sales_reporting.frappe, "get_all", side_effect=read):
 			rows = customer_360._get_invoice_items(list(names), frappe._dict())
 		self.assertEqual(len(rows), 10102)
-		ranked = aggregate_top_items(headers, rows)
+		ranked = aggregate_top_items(headers, [*rows, items[-1]])
 		self.assertEqual([row["item_code"] for row in ranked], ["B", "A"])
 		self.assertEqual(ranked[0]["net_qty"], 16002)
 		self.assertEqual(ranked[0]["net_sales"], 240030)
@@ -127,8 +127,9 @@ class TestCustomer360(unittest.TestCase):
 	def test_customer_360_discloses_display_coverage_without_scan_ceiling(self):
 		from pathlib import Path
 
-		source = Path("retailedge/customer_360.py").read_text()
-		ui = Path("retailedge/public/js/customer_360/Customer360.vue").read_text()
+		app = Path(__file__).resolve().parents[1]
+		source = (app / "customer_360.py").read_text(encoding="utf-8")
+		ui = (app / "public/js/customer_360/Customer360.vue").read_text(encoding="utf-8")
 		self.assertNotIn("MAX_ITEM_SCAN_ROWS", source)
 		self.assertIn('"complete": True', source)
 		self.assertIn("display_coverage", source)

@@ -222,15 +222,15 @@ def aggregate_top_items(headers: list[frappe._dict], items: list[frappe._dict]) 
 	)
 	for row in items:
 		item_code = str(row.get("item_code") or "").strip()
-		if not item_code:
+		invoice = str(row.get("parent") or "")
+		if not item_code or invoice not in return_map:
 			continue
 		bucket = buckets[item_code]
 		bucket["item_code"] = item_code
 		bucket["item_name"] = str(row.get("item_name") or item_code)
 		bucket["item_group"] = str(row.get("item_group") or "")
 		bucket["stock_uom"] = str(row.get("stock_uom") or "")
-		invoice = str(row.get("parent") or "")
-		is_return = return_map.get(invoice, 0)
+		is_return = return_map[invoice]
 		qty = abs(flt(row.get("stock_qty")))
 		value = abs(flt(row.get("base_net_amount")))
 		if is_return:
