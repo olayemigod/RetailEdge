@@ -7,15 +7,17 @@ from frappe import _
 from frappe.utils import cint, flt, get_first_day, today
 
 from retailedge.cost_visibility import should_hide_cost_price
+from retailedge.reporting_batches import batched_names
 from retailedge.sales_reporting import (
+	SALES_CHILD_BATCH_SIZE,
 	_assert_report_access,
 	_coerce_filters,
 	_get_permitted_invoice_headers,
+	_read_sales_invoice_children,
 	_validate_filters,
 )
 
 MAX_LEAKAGE_EVIDENCE_ROWS = 100
-MAX_LEAKAGE_SOURCE_ROWS = 2000
 
 
 @frappe.whitelist()
@@ -23,11 +25,12 @@ def get_margin_leakage_evidence(
 	item_code: str,
 	filters: dict[str, Any] | str | None = None,
 ) -> dict[str, Any]:
-	"""Return bounded submitted-invoice evidence for one profitability leakage item."""
+	"""Return complete selected-invoice evidence and an exact matching-invoice count."""
 	item_code = str(item_code or "").strip()
 	if not item_code:
 		frappe.throw(_("Item is required."))
 	filters = _coerce_filters(filters)
+	filters.item_code = item_code
 	if not filters.get("company"):
 		filters.company = str(frappe.defaults.get_user_default("Company") or "").strip()
 	filters.from_date = str(filters.get("from_date") or get_first_day(today()))
@@ -42,57 +45,54 @@ def get_margin_leakage_evidence(
 	if not invoice_names:
 		return _empty_response(item_code, filters)
 
-	invoice_rows = frappe.get_all(
-		"Sales Invoice Item",
-		filters={
-			"parent": ["in", invoice_names],
-			"parenttype": "Sales Invoice",
-			"item_code": item_code,
-		},
-		fields=["parent"],
-		group_by="parent",
-		order_by="parent desc",
-		limit=MAX_LEAKAGE_EVIDENCE_ROWS + 1,
-	)
-	truncated = len(invoice_rows) > MAX_LEAKAGE_EVIDENCE_ROWS
-	evidence_invoice_names = [str(row.parent) for row in invoice_rows[:MAX_LEAKAGE_EVIDENCE_ROWS]]
+	# Count matching authorized parents in bounded groups. A grouped query
+	# returns at most one row per parent, regardless of child-line fan-out.
+	item_filters = {"item_code": item_code}
+	for field in ("item_group", "warehouse"):
+		if filters.get(field):
+			item_filters[field] = filters.get(field)
+	matching = set()
+	for batch in batched_names(invoice_names, SALES_CHILD_BATCH_SIZE):
+		invoice_rows = frappe.get_all(
+			"Sales Invoice Item",
+			filters={**item_filters, "parent": ["in", batch], "parenttype": "Sales Invoice"},
+			fields=["parent"],
+			group_by="parent",
+			order_by="parent desc",
+			limit=len(batch),
+		)
+		matching.update(str(row.parent) for row in invoice_rows)
+	matching_names = sorted(matching, reverse=True)
+	evidence_invoice_names = matching_names[:MAX_LEAKAGE_EVIDENCE_ROWS]
 	if not evidence_invoice_names:
 		return _empty_response(item_code, filters)
 
-	rows = frappe.get_all(
+	rows = _read_sales_invoice_children(
 		"Sales Invoice Item",
-		filters={
-			"parent": ["in", evidence_invoice_names],
-			"parenttype": "Sales Invoice",
-			"item_code": item_code,
-		},
+		evidence_invoice_names,
+		filters=item_filters,
 		fields=[
 			"parent",
 			"item_code",
 			"item_name",
+			"qty",
 			"stock_qty",
 			"base_net_amount",
 			"incoming_rate",
 			"base_price_list_rate",
 		],
-		order_by="parent desc, idx asc",
-		limit=MAX_LEAKAGE_SOURCE_ROWS + 1,
 	)
-	if len(rows) > MAX_LEAKAGE_SOURCE_ROWS:
-		frappe.throw(
-			_("More than {0} invoice lines match this margin-evidence scope. Narrow the date range or Branch.").format(
-				MAX_LEAKAGE_SOURCE_ROWS
-			)
-		)
-	header_map = _header_metadata(evidence_invoice_names)
+	header_map = {row.name: row for row in headers}
 	evidence = _aggregate_invoice_evidence(rows, header_map)
+	evidence.sort(key=lambda row: row["invoice"], reverse=True)
 
 	return {
 		"item_code": item_code,
 		"item_name": rows[0].item_name if rows else item_code,
 		"rows": evidence,
 		"row_count": len(evidence),
-		"truncated": cint(truncated),
+		"matching_invoice_count": len(matching_names),
+		"truncated": cint(len(matching_names) > MAX_LEAKAGE_EVIDENCE_ROWS),
 		"limit": MAX_LEAKAGE_EVIDENCE_ROWS,
 		"scope": {
 			"company": filters.company,
@@ -133,7 +133,7 @@ def _aggregate_invoice_evidence(
 		bucket["qty"] += qty
 		bucket["net_sales"] += net_sales
 		bucket["cost_of_sales"] += incoming_rate * qty
-		bucket["price_list_value"] += flt(row.base_price_list_rate) * qty
+		bucket["price_list_value"] += flt(row.base_price_list_rate) * flt(row.qty)
 		bucket["line_count"] += 1
 		if net_sales > 0 and incoming_rate <= 0:
 			bucket["missing_recorded_cost"] = True
@@ -154,25 +154,13 @@ def _aggregate_invoice_evidence(
 	return evidence
 
 
-def _header_metadata(invoice_names: list[str]) -> dict[str, frappe._dict]:
-	invoice_names = sorted({str(name) for name in invoice_names if name})
-	if not invoice_names:
-		return {}
-	rows = frappe.get_list(
-		"Sales Invoice",
-		filters={"name": ["in", invoice_names], "docstatus": 1},
-		fields=["name", "posting_date", "customer", "customer_name", "branch"],
-		limit=max(len(invoice_names), 1),
-	)
-	return {row.name: row for row in rows}
-
-
 def _empty_response(item_code: str, filters: frappe._dict) -> dict[str, Any]:
 	return {
 		"item_code": item_code,
 		"item_name": item_code,
 		"rows": [],
 		"row_count": 0,
+		"matching_invoice_count": 0,
 		"truncated": 0,
 		"limit": MAX_LEAKAGE_EVIDENCE_ROWS,
 		"scope": {

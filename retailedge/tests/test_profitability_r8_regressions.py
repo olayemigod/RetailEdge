@@ -15,8 +15,8 @@ from retailedge.profitability_leakage import _aggregate_invoice_evidence
 class TestProfitabilityR8Regressions(FrappeTestCase):
 	def test_duplicate_item_lines_are_one_invoice_evidence_row(self):
 		rows = [
-			frappe._dict(parent="SINV-1", stock_qty=1, base_net_amount=90, incoming_rate=60, base_price_list_rate=100),
-			frappe._dict(parent="SINV-1", stock_qty=2, base_net_amount=180, incoming_rate=50, base_price_list_rate=100),
+			frappe._dict(parent="SINV-1", qty=1, stock_qty=1, base_net_amount=90, incoming_rate=60, base_price_list_rate=100),
+			frappe._dict(parent="SINV-1", qty=2, stock_qty=2, base_net_amount=180, incoming_rate=50, base_price_list_rate=100),
 		]
 		headers = {"SINV-1": frappe._dict(posting_date="2026-08-20", customer_name="Alpha", branch="Lagos")}
 		evidence = _aggregate_invoice_evidence(rows, headers)
@@ -30,8 +30,8 @@ class TestProfitabilityR8Regressions(FrappeTestCase):
 
 	def test_missing_cost_survives_invoice_evidence_aggregation(self):
 		rows = [
-			frappe._dict(parent="SINV-1", stock_qty=1, base_net_amount=100, incoming_rate=0, base_price_list_rate=100),
-			frappe._dict(parent="SINV-1", stock_qty=1, base_net_amount=100, incoming_rate=70, base_price_list_rate=100),
+			frappe._dict(parent="SINV-1", qty=1, stock_qty=1, base_net_amount=100, incoming_rate=0, base_price_list_rate=100),
+			frappe._dict(parent="SINV-1", qty=1, stock_qty=1, base_net_amount=100, incoming_rate=70, base_price_list_rate=100),
 		]
 		evidence = _aggregate_invoice_evidence(rows, {"SINV-1": frappe._dict()})
 		self.assertTrue(evidence[0]["missing_recorded_cost"])
