@@ -24,7 +24,9 @@
   "excess_value",
   "net_variance_value",
   "notes",
-  "evidence"
+  "evidence",
+  "approved_by",
+  "approved_on"
  ],
  "fields": [
   {
@@ -91,7 +93,7 @@
    "label": "Count Status",
    "read_only": 1,
    "no_copy": 1,
-   "options": "Counting\nReady for Review",
+   "options": "Counting\nReady for Review\nBalanced\nAwaiting Reconciliation\nMovement Review Required\nValuation Review Required",
    "in_list_view": 1
   },
   {
@@ -167,9 +169,69 @@
    "fieldname": "evidence",
    "fieldtype": "Attach",
    "label": "Count Sheet"
+  },
+  {
+   "fieldname": "approved_by",
+   "fieldtype": "Link",
+   "label": "Approved By",
+   "options": "User",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "approved_on",
+   "fieldtype": "Datetime",
+   "label": "Approved On",
+   "read_only": 1,
+   "no_copy": 1
   }
  ],
- "permissions": [],
+ "permissions": [
+  {
+   "role": "Stock User",
+   "read": 1,
+   "write": 1,
+   "create": 1
+  },
+  {
+   "role": "Stock Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "submit": 1
+  },
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "submit": 1
+  },
+  {
+   "role": "RetailEdgeAuditor",
+   "read": 1
+  },
+  {
+   "role": "Stock User",
+   "permlevel": 1,
+   "read": 1
+  },
+  {
+   "role": "Stock Manager",
+   "permlevel": 1,
+   "read": 1
+  },
+  {
+   "role": "System Manager",
+   "permlevel": 1,
+   "read": 1
+  },
+  {
+   "role": "RetailEdgeAuditor",
+   "permlevel": 1,
+   "read": 1
+  }
+ ],
  "sort_field": "modified",
  "sort_order": "DESC",
  "autoname": "format:SC-{YYYY}-{#####}",

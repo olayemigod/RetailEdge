@@ -5,14 +5,22 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import now_datetime
 
+from retailedge.stock_count_access import COUNT, can_access
 from retailedge.stock_count_baseline import read_count_baseline
 from retailedge.stock_count_evidence import apply_draft_evidence
 from retailedge.stock_count_movement_guard import assert_unchanged, read_ledger_guard
+from retailedge.stock_count_review import approve_saved_count
 
 
 class RetailEdgeStockCount(Document):
 	def validate(self):
 		previous = self.get_doc_before_save()
+		if not can_access(frappe.session.user):
+			frappe.throw(_("You do not have access to this Stock Count."), frappe.PermissionError)
+		if previous and not frappe.has_permission(COUNT, "write", doc=previous, ignore_share_permissions=True):
+			frappe.throw(_("You do not have permission to edit this Stock Count."), frappe.PermissionError)
+		self.approved_by = None
+		self.approved_on = None
 		same_context = previous and all(
 			str(previous.get(field)) == str(self.get(field))
 			for field in ("company", "branch", "warehouse", "as_at_date")
@@ -71,7 +79,13 @@ class RetailEdgeStockCount(Document):
 				row.counted_on = now_datetime()
 
 	def before_submit(self):
-		frappe.throw(_("Stock Count approval is not available yet."))
+		approve_saved_count(self, self.get_doc_before_save())
+
+	def before_cancel(self):
+		frappe.throw(_("Approved Stock Count evidence cannot be cancelled. Record a new count if needed."))
+
+	def before_update_after_submit(self):
+		frappe.throw(_("Approved Stock Count evidence cannot be changed."))
 
 	def on_trash(self):
 		frappe.throw(_("Stock Count evidence cannot be deleted."))
