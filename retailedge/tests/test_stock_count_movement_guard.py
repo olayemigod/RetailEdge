@@ -31,6 +31,7 @@ class TestStockCountMovementGuard(unittest.TestCase):
 				self.rows if rows is None else rows
 			)) as reader,
 			patch("retailedge.stock_count_movement_guard.frappe.db.exists", return_value=pending),
+			patch("retailedge.stock_count_movement_guard.get_encryption_key", return_value="test-key"),
 		):
 			result = read_ledger_guard(self.snapshot)
 			self.assertEqual(reader.call_args.kwargs["filters"], {

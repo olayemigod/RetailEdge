@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 
 import frappe
 from frappe import _
 from frappe.utils import cint, get_datetime
+from frappe.utils.password import get_encryption_key
 
 from retailedge.reporting_batches import batched_names, iter_named_rows
 
@@ -34,7 +36,7 @@ def read_ledger_guard(snapshot: dict) -> dict:
 
 	cutoff = get_datetime(snapshot["cutoff"])
 	codes = sorted({row["item_code"] for row in snapshot["items"]})
-	digest = hashlib.sha256()
+	digest = hmac.new(get_encryption_key().encode(), digestmod=hashlib.sha256)
 	digest.update(json.dumps(
 		[snapshot["company"], snapshot["warehouse"], cutoff.isoformat(), codes],
 		separators=(",", ":"), ensure_ascii=True,

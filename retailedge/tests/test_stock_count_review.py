@@ -162,3 +162,33 @@ class TestStockCountNativePermissionMetadata(unittest.TestCase):
 		self.assertIn("retailedge.stock_count_access.get_permission_query_conditions", query_hooks[access.COUNT])
 		self.assertIn("retailedge.stock_count_access.get_child_permission_query_conditions", query_hooks[access.COUNT_ITEM])
 		self.assertIn("retailedge.stock_count_access.has_permission", document_hooks[access.COUNT])
+
+
+class TestStockCountQuantityOnlyAccess(unittest.TestCase):
+	def test_cost_hidden_user_can_read_new_but_not_legacy_count(self):
+		doc = frappe._dict(company="Company A", branch="Branch A", warehouse="Warehouse A", quantity_only=1)
+		with (
+			patch.object(access, "can_access", return_value=True),
+			patch.object(access, "can_view_valuation", return_value=False),
+			patch.object(access, "_scope_locations", return_value={"Branch A": {"Warehouse A"}}),
+			patch.object(access, "_readable_names", return_value=["Company A"]),
+		):
+			self.assertTrue(access.has_permission(doc, ptype="read", user="counter@example.com"))
+			self.assertTrue(access.has_permission(doc, ptype="write", user="counter@example.com"))
+			self.assertFalse(access.has_permission(doc, ptype="submit", user="counter@example.com"))
+			self.assertIn("quantity_only", access.get_permission_query_conditions("counter@example.com"))
+			doc.quantity_only = 0
+			self.assertFalse(access.has_permission(doc, ptype="read", user="counter@example.com"))
+			self.assertFalse(access.has_permission(doc, ptype="write", user="counter@example.com"))
+
+	def test_monetary_schema_is_separate(self):
+		for doctype, fields in (
+			(access.COUNT, ("shortage_value", "excess_value", "net_variance_value", "cost_available")),
+			(access.COUNT_ITEM, ("valuation_rate", "variance_value")),
+		):
+			for field in fields:
+				self.assertFalse(frappe.get_meta(doctype).has_field(field))
+		valuation = frappe.get_meta(access.COUNT_VALUATION)
+		self.assertTrue(valuation.has_field("net_variance_value"))
+		self.assertTrue(valuation.get_field("stock_count").unique)
+		self.assertFalse(valuation.permissions)

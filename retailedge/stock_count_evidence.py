@@ -31,8 +31,8 @@ def _precision(doc, fieldname, fallback):
 def apply_draft_evidence(doc, *, snapshot=None):
 	"""Refresh a draft preview at the server cutoff, never trust derived fields.
 
-	The caller may supply an internally authorized frozen snapshot. Submission stays
-	disabled until movement/reposting checks and approval are implemented.
+	The caller may supply an internally authorized frozen snapshot. Monetary
+	evidence is stored separately during approval, never on this document.
 	"""
 	rows = doc.get("items") or []
 	if snapshot is None:
