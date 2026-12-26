@@ -6,19 +6,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt
 
-from retailedge.stock_count_access import COUNT, can_access
-from retailedge.cost_visibility import should_hide_cost_price
-from frappe.model import get_permitted_fields
-
-COUNT_VALUATION = "RetailEdge Stock Count Valuation"
-
-
-def can_view_valuation(user: str) -> bool:
-	return (
-		can_access(user)
-		and not should_hide_cost_price(user=user)
-		and "valuation_rate" in get_permitted_fields("Stock Ledger Entry", user=user, permission_type="read")
-	)
+from retailedge.stock_count_access import COUNT, COUNT_VALUATION, can_view_valuation
 
 
 def calculate_valuation(doc, snapshot: dict, *, currency_precision: int) -> dict:

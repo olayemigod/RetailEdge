@@ -20,9 +20,11 @@ class TestStockCountAccess(unittest.TestCase):
 		):
 			self.assertTrue(access.can_access("counter@example.com"))
 			with patch.object(access, "should_hide_cost_price", return_value=True):
-				self.assertFalse(access.can_access("counter@example.com"))
+				self.assertTrue(access.can_access("counter@example.com"))
+				self.assertFalse(access.can_view_valuation("counter@example.com"))
 			with patch.object(access, "get_permitted_fields", return_value=["qty_after_transaction"]):
-				self.assertFalse(access.can_access("counter@example.com"))
+				self.assertTrue(access.can_access("counter@example.com"))
+				self.assertFalse(access.can_view_valuation("counter@example.com"))
 			with patch.object(access, "get_user_permissions", return_value={"Item": [{"doc": "A"}]}):
 				self.assertFalse(access.can_access("counter@example.com"))
 			with patch.object(access.frappe, "get_roles", return_value=["Sales User"]):
@@ -30,9 +32,10 @@ class TestStockCountAccess(unittest.TestCase):
 
 	def test_direct_scope_and_no_mutation_of_approved_count(self):
 		doc = frappe._dict(doctype=access.COUNT, company="Company A", branch="Branch A",
-			warehouse="Warehouse A", docstatus=0)
+			warehouse="Warehouse A", docstatus=0, quantity_only=1)
 		with (
 			patch.object(access, "can_access", return_value=True),
+			patch.object(access, "can_view_valuation", return_value=True),
 			patch.object(access, "_scope_locations", return_value={"Branch A": {"Warehouse A"}}),
 		):
 			self.assertTrue(access.has_permission(doc, ptype="read", user="counter@example.com"))
@@ -52,6 +55,7 @@ class TestStockCountAccess(unittest.TestCase):
 			self.assertEqual(access.get_permission_query_conditions("hidden@example.com"), "1=0")
 		with (
 			patch.object(access, "can_access", return_value=True),
+			patch.object(access, "can_view_valuation", return_value=True),
 			patch.object(access, "_readable_names", return_value=["Company A"]),
 			patch.object(access, "_scope_locations", return_value={"Branch A": {"Warehouse A"}}),
 		):
@@ -79,10 +83,11 @@ class TestStockCountReview(unittest.TestCase):
 
 	def _approve(self, doc, previous, allowed=True, user="reviewer@example.com"):
 		with (
+			patch("retailedge.stock_count_review.can_view_valuation", return_value=allowed),
 			patch("retailedge.stock_count_review.frappe.has_permission", return_value=allowed),
 			patch("retailedge.stock_count_review.frappe.session", frappe._dict(user=user)),
 		):
-			approve_saved_count(doc, previous)
+			approve_saved_count(doc, previous, valuation_available=bool(doc.cost_available))
 
 	def test_balanced_closes_and_discrepancy_retains_review_status(self):
 		for qty, later, cost, expected in (

@@ -78,7 +78,7 @@ class TestStockCountFrozenDraft(unittest.TestCase):
 		doc = frappe._dict(
 			company="Company A", branch="Branch A", warehouse="Warehouse A",
 			as_at_date="2026-12-25", baseline_cutoff="2026-12-25 23:59:59.999999",
-			ledger_fingerprint="saved-fingerprint",
+			ledger_fingerprint="saved-fingerprint", quantity_only=1,
 			items=[frappe._dict(item_code=code, counted=counted, physical_qty=5 if counted else 0)
 				for code in codes],
 		)

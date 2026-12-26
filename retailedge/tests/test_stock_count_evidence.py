@@ -42,9 +42,8 @@ class TestStockCountEvidence(unittest.TestCase):
 		self.assertEqual(doc.get("items")[1].variance_qty, 0)
 		self.assertEqual(doc.items_counted, 1)
 		self.assertEqual(doc.variance_items, 1)
-		self.assertEqual(doc.shortage_value, 50)
-		self.assertEqual(doc.excess_value, 0)
-		self.assertEqual(doc.net_variance_value, -50)
+		self.assertNotIn("shortage_value", doc)
+		self.assertNotIn("valuation_rate", doc.get("items")[0])
 		self.assertEqual(doc.count_status, "Counting")
 
 	def test_complete_balanced_and_mixed_uom_counts(self):
@@ -53,13 +52,11 @@ class TestStockCountEvidence(unittest.TestCase):
 		self._apply(doc)
 		self.assertEqual(doc.count_status, "Ready for Review")
 		self.assertEqual(doc.variance_items, 0)
-		self.assertEqual(doc.net_variance_value, 0)
 		doc.get("items")[0].physical_qty = 4
 		doc.get("items")[1].physical_qty = 5
 		self._apply(doc)
-		self.assertEqual(doc.shortage_value, 10)
-		self.assertEqual(doc.excess_value, 40)
-		self.assertEqual(doc.net_variance_value, 30)
+		self.assertEqual(doc.get("items")[0].variance_qty, -1)
+		self.assertEqual(doc.get("items")[1].variance_qty, 2)
 		self.assertNotIn("total_variance_qty", doc)
 
 	def test_cost_hidden_or_unavailable_clears_derived_costs(self):
@@ -67,9 +64,9 @@ class TestStockCountEvidence(unittest.TestCase):
 		doc = self._doc([{"item_code": "A", "counted": 1, "physical_qty": 0, "valuation_rate": 999},
 			{"item_code": "B", "counted": 1, "physical_qty": 3}])
 		self._apply(doc)
-		self.assertFalse(doc.cost_available)
-		self.assertIsNone(doc.net_variance_value)
-		self.assertIsNone(doc.get("items")[0].valuation_rate)
+		self.assertNotIn("cost_available", doc)
+		self.assertNotIn("net_variance_value", doc)
+		self.assertNotIn("valuation_rate", doc.get("items")[0])
 
 	def test_invalid_quantity_and_unconfirmed_nonzero_rejected(self):
 		for qty, counted in [(-1, 1), ("bad", 1), (float("nan"), 1), (float("inf"), 1), (2, 0), (None, 1)]:
