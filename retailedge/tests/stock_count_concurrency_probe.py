@@ -15,6 +15,9 @@ from uuid import uuid4
 import frappe
 from erpnext.stock.doctype.stock_entry.stock_entry_utils import make_stock_entry
 from erpnext.stock.utils import get_stock_balance
+from frappe.utils import now_datetime
+
+from retailedge.stock_count_movement_guard import lock_ledger_ranges, read_ledger_guard
 
 from retailedge.tests.test_qa_runtime_supplier_stock_acceptance import TestQARuntimeSupplierStockAcceptance
 from retailedge.tests.upgrade_validation_fixture import (
@@ -28,7 +31,7 @@ from retailedge.tests.upgrade_validation_fixture import (
 INDEX = "item_code_warehouse_posting_datetime_creation_index"
 
 
-def _worker(site, sites_path, item_code, warehouse, *, receipt=None, backdate=None):
+def _worker(site, sites_path, item_code, warehouse, *, receipt=None, backdate=None, commit_fixture=False):
 	frappe.init(site=site, sites_path=sites_path)
 	try:
 		frappe.connect()
@@ -40,7 +43,12 @@ def _worker(site, sites_path, item_code, warehouse, *, receipt=None, backdate=No
 			else:
 				make_stock_entry(item_code=item_code, to_warehouse=warehouse, qty=1, rate=100, company=COMPANY,
 					**({"posting_date": backdate, "posting_time": "00:00:00"} if backdate else {}))
-			# Even an unexpected success never becomes committed stock.
+			# Normal lock probes never commit stock. The current-read control
+			# deliberately commits one receipt on the disposable CI site only.
+			if commit_fixture:
+				if os.environ.get("CI") != "Yes" or site != "retail-ci.localhost" or not frappe.conf.get("allow_tests"):
+					raise RuntimeError("Disposable CI fixture required")
+				frappe.db.commit()
 			return "completed"
 		except (frappe.QueryTimeoutError, frappe.QueryDeadlockError):
 			return "blocked"
@@ -50,7 +58,7 @@ def _worker(site, sites_path, item_code, warehouse, *, receipt=None, backdate=No
 		frappe.destroy()
 
 
-def _probe(pool, sites_path, item_code, warehouse, *, receipt=None):
+def _probe(pool, sites_path, item_code, warehouse, *, receipt=None, backdate=None):
 	# Existing native composite index covers all timestamps for this pair,
 	# including the empty range. No core patch, table lock or stock write.
 	rows = frappe.db.sql(
@@ -122,4 +130,28 @@ def run():
 		_probe(pool, sites_path, items[0], warehouse, backdate=str(receipt.posting_date))
 	if get_stock_balance(items[0], warehouse) != 5 or get_stock_balance(items[1], warehouse) != 0:
 		raise AssertionError("Probe worker changed committed stock")
-	print("STOCK_COUNT_CONCURRENCY_PROBE=PASS existing-range empty-range cancellation backdated-receipt positive-controls")
+	frappe.db.rollback()
+	snapshot = {
+		"company": COMPANY, "warehouse": warehouse, "cutoff": now_datetime().isoformat(),
+		"items": [{"item_code": items[0]}],
+	}
+	with ThreadPoolExecutor(max_workers=1) as pool:
+		original = read_ledger_guard(snapshot)
+		result = pool.submit(
+			_worker, frappe.local.site, sites_path, items[0], warehouse, commit_fixture=True,
+		).result(timeout=30)
+		if result != "completed":
+			raise AssertionError("Unable to commit current-read control receipt")
+		# Old snapshot deliberately hides the committed receipt.
+		if read_ledger_guard(snapshot) != original:
+			raise AssertionError("Expected repeatable-read snapshot to remain unchanged")
+		try:
+			lock_ledger_ranges(snapshot)
+			current = read_ledger_guard(snapshot, locked=True)
+			if current["fingerprint"] == original["fingerprint"]:
+				raise AssertionError("Locking read missed a committed receipt")
+		finally:
+			frappe.db.rollback()
+	if get_stock_balance(items[0], warehouse) != 6:
+		raise AssertionError("Expected one committed current-read control receipt")
+	print("STOCK_COUNT_CONCURRENCY_PROBE=PASS existing-range empty-range cancellation backdated-receipt current-read positive-controls")
