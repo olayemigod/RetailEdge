@@ -71,3 +71,57 @@ class TestStockCountMovementGuard(unittest.TestCase):
 			assert_unchanged("", self._read())
 		with self.assertRaises(frappe.ValidationError):
 			self._read(pending=True)
+
+
+class TestStockCountFrozenDraft(unittest.TestCase):
+	def _doc(self, *, previous=None, codes=("A",), counted=1):
+		doc = frappe._dict(
+			company="Company A", branch="Branch A", warehouse="Warehouse A",
+			as_at_date="2026-12-25", baseline_cutoff="2026-12-25 23:59:59.999999",
+			ledger_fingerprint="saved-fingerprint",
+			items=[frappe._dict(item_code=code, counted=counted, physical_qty=5 if counted else 0)
+				for code in codes],
+		)
+		doc.get_doc_before_save = lambda: previous
+		return doc
+
+	def _validate(self, doc, *, fingerprint="saved-fingerprint"):
+		from retailedge.retailedge.doctype.retailedge_stock_count import retailedge_stock_count as controller
+
+		snapshot = {"cutoff": "2026-12-25T23:59:59.999999"}
+		with (
+			patch.object(controller, "read_count_baseline", return_value=snapshot) as read,
+			patch.object(controller, "read_ledger_guard", return_value={
+				"fingerprint": fingerprint, "later_movements": False,
+			}),
+			patch.object(controller, "apply_draft_evidence"),
+		):
+			controller.RetailEdgeStockCount.validate(doc)
+			return read.call_args_list
+
+	def test_saved_count_reuses_server_owned_cutoff(self):
+		previous = self._doc()
+		doc = self._doc(previous=previous)
+		doc.baseline_cutoff = "2026-12-25 01:00:00"
+		doc.ledger_fingerprint = "client-spoof"
+		calls = self._validate(doc)
+		self.assertEqual(calls[0].kwargs["frozen_cutoff"], previous.baseline_cutoff)
+		self.assertEqual(calls[1].kwargs["frozen_cutoff"], "2026-12-25T23:59:59.999999")
+		self.assertEqual(doc.ledger_fingerprint, "saved-fingerprint")
+
+	def test_stale_or_missing_guard_blocks_until_count_cleared(self):
+		previous = self._doc()
+		with self.assertRaises(frappe.ValidationError):
+			self._validate(self._doc(previous=previous), fingerprint="changed")
+		previous.ledger_fingerprint = ""
+		with self.assertRaises(frappe.ValidationError):
+			self._validate(self._doc(previous=previous))
+		reset = self._doc(previous=previous, counted=0)
+		calls = self._validate(reset)
+		self.assertNotIn("frozen_cutoff", calls[0].kwargs)
+		self.assertIsNone(reset.ledger_fingerprint)
+
+	def test_counted_item_selection_cannot_change_without_reset(self):
+		previous = self._doc()
+		with self.assertRaises(frappe.ValidationError):
+			self._validate(self._doc(previous=previous, codes=("B",)))
