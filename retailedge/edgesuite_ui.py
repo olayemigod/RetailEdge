@@ -285,8 +285,8 @@ NAVIGATION_GROUPS: tuple[dict[str, Any], ...] = (
 			{"label": "Stock Transfers", "target_type": "DocType", "target": "Stock Entry", "icon": "repeat"},
 			{
 				"label": "Stock Count",
-				"target_type": "DocType",
-				"target": "Stock Reconciliation",
+				"target_type": "Page",
+				"target": "stock-count",
 				"icon": "clipboard",
 			},
 			{
@@ -839,7 +839,7 @@ QUICK_ACTIONS: tuple[dict[str, Any], ...] = (
 	{
 		"key": "adjust-stock",
 		"label": "Quick Adjustment",
-		"description": "Record a short physical count quickly. Use Stock Adjustment for larger counts.",
+		"description": "Record a direct stock adjustment. Use Stock Count for physical counting and approval evidence.",
 		"doctype": "Stock Reconciliation",
 		"icon": "clipboard",
 		"experience": "act",
@@ -1048,6 +1048,13 @@ def _can_open_target(item: dict[str, Any], *, target_cache=None, permission_cach
 			target, permission_cache
 		)
 	if target_type == "Page":
+		if target == "stock-count":
+			from retailedge.stock_count_access import COUNT, can_access
+
+			if not _quiet_boolean_probe(lambda: can_access(frappe.session.user)) or not _has_permission_cached(
+				COUNT, "read", permission_cache,
+			):
+				return False
 		if target == "cash-deposit-register":
 			from retailedge.cash_deposit_register import _register_access_mode
 

@@ -118,10 +118,10 @@ export default {
 		registerColumns() {
 			const cols = [field("name","Count"),field("as_at_date","As at Date"),field("company","Company"),field("branch","Branch"),field("warehouse","Warehouse"),
 				field("items_counted","Items Counted","Int"),field("variance_items","Items with Differences","Int"),field("action_status","Status","Data",{status:true})];
-			if (this.context.show_costs) cols.push(field("net_value","Net Variance Value"));
+			if (this.context.show_costs) cols.push(field("shortage","Shortage Value"),field("excess","Excess Value"),field("net_value","Net Variance Value"));
 			return cols;
 		},
-		registerRows() { return (this.register.rows || []).map(row => ({...row, net_value: this.money(row.net_variance_value,row.currency)})); },
+		registerRows() { return (this.register.rows || []).map(row => ({...row, shortage: this.money(row.shortage_value,row.currency),excess: this.money(row.excess_value,row.currency),net_value: this.money(row.net_variance_value,row.currency)})); },
 		itemColumns() { return [field("item_name","Item"),field("stock_uom","Stock Unit"),field("system_qty","System Quantity"),field("physical_qty","Physical Quantity"),field("variance_qty","Quantity Difference"),field("reason","Reason"),field("counted_by","Counted By"),field("counted_on","Counted On")]; },
 		displayItems() { return (this.draft?.items || []).map(row => ({...row, name: row.item_code, system_qty: this.quantity(row.system_qty),
 			physical_qty: Number(row.counted) ? this.quantity(row.physical_qty) : "—", variance_qty: Number(row.counted) ? this.quantity(row.variance_qty) : "—"})); },
@@ -196,7 +196,7 @@ export default {
 		async prepare(){if(this.busy||this.dirty||!window.confirm("Prepare a native stock reconciliation draft from these approved differences?"))return;this.busy=true;this.error="";try{await call("retailedge.stock_count_reconciliation.create_reconciliation_draft",{stock_count:this.draft.name});this.installDraft(await call(API+"get_count",{name:this.draft.name}));}catch(error){this.error=this.message(error,"Unable to prepare reconciliation.");}finally{this.busy=false;}},
 		async uploadEvidence(){
 			if(this.busy||this.dirty||!this.canEdit)return;const name=this.draft.name,modified=this.draft.modified;
-			try{if(!frappe.ui.FileUploader)await frappe.require("file_uploader.bundle.js");new frappe.ui.FileUploader({doctype:"RetailEdge Stock Count",docname:name,fieldname:"evidence",allow_multiple:false,make_attachments_public:false,on_success:async file=>{if(this.draft?.name!==name||this.dirty)return;await this.action("attach_evidence",{modified,file_url:file.file_url});}});}
+			try{if(!frappe.ui?.FileUploader)await new Promise((resolve,reject)=>{try{const pending=frappe.require("file_uploader.bundle.js",resolve);if(pending?.then)pending.then(resolve).catch(reject);}catch(error){reject(error);}});new frappe.ui.FileUploader({doctype:"RetailEdge Stock Count",docname:name,fieldname:"evidence",allow_multiple:false,make_attachments_public:false,on_success:async file=>{if(this.draft?.name!==name||this.dirty)return;await this.action("attach_evidence",{modified,file_url:file.file_url});}});}
 			catch(error){this.error=this.message(error,"Unable to open the count sheet uploader.");}
 		},
 		allowLeave(){return !this.busy&&(!this.dirty||window.confirm("Discard unsaved changes to this count?"));},

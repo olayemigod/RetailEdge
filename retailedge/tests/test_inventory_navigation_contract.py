@@ -28,6 +28,12 @@ class TestInventoryNavigationContract(unittest.TestCase):
 			"inventory-profitability",
 		)
 
+	def test_stock_count_reuses_existing_inventory_menu_slot(self):
+		items = [item for group in edgesuite_ui.NAVIGATION_GROUPS for item in group["items"] if item["label"] == "Stock Count"]
+		self.assertEqual(len(items), 1)
+		self.assertEqual(items[0]["target_type"], "Page")
+		self.assertEqual(items[0]["target"], "stock-count")
+
 
 if __name__ == "__main__":
 	unittest.main()

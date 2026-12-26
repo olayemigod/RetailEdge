@@ -267,6 +267,8 @@ def save_count(values, name: str = "", modified: str = ""):
 	for source in rows:
 		if not isinstance(source, dict) or not isinstance(source.get("item_code"), str):
 			frappe.throw(_("Enter valid item details."))
+		if source.get("counted") in (1, "1") and source.get("physical_qty") in (None, ""):
+			frappe.throw(_("Enter a physical quantity for every counted item."))
 		item = previous.get(source.get("item_code"))
 		row = {key: source.get(key) for key in ROW_INPUTS}
 		if item:
@@ -318,6 +320,8 @@ def attach_evidence(name: str, modified: str, file_url: str):
 	_assert_revision(doc, modified)
 	if cint(doc.docstatus) or not _permission("write", doc):
 		frappe.throw(_("You cannot change the count evidence."), frappe.PermissionError)
+	if not isinstance(file_url, str) or not file_url.startswith("/private/files/"):
+		frappe.throw(_("Select a private file attached to this count."), frappe.PermissionError)
 	file_name = frappe.db.get_value("File", {
 		"file_url": file_url, "attached_to_doctype": COUNT,
 		"attached_to_name": doc.name, "is_private": 1,
