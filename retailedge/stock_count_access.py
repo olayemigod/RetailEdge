@@ -1,0 +1,117 @@
+"""Native permission supplement for count evidence, not a permission grant."""
+
+from __future__ import annotations
+
+import frappe
+from frappe import _
+from frappe.model import get_permitted_fields
+from frappe.permissions import get_user_permissions
+from frappe.utils import cint
+
+from retailedge.cost_visibility import should_hide_cost_price
+from retailedge.operating_context import get_operational_branch_scope
+from retailedge.reporting_batches import iter_named_rows
+
+COUNT = "RetailEdge Stock Count"
+COUNT_ITEM = "RetailEdge Stock Count Item"
+ACCESS_ROLES = frozenset({"Stock User", "Stock Manager", "System Manager", "RetailEdgeAuditor"})
+# Parent list permissions do not enforce every child Link restriction. Until
+# item-restricted list/detail parity is qualified, deny those personas.
+_CHILD_RESTRICTIONS = frozenset({"Item", "Item Group", "Brand", "UOM", "User"})
+
+
+def can_access(user: str) -> bool:
+	if user == "Administrator":
+		return True
+	if not user or user == "Guest" or not ACCESS_ROLES.intersection(frappe.get_roles(user)):
+		return False
+	# A native timeline can expose raw Version diffs. Do not expose the count
+	# record at all to cost-hidden users until monetary history is isolated.
+	if should_hide_cost_price(user=user):
+		return False
+	if not frappe.has_permission("Stock Ledger Entry", "read", user=user, ignore_share_permissions=True):
+		return False
+	fields = set(get_permitted_fields("Stock Ledger Entry", user=user, permission_type="read"))
+	if not {"qty_after_transaction", "valuation_rate"}.issubset(fields):
+		return False
+	if not frappe.has_permission("Item", "read", user=user, ignore_share_permissions=True):
+		return False
+	restrictions = get_user_permissions(user)
+	return not any(restrictions.get(key) for key in _CHILD_RESTRICTIONS)
+
+
+def _readable_names(doctype: str, user: str, filters: dict | None = None) -> list[str]:
+	if not frappe.has_permission(doctype, "read", user=user, ignore_share_permissions=True):
+		return []
+	return [
+		row["name"]
+		for row in iter_named_rows(
+			lambda **kwargs: frappe.get_list(doctype, user=user, **kwargs),
+			filters=filters or {},
+			fields=["name"],
+		)
+		if frappe.has_permission(doctype, "read", doc=row["name"], user=user, ignore_share_permissions=True)
+	]
+
+
+def _scope_locations(company: str, user: str) -> dict[str, set[str]]:
+	if not company or not frappe.has_permission("Company", "read", doc=company, user=user,
+		ignore_share_permissions=True):
+		return {}
+	scope = get_operational_branch_scope(company, user=user)
+	if scope.get("restricted"):
+		branches = scope.get("allowed_branches") or []
+	else:
+		branches = _readable_names("Branch", user)
+	warehouses = set(_readable_names("Warehouse", user, {"company": company}))
+	# Existing evidence retains the branch recorded at the time of count.
+	# New writes additionally revalidate the current branch/warehouse binding.
+	return {branch: warehouses for branch in branches if branch and warehouses}
+
+
+def has_permission(doc, ptype=None, user=None, debug=False):
+	user = user or frappe.session.user
+	if user == "Administrator":
+		return True
+	if not can_access(user) or ptype in {"share", "delete", "cancel", "amend", "export", "print", "email"}:
+		return False
+	if not doc.get("company") or not doc.get("branch") or not doc.get("warehouse"):
+		return False
+	if doc.warehouse not in _scope_locations(doc.company, user).get(doc.branch, set()):
+		return False
+	if ptype in {"write", "submit"}:
+		# During native submit the incoming document has docstatus 1, while
+		# the persisted count is still a draft.
+		status = frappe.db.get_value(COUNT, doc.name, "docstatus") if doc.get("name") else None
+		if cint(status if status is not None else doc.get("docstatus")):
+			return False
+	return True
+
+
+def get_permission_query_conditions(user=None, doctype=None):
+	user = user or frappe.session.user
+	if user == "Administrator":
+		return ""
+	if not can_access(user):
+		return "1=0"
+	table = f"`tab{COUNT}`"
+	clauses = []
+	for company in _readable_names("Company", user):
+		for branch, warehouses in _scope_locations(company, user).items():
+			names = ", ".join(frappe.db.escape(name) for name in sorted(warehouses))
+			clauses.append(
+				f"({table}.`company` = {frappe.db.escape(company)} AND "
+				f"{table}.`branch` = {frappe.db.escape(branch)} AND {table}.`warehouse` IN ({names}))"
+			)
+	return "(" + " OR ".join(clauses) + ")" if clauses else "1=0"
+
+
+def get_child_permission_query_conditions(user=None, doctype=None):
+	# Direct child list APIs can inherit only parent DocType-level permissions.
+	# Ordinary users read child evidence through the governed parent document.
+	return "" if (user or frappe.session.user) == "Administrator" else "1=0"
+
+
+def reject_count_share(doc, method=None):
+	if doc.get("share_doctype") in {COUNT, COUNT_ITEM}:
+		frappe.throw(_("Stock Count access is governed by role and branch permissions; sharing is not available."))

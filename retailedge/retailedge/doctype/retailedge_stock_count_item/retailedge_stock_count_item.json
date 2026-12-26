@@ -1,0 +1,124 @@
+{
+ "doctype": "DocType",
+ "name": "RetailEdge Stock Count Item",
+ "module": "RetailEdge",
+ "owner": "Administrator",
+ "creation": "2026-12-26 00:00:00.000000",
+ "modified": "2026-12-26 00:00:00.000000",
+ "engine": "InnoDB",
+ "field_order": [
+  "item_code",
+  "item_name",
+  "stock_uom",
+  "system_qty",
+  "counted",
+  "physical_qty",
+  "variance_qty",
+  "reason",
+  "counted_by",
+  "counted_on",
+  "valuation_rate",
+  "variance_value"
+ ],
+ "fields": [
+  {
+   "fieldname": "item_code",
+   "fieldtype": "Link",
+   "label": "Item",
+   "options": "Item",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "item_name",
+   "fieldtype": "Data",
+   "label": "Item Name",
+   "read_only": 1,
+   "no_copy": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "stock_uom",
+   "fieldtype": "Link",
+   "label": "Stock Unit",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "UOM",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "system_qty",
+   "fieldtype": "Float",
+   "label": "System Quantity",
+   "read_only": 1,
+   "no_copy": 1,
+   "precision": "9",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "counted",
+   "fieldtype": "Check",
+   "label": "Counted",
+   "default": "0",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "physical_qty",
+   "fieldtype": "Float",
+   "label": "Physical Quantity",
+   "precision": "9",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "variance_qty",
+   "fieldtype": "Float",
+   "label": "Quantity Difference",
+   "read_only": 1,
+   "no_copy": 1,
+   "precision": "9",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "reason",
+   "fieldtype": "Small Text",
+   "label": "Reason for Difference"
+  },
+  {
+   "fieldname": "counted_by",
+   "fieldtype": "Link",
+   "label": "Counted By",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "User"
+  },
+  {
+   "fieldname": "counted_on",
+   "fieldtype": "Datetime",
+   "label": "Counted On",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "valuation_rate",
+   "fieldtype": "Currency",
+   "label": "Valuation Rate",
+   "read_only": 1,
+   "no_copy": 1,
+   "permlevel": 1,
+   "options": "Company:company:default_currency"
+  },
+  {
+   "fieldname": "variance_value",
+   "fieldtype": "Currency",
+   "label": "Variance Value",
+   "read_only": 1,
+   "no_copy": 1,
+   "permlevel": 1
+  }
+ ],
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "istable": 1,
+ "editable_grid": 1
+}

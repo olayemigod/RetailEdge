@@ -183,6 +183,7 @@ jinja = {
 # Document Events
 # ---------------
 doc_events = {
+	"DocShare": {"validate": "retailedge.stock_count_access.reject_count_share"},
 	"Bank Account": {
 		"validate": "retailedge.bank_account_policy.validate_bank_account_branch",
 	},
@@ -275,6 +276,8 @@ boot_session = "retailedge.boot.boot_session"
 # Permission scope
 # ------------------------------
 permission_query_conditions = {
+	"RetailEdge Stock Count": "retailedge.stock_count_access.get_permission_query_conditions",
+	"RetailEdge Stock Count Item": "retailedge.stock_count_access.get_child_permission_query_conditions",
 	"Price List": "retailedge.pricing_promotions_workspace.get_price_list_permission_query_conditions",
 	"Item Price": "retailedge.pricing_promotions_workspace.get_item_price_permission_query_conditions",
 	"RetailEdge Action Follow Up": "retailedge.action_follow_up.get_permission_query_conditions",
@@ -296,6 +299,7 @@ permission_query_conditions = {
 	"Stock Reconciliation": "retailedge.transaction_read_scope.get_stock_reconciliation_permission_query_conditions",
 }
 has_permission = {
+	"RetailEdge Stock Count": "retailedge.stock_count_access.has_permission",
 	"Price List": "retailedge.pricing_promotions_workspace.has_price_list_permission",
 	"Item Price": "retailedge.pricing_promotions_workspace.has_item_price_permission",
 	"RetailEdge Action Follow Up": "retailedge.action_follow_up.has_permission",

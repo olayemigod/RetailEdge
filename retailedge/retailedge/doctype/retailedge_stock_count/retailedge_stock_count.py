@@ -1,0 +1,91 @@
+from __future__ import annotations
+
+import frappe
+from frappe import _
+from frappe.model.document import Document
+from frappe.utils import now_datetime
+
+from retailedge.stock_count_access import COUNT, can_access
+from retailedge.stock_count_baseline import read_count_baseline
+from retailedge.stock_count_evidence import apply_draft_evidence
+from retailedge.stock_count_movement_guard import assert_unchanged, read_ledger_guard
+from retailedge.stock_count_review import approve_saved_count
+
+
+class RetailEdgeStockCount(Document):
+	def validate(self):
+		previous = self.get_doc_before_save()
+		if not can_access(frappe.session.user):
+			frappe.throw(_("You do not have access to this Stock Count."), frappe.PermissionError)
+		if previous and not frappe.has_permission(COUNT, "write", doc=previous, ignore_share_permissions=True):
+			frappe.throw(_("You do not have permission to edit this Stock Count."), frappe.PermissionError)
+		self.approved_by = None
+		self.approved_on = None
+		same_context = previous and all(
+			str(previous.get(field)) == str(self.get(field))
+			for field in ("company", "branch", "warehouse", "as_at_date")
+		)
+		if previous and not same_context and any(row.counted for row in self.get("items") or []):
+			frappe.throw(_("Clear physical counts before changing Company, Branch, Warehouse or As at Date."))
+		rows = self.get("items") or []
+		counting = any(row.counted for row in rows)
+		previous_counted = previous and any(row.counted for row in previous.get("items") or [])
+		freeze = bool(counting and previous_counted)
+		codes = [row.item_code for row in rows]
+		if freeze:
+			old_codes = {row.item_code for row in previous.get("items") or []}
+			if not same_context or set(codes) != old_codes:
+				frappe.throw(_("Clear physical counts before changing the selected items or count scope."))
+			if not previous.get("baseline_cutoff"):
+				frappe.throw(_("Clear physical counts to establish a new stock balance cutoff."))
+		baseline_args = {
+			"company": self.company,
+			"branch": self.branch,
+			"warehouse": self.warehouse,
+			"as_at_date": self.as_at_date,
+			"item_codes": codes,
+		}
+		if freeze:
+			baseline_args["frozen_cutoff"] = previous.baseline_cutoff
+		snapshot = read_count_baseline(**baseline_args)
+		if counting:
+			guard = read_ledger_guard(snapshot)
+			if freeze:
+				assert_unchanged(previous.get("ledger_fingerprint"), guard)
+			# Check native balance and ledger state again at the identical cutoff.
+			# This is an evidence check, not a stock-posting concurrency lock.
+			baseline_args["frozen_cutoff"] = snapshot["cutoff"]
+			confirmed = read_count_baseline(**baseline_args)
+			if snapshot != confirmed:
+				frappe.throw(_("The stock balance changed while saving. Please retry the count."))
+			assert_unchanged(guard["fingerprint"], read_ledger_guard(confirmed))
+			self.ledger_fingerprint = guard["fingerprint"]
+			self.later_movements = int(guard["later_movements"])
+		else:
+			self.ledger_fingerprint = None
+			self.later_movements = 0
+		apply_draft_evidence(self, snapshot=snapshot)
+		old_rows = {row.item_code: row for row in previous.get("items") or []} if same_context else {}
+		for row in self.get("items") or []:
+			old = old_rows.get(row.item_code)
+			if not row.counted:
+				row.counted_by = None
+				row.counted_on = None
+			elif old and old.counted and old.physical_qty == row.physical_qty:
+				row.counted_by = old.counted_by
+				row.counted_on = old.counted_on
+			else:
+				row.counted_by = frappe.session.user
+				row.counted_on = now_datetime()
+
+	def before_submit(self):
+		approve_saved_count(self, self.get_doc_before_save())
+
+	def before_cancel(self):
+		frappe.throw(_("Approved Stock Count evidence cannot be cancelled. Record a new count if needed."))
+
+	def before_update_after_submit(self):
+		frappe.throw(_("Approved Stock Count evidence cannot be changed."))
+
+	def on_trash(self):
+		frappe.throw(_("Stock Count evidence cannot be deleted."))
