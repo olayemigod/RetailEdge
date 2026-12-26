@@ -19,14 +19,11 @@
   "items",
   "items_counted",
   "variance_items",
-  "cost_available",
-  "shortage_value",
-  "excess_value",
-  "net_variance_value",
   "notes",
   "evidence",
   "approved_by",
-  "approved_on"
+  "approved_on",
+  "quantity_only"
  ],
  "fields": [
   {
@@ -126,41 +123,6 @@
    "no_copy": 1
   },
   {
-   "fieldname": "cost_available",
-   "fieldtype": "Check",
-   "label": "Variance Value Available",
-   "read_only": 1,
-   "no_copy": 1,
-   "permlevel": 1
-  },
-  {
-   "fieldname": "shortage_value",
-   "fieldtype": "Currency",
-   "label": "Shortage Value",
-   "read_only": 1,
-   "no_copy": 1,
-   "permlevel": 1,
-   "options": "currency"
-  },
-  {
-   "fieldname": "excess_value",
-   "fieldtype": "Currency",
-   "label": "Excess Value",
-   "read_only": 1,
-   "no_copy": 1,
-   "permlevel": 1,
-   "options": "currency"
-  },
-  {
-   "fieldname": "net_variance_value",
-   "fieldtype": "Currency",
-   "label": "Net Variance Value",
-   "read_only": 1,
-   "no_copy": 1,
-   "permlevel": 1,
-   "options": "currency"
-  },
-  {
    "fieldname": "notes",
    "fieldtype": "Small Text",
    "label": "Count Notes"
@@ -184,6 +146,15 @@
    "label": "Approved On",
    "read_only": 1,
    "no_copy": 1
+  },
+  {
+   "fieldname": "quantity_only",
+   "fieldtype": "Check",
+   "label": "Quantity Evidence",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1,
+   "default": "0"
   }
  ],
  "permissions": [

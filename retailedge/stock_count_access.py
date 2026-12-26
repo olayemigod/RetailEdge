@@ -14,6 +14,7 @@ from retailedge.reporting_batches import iter_named_rows
 
 COUNT = "RetailEdge Stock Count"
 COUNT_ITEM = "RetailEdge Stock Count Item"
+COUNT_VALUATION = "RetailEdge Stock Count Valuation"
 ACCESS_ROLES = frozenset({"Stock User", "Stock Manager", "System Manager", "RetailEdgeAuditor"})
 # Parent list permissions do not enforce every child Link restriction. Until
 # item-restricted list/detail parity is qualified, deny those personas.
@@ -25,19 +26,23 @@ def can_access(user: str) -> bool:
 		return True
 	if not user or user == "Guest" or not ACCESS_ROLES.intersection(frappe.get_roles(user)):
 		return False
-	# A native timeline can expose raw Version diffs. Do not expose the count
-	# record at all to cost-hidden users until monetary history is isolated.
-	if should_hide_cost_price(user=user):
-		return False
 	if not frappe.has_permission("Stock Ledger Entry", "read", user=user, ignore_share_permissions=True):
 		return False
 	fields = set(get_permitted_fields("Stock Ledger Entry", user=user, permission_type="read"))
-	if not {"qty_after_transaction", "valuation_rate"}.issubset(fields):
+	if "qty_after_transaction" not in fields:
 		return False
 	if not frappe.has_permission("Item", "read", user=user, ignore_share_permissions=True):
 		return False
 	restrictions = get_user_permissions(user)
 	return not any(restrictions.get(key) for key in _CHILD_RESTRICTIONS)
+
+
+def can_view_valuation(user: str) -> bool:
+	return (
+		can_access(user)
+		and not should_hide_cost_price(user=user)
+		and "valuation_rate" in get_permitted_fields("Stock Ledger Entry", user=user, permission_type="read")
+	)
 
 
 def _readable_names(doctype: str, user: str, filters: dict | None = None) -> list[str]:
@@ -73,7 +78,12 @@ def has_permission(doc, ptype=None, user=None, debug=False):
 	user = user or frappe.session.user
 	if user == "Administrator":
 		return True
+	if ptype == "submit" and not can_view_valuation(user):
+		return False
 	if not can_access(user) or ptype in {"share", "delete", "cancel", "amend", "export", "print", "email"}:
+		return False
+	# Older development-only records may have monetary Version history.
+	if ptype != "create" and not can_view_valuation(user) and not cint(doc.get("quantity_only")):
 		return False
 	if not doc.get("company") or not doc.get("branch") or not doc.get("warehouse"):
 		return False
@@ -103,7 +113,12 @@ def get_permission_query_conditions(user=None, doctype=None):
 				f"({table}.`company` = {frappe.db.escape(company)} AND "
 				f"{table}.`branch` = {frappe.db.escape(branch)} AND {table}.`warehouse` IN ({names}))"
 			)
-	return "(" + " OR ".join(clauses) + ")" if clauses else "1=0"
+	if not clauses:
+		return "1=0"
+	condition = "(" + " OR ".join(clauses) + ")"
+	if not can_view_valuation(user):
+		condition += f" AND {table}.`quantity_only` = 1"
+	return condition
 
 
 def get_child_permission_query_conditions(user=None, doctype=None):
@@ -113,5 +128,5 @@ def get_child_permission_query_conditions(user=None, doctype=None):
 
 
 def reject_count_share(doc, method=None):
-	if doc.get("share_doctype") in {COUNT, COUNT_ITEM}:
+	if doc.get("share_doctype") in {COUNT, COUNT_ITEM, COUNT_VALUATION}:
 		frappe.throw(_("Stock Count access is governed by role and branch permissions; sharing is not available."))

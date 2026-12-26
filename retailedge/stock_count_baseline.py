@@ -51,6 +51,7 @@ def _require_read(doctype: str, name: str | None = None) -> None:
 def read_count_baseline(
 	*, company: str, branch: str, warehouse: str, as_at_date: date | str, item_codes: Sequence[str],
 	frozen_cutoff: datetime | str | None = None,
+	include_costs: bool = True,
 ) -> dict:
 	"""Read selected ordinary items at one cutoff; not an RPC or posting API.
 
@@ -90,7 +91,7 @@ def read_count_baseline(
 	ledger_fields = set(get_permitted_fields("Stock Ledger Entry", user=user, permission_type="read"))
 	if "qty_after_transaction" not in ledger_fields:
 		frappe.throw(_("You do not have permission to view stock quantities."), frappe.PermissionError)
-	show_costs = "valuation_rate" in ledger_fields and not should_hide_cost_price(user=user)
+	show_costs = include_costs and "valuation_rate" in ledger_fields and not should_hide_cost_price(user=user)
 	if get_inventory_dimensions():
 		frappe.throw(_("Stock Count for configured inventory dimensions is not yet supported."))
 

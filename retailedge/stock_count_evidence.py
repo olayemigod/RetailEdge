@@ -38,15 +38,12 @@ def apply_draft_evidence(doc, *, snapshot=None):
 	if snapshot is None:
 		snapshot = read_count_baseline(
 			company=doc.company, branch=doc.branch, warehouse=doc.warehouse,
-			as_at_date=doc.as_at_date, item_codes=[row.item_code for row in rows],
+			as_at_date=doc.as_at_date, item_codes=[row.item_code for row in rows], include_costs=False,
 		)
 	doc.baseline_cutoff = snapshot["cutoff"]
 	doc.currency = frappe.db.get_value("Company", doc.company, "default_currency")
 	sources = {row["item_code"]: row for row in snapshot["items"]}
 	counted_items = variance_items = 0
-	shortage = excess = 0.0
-	cost_available = bool(snapshot["show_costs"])
-	amount_precision = _precision(doc, "net_variance_value", 2)
 	for row in rows:
 		source = sources[row.item_code]
 		if row.get("counted") not in (0, 1, None, "0", "1"):
@@ -72,23 +69,16 @@ def apply_draft_evidence(doc, *, snapshot=None):
 		row.stock_uom = source["stock_uom"]
 		row.system_qty = flt(source["system_qty"], precision)
 		row.variance_qty = flt(row.physical_qty - row.system_qty, precision) if counted else 0
-		row.valuation_rate = source.get("valuation_rate") if snapshot["show_costs"] else None
-		row.variance_value = None
+		if isinstance(row, dict):
+			row.pop("valuation_rate", None)
+			row.pop("variance_value", None)
 		if counted:
 			counted_items += 1
 			variance_items += int(bool(row.variance_qty))
-			# A missing or zero rate on a discrepancy is not evidence of zero cost.
-			if row.variance_qty and (row.valuation_rate is None or row.valuation_rate <= 0):
-				cost_available = False
-			elif row.valuation_rate is not None:
-				row.variance_value = flt(row.variance_qty * row.valuation_rate, amount_precision)
-				shortage += max(0, -row.variance_value)
-				excess += max(0, row.variance_value)
 
 	doc.items_counted = counted_items
 	doc.variance_items = variance_items
-	doc.cost_available = int(cost_available)
-	doc.shortage_value = flt(shortage, amount_precision) if cost_available else None
-	doc.excess_value = flt(excess, amount_precision) if cost_available else None
-	doc.net_variance_value = flt(excess - shortage, amount_precision) if cost_available else None
+	if isinstance(doc, dict):
+		for field in ("cost_available", "shortage_value", "excess_value", "net_variance_value"):
+			doc.pop(field, None)
 	doc.count_status = "Ready for Review" if rows and counted_items == len(rows) else "Counting"

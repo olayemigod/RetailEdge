@@ -3,13 +3,14 @@ from __future__ import annotations
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import now_datetime
+from frappe.utils import cint, now_datetime
 
-from retailedge.stock_count_access import COUNT, can_access
+from retailedge.stock_count_access import COUNT, can_access, can_view_valuation
 from retailedge.stock_count_baseline import read_count_baseline
 from retailedge.stock_count_evidence import apply_draft_evidence
 from retailedge.stock_count_movement_guard import assert_unchanged, read_ledger_guard
 from retailedge.stock_count_review import approve_saved_count
+from retailedge.stock_count_valuation import COUNT_VALUATION, calculate_valuation, persist_approved_valuation
 
 
 class RetailEdgeStockCount(Document):
@@ -19,6 +20,9 @@ class RetailEdgeStockCount(Document):
 			frappe.throw(_("You do not have access to this Stock Count."), frappe.PermissionError)
 		if previous and not frappe.has_permission(COUNT, "write", doc=previous, ignore_share_permissions=True):
 			frappe.throw(_("You do not have permission to edit this Stock Count."), frappe.PermissionError)
+		if previous and not cint(previous.get("quantity_only")):
+			frappe.throw(_("Record a new Stock Count to preserve the original evidence."))
+		self.quantity_only = 1
 		self.approved_by = None
 		self.approved_on = None
 		same_context = previous and all(
@@ -44,6 +48,7 @@ class RetailEdgeStockCount(Document):
 			"warehouse": self.warehouse,
 			"as_at_date": self.as_at_date,
 			"item_codes": codes,
+			"include_costs": False,
 		}
 		if freeze:
 			baseline_args["frozen_cutoff"] = previous.baseline_cutoff
@@ -79,7 +84,22 @@ class RetailEdgeStockCount(Document):
 				row.counted_on = now_datetime()
 
 	def before_submit(self):
-		approve_saved_count(self, self.get_doc_before_save())
+		if not can_view_valuation(frappe.session.user):
+			frappe.throw(_("You do not have permission to review stock valuation."), frappe.PermissionError)
+		snapshot = read_count_baseline(
+			company=self.company, branch=self.branch, warehouse=self.warehouse,
+			as_at_date=self.as_at_date, item_codes=[row.item_code for row in self.get("items")],
+			frozen_cutoff=self.baseline_cutoff, include_costs=True,
+		)
+		assert_unchanged(self.ledger_fingerprint, read_ledger_guard(snapshot))
+		precision = frappe.new_doc(COUNT_VALUATION)
+		precision.currency = self.currency
+		valuation = calculate_valuation(self, snapshot, currency_precision=precision.precision("net_variance_value"))
+		approve_saved_count(self, self.get_doc_before_save(), valuation_available=valuation["cost_available"])
+		self.flags.stock_count_approved_valuation = valuation
+
+	def on_submit(self):
+		persist_approved_valuation(self, self.flags.stock_count_approved_valuation)
 
 	def before_cancel(self):
 		frappe.throw(_("Approved Stock Count evidence cannot be cancelled. Record a new count if needed."))

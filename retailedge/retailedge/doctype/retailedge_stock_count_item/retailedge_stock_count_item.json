@@ -16,9 +16,7 @@
   "variance_qty",
   "reason",
   "counted_by",
-  "counted_on",
-  "valuation_rate",
-  "variance_value"
+  "counted_on"
  ],
  "fields": [
   {
@@ -97,23 +95,6 @@
    "label": "Counted On",
    "read_only": 1,
    "no_copy": 1
-  },
-  {
-   "fieldname": "valuation_rate",
-   "fieldtype": "Currency",
-   "label": "Valuation Rate",
-   "read_only": 1,
-   "no_copy": 1,
-   "permlevel": 1,
-   "options": "Company:company:default_currency"
-  },
-  {
-   "fieldname": "variance_value",
-   "fieldtype": "Currency",
-   "label": "Variance Value",
-   "read_only": 1,
-   "no_copy": 1,
-   "permlevel": 1
   }
  ],
  "permissions": [],
