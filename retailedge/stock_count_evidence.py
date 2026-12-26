@@ -28,17 +28,18 @@ def _precision(doc, fieldname, fallback):
 	return precision(fieldname) if callable(precision) else fallback
 
 
-def apply_draft_evidence(doc):
+def apply_draft_evidence(doc, *, snapshot=None):
 	"""Refresh a draft preview at the server cutoff, never trust derived fields.
 
-	Draft snapshots are provisional and may change on save. Submission stays
+	The caller may supply an internally authorized frozen snapshot. Submission stays
 	disabled until movement/reposting checks and approval are implemented.
 	"""
 	rows = doc.get("items") or []
-	snapshot = read_count_baseline(
-		company=doc.company, branch=doc.branch, warehouse=doc.warehouse,
-		as_at_date=doc.as_at_date, item_codes=[row.item_code for row in rows],
-	)
+	if snapshot is None:
+		snapshot = read_count_baseline(
+			company=doc.company, branch=doc.branch, warehouse=doc.warehouse,
+			as_at_date=doc.as_at_date, item_codes=[row.item_code for row in rows],
+		)
 	doc.baseline_cutoff = snapshot["cutoff"]
 	doc.currency = frappe.db.get_value("Company", doc.company, "default_currency")
 	sources = {row["item_code"]: row for row in snapshot["items"]}

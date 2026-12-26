@@ -12,6 +12,8 @@
   "warehouse",
   "as_at_date",
   "baseline_cutoff",
+  "ledger_fingerprint",
+  "later_movements",
   "count_status",
   "currency",
   "items",
@@ -64,6 +66,22 @@
    "fieldname": "baseline_cutoff",
    "fieldtype": "Datetime",
    "label": "Stock Balance Cutoff",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "ledger_fingerprint",
+   "fieldtype": "Data",
+   "label": "Stock Movement Fingerprint",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1,
+   "permlevel": 1
+  },
+  {
+   "fieldname": "later_movements",
+   "fieldtype": "Check",
+   "label": "Stock Movements After Count Date",
    "read_only": 1,
    "no_copy": 1
   },

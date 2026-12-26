@@ -10,7 +10,7 @@ from erpnext.stock.doctype.inventory_dimension.inventory_dimension import get_in
 from erpnext.stock.utils import get_stock_balance
 from frappe import _
 from frappe.model import get_permitted_fields
-from frappe.utils import cint, now_datetime
+from frappe.utils import cint, get_datetime, now_datetime
 
 from retailedge.cost_visibility import should_hide_cost_price
 from retailedge.guided_entry_context import (
@@ -50,6 +50,7 @@ def _require_read(doctype: str, name: str | None = None) -> None:
 
 def read_count_baseline(
 	*, company: str, branch: str, warehouse: str, as_at_date: date | str, item_codes: Sequence[str],
+	frozen_cutoff: datetime | str | None = None,
 ) -> dict:
 	"""Read selected ordinary items at one cutoff; not an RPC or posting API.
 
@@ -58,6 +59,11 @@ def read_count_baseline(
 	inventory, resolve serial/batch/dimension identities, or authorize adjustment.
 	"""
 	cutoff = resolve_count_cutoff(as_at_date)
+	if frozen_cutoff is not None:
+		stored_cutoff = get_datetime(frozen_cutoff)
+		if stored_cutoff.date() != cutoff.date() or stored_cutoff > cutoff:
+			frappe.throw(_("The saved stock balance cutoff is invalid. Clear the count and start again."))
+		cutoff = stored_cutoff
 	if not all(isinstance(v, str) and v.strip() for v in (company, branch, warehouse)):
 		frappe.throw(_("Company, Branch and Warehouse are required."))
 	company, branch, warehouse = company.strip(), branch.strip(), warehouse.strip()
