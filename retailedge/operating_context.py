@@ -130,6 +130,15 @@ def preview_operating_context(company: str, branch: str) -> dict[str, Any]:
 	return _build_context(company=company, branch=branch, user=user, source="preview")
 
 
+def _shared_branch_selection(product, **kwargs):
+	providers = frappe.get_hooks("processedge_branch_selection_providers", default=[])
+	if not providers:
+		return lambda: None
+	if len(providers) != 1:
+		frappe.throw(_("Shared branch configuration is ambiguous."), frappe.PermissionError)
+	return frappe.get_attr(providers[0])(product, **kwargs)
+
+
 @frappe.whitelist()
 def switch_operating_context(company: str, branch: str) -> dict[str, Any]:
 	"""Switch the user's operating context after server-side validation."""
@@ -149,8 +158,10 @@ def switch_operating_context(company: str, branch: str) -> dict[str, Any]:
 		user=user,
 		source="session",
 	)
+	shared_record = _shared_branch_selection("retailedge", company=validated["company"], branch=validated["branch"])
 	_write_session_context(context)
 	_write_cached_context(context, user=user)
+	shared_record()
 	return context
 
 
@@ -171,8 +182,10 @@ def switch_company_wide_context(company: str) -> dict[str, Any]:
 		source="session",
 		company_wide=True,
 	)
+	shared_record = _shared_branch_selection("retailedge", clear=True)
 	_write_session_context(context)
 	_write_cached_context(context, user=user)
+	shared_record()
 	return context
 
 
@@ -186,8 +199,10 @@ def clear_operating_context() -> dict[str, Any]:
 		branch=_clean(fallback.get("branch")),
 		user=user,
 	)
+	shared_record = _shared_branch_selection("retailedge", clear=True)
 	_clear_session_context()
 	_clear_cached_context(user=user)
+	shared_record()
 	return fallback
 
 
@@ -775,6 +790,27 @@ def _allowed_branches(*, company: str, user: str) -> list[str]:
 		permission_visible = [branch for branch in permission_visible if branch in configured_branches]
 	elif has_any_setup:
 		permission_visible = []
+
+	# Keep option discovery consistent with validate_operating_branch.
+	# A globally visible Branch can still belong to another Company.
+	if permission_visible:
+		mappings = frappe.get_all(
+			"RetailEdge Branch Profile",
+			filters={"branch": ["in", permission_visible], "enabled": 1},
+			fields=["branch", "company"],
+			limit_page_length=0,
+		)
+		companies_by_branch = {}
+		for row in mappings:
+			mapped_branch = _clean(row.get("branch"))
+			mapped_company = _clean(row.get("company"))
+			if mapped_branch and mapped_company:
+				companies_by_branch.setdefault(mapped_branch, set()).add(mapped_company)
+		permission_visible = [
+			branch for branch in permission_visible
+			if not companies_by_branch.get(branch)
+			or companies_by_branch[branch] == {company}
+		]
 
 	if global_access:
 		return permission_visible
