@@ -1,0 +1,131 @@
+"""Pinned-runtime integration checks for count evidence and native draft handoff."""
+
+from __future__ import annotations
+
+from unittest.mock import patch
+from uuid import uuid4
+
+import frappe
+from erpnext.stock.doctype.stock_entry.stock_entry_utils import make_stock_entry
+from frappe.tests import IntegrationTestCase
+from frappe.utils import nowdate
+
+from retailedge import stock_count_reconciliation as service
+from retailedge.branch_context import BRANCH_FIELD_CANDIDATES, get_first_existing_field
+from retailedge.stock_count_access import COUNT, COUNT_VALUATION
+from retailedge.stock_count_valuation import get_approved_valuation
+from retailedge.tests import test_qa_runtime_supplier_stock_acceptance as stock_fixture
+from retailedge.tests.test_persona_effective_permissions import _ensure_permission_user
+from retailedge.tests.upgrade_validation_fixture import (
+	COMPANY,
+	ITEM_GROUP,
+	_ensure_company,
+	_ensure_fiscal_year,
+	_ensure_transaction_masters,
+)
+
+
+class TestStockCountNativeHandoff(IntegrationTestCase):
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		cls.original_user = frappe.session.user
+		frappe.set_user("Administrator")
+		_ensure_company()
+		_ensure_fiscal_year(COMPANY)
+		_ensure_transaction_masters()
+		stock_fixture.TestQARuntimeSupplierStockAcceptance._ensure_stock_entry_type()
+		suffix = uuid4().hex[:8]
+		cls.branch = frappe.get_doc({"doctype": "Branch", "branch": f"Count QA {suffix}"}).insert().name
+		warehouse = frappe.new_doc("Warehouse")
+		warehouse.warehouse_name = f"Count QA {suffix}"
+		warehouse.company = COMPANY
+		warehouse.is_group = 0
+		warehouse.parent_warehouse = frappe.db.get_value(
+			"Warehouse", {"company": COMPANY, "is_group": 1, "parent_warehouse": ["in", ["", None]]}, "name",
+		) or frappe.db.get_value("Warehouse", {"company": COMPANY, "is_group": 1}, "name")
+		branch_field = get_first_existing_field("Warehouse", BRANCH_FIELD_CANDIDATES)
+		if branch_field:
+			warehouse.set(branch_field, cls.branch)
+		warehouse.insert()
+		cls.warehouse = warehouse.name
+		frappe.get_doc({
+			"doctype": "RetailEdge Branch Profile", "profile_name": f"Count QA {suffix}",
+			"company": COMPANY, "branch": cls.branch, "enabled": 1,
+			"default_warehouse": cls.warehouse,
+		}).insert()
+		cls.reviewer = f"stock-count-reviewer-{suffix}@example.invalid"
+		_ensure_permission_user(cls.reviewer, "Stock Count Reviewer", ("System Manager", "Stock User", "Stock Manager"))
+
+	@classmethod
+	def tearDownClass(cls):
+		frappe.set_user(cls.original_user)
+		super().tearDownClass()
+
+	def setUp(self):
+		super().setUp()
+		frappe.set_user("Administrator")
+		self.item = frappe.get_doc({
+			"doctype": "Item", "item_code": f"COUNT-QA-{uuid4().hex[:10]}",
+			"item_name": "Stock Count QA Item", "item_group": ITEM_GROUP,
+			"stock_uom": "Nos", "is_stock_item": 1,
+		}).insert().name
+		make_stock_entry(
+			item_code=self.item, to_warehouse=self.warehouse, qty=5,
+			rate=100, company=COMPANY,
+		)
+
+	def tearDown(self):
+		frappe.set_user("Administrator")
+		super().tearDown()
+
+	def _count_and_approve(self, qty):
+		# Pin the active Company selection only; leave the native document,
+		# stock ledger, branch setup, permissions and approval hooks real.
+		with patch("retailedge.guided_entry_context.get_operating_context", return_value={"company": COMPANY}):
+			count = frappe.get_doc({
+				"doctype": COUNT, "company": COMPANY, "branch": self.branch,
+				"warehouse": self.warehouse, "as_at_date": nowdate(),
+				"items": [{"item_code": self.item, "counted": 1, "physical_qty": qty,
+					"reason": "Physical shortage" if qty != 5 else ""}],
+			}).insert()
+			self.assertEqual(count.get("items")[0].system_qty, 5)
+			self.assertEqual(count.get("items")[0].counted_by, "Administrator")
+			self.assertEqual(count.count_status, "Ready for Review")
+			frappe.set_user(self.reviewer)
+			count = frappe.get_doc(COUNT, count.name)
+			count.submit()
+			self.assertEqual(count.approved_by, self.reviewer)
+			return count
+
+	def test_balanced_count_retains_valuation_and_no_reconciliation(self):
+		count = self._count_and_approve(5)
+		self.assertEqual(count.count_status, "Balanced")
+		self.assertTrue(frappe.db.exists(COUNT_VALUATION, {"stock_count": count.name}))
+		self.assertEqual(get_approved_valuation(count.name)["net_variance_value"], 0)
+		with self.assertRaises(frappe.ValidationError):
+			service.create_reconciliation_draft(count.name)
+		self.assertFalse(frappe.db.exists(service.HANDOFF, {"stock_count": count.name}))
+
+	def test_discrepancy_creates_one_native_draft_without_posting(self):
+		count = self._count_and_approve(3)
+		self.assertEqual(count.count_status, "Awaiting Reconciliation")
+		self.assertEqual(get_approved_valuation(count.name)["net_variance_value"], -200)
+		with patch("retailedge.guided_entry_context.get_operating_context", return_value={"company": COMPANY}):
+			first = service.create_reconciliation_draft(count.name)
+			second = service.create_reconciliation_draft(count.name)
+			self.assertEqual(first["name"], second["name"])
+			self.assertTrue(second["existing"])
+			draft = frappe.get_doc(service.NATIVE, first["name"])
+			self.assertEqual(draft.docstatus, 0)
+			self.assertEqual(draft.get("items")[0].qty, 3)
+			self.assertEqual(draft.get("items")[0].current_qty, 5)
+			self.assertEqual(draft.get("items")[0].warehouse, self.warehouse)
+			self.assertEqual(frappe.db.count(service.HANDOFF, {"stock_count": count.name}), 1)
+			with self.assertRaises(frappe.ValidationError):
+				draft.submit()
+			self.assertEqual(frappe.db.get_value(service.NATIVE, draft.name, "docstatus"), 0)
+			for doctype in ("Stock Ledger Entry", "GL Entry"):
+				self.assertFalse(frappe.db.exists(doctype, {
+					"voucher_type": service.NATIVE, "voucher_no": draft.name,
+				}))
