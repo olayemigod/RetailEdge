@@ -22,8 +22,11 @@ def get_recount(name, *, lock=False):
 
 
 def assert_not_superseded(name, *, lock=False):
-	if get_recount(name, lock=lock):
-		frappe.throw(_("This count was replaced by a recount. Open the replacement count."))
+	closure = get_recount(name, lock=lock)
+	if closure:
+		if closure.replacement_count:
+			frappe.throw(_("This count was replaced by a recount. Open the replacement count."))
+		frappe.throw(_("This Stock Count was abandoned and cannot be changed."))
 
 
 def is_replacement(name):
@@ -50,13 +53,11 @@ def _native_status(name, *, lock=False):
 	return cint(status) if status is not None else -1
 
 
-def can_start_recount(doc, *, lock=False):
+def can_close_count(doc, *, lock=False):
 	if not doc.get("quantity_only") or not doc.get("items") or get_recount(doc.name, lock=lock):
 		return False
 	user = frappe.session.user
 	if not frappe.has_permission(COUNT, "read", doc=doc, ignore_share_permissions=True):
-		return False
-	if not frappe.has_permission(COUNT, "create", ignore_share_permissions=True):
 		return False
 	if cint(doc.docstatus) == 0:
 		return bool(frappe.has_permission(COUNT, "write", doc=doc, ignore_share_permissions=True))
@@ -67,16 +68,47 @@ def can_start_recount(doc, *, lock=False):
 	return _native_status(doc.name, lock=lock) in (None, 0, 2)
 
 
+def can_start_recount(doc, *, lock=False):
+	return can_close_count(doc, lock=lock) and bool(
+		frappe.has_permission(COUNT, "create", ignore_share_permissions=True)
+	)
+
+
+def _validate_reason(reason):
+	if not isinstance(reason, str) or not reason.strip() or len(reason.strip()) > 1000:
+		frappe.throw(_("Enter a reason (up to 1000 characters)."))
+	return reason.strip()
+
+
+def abandon_count(doc, reason):
+	"""Retain original evidence without creating another count or posting stock."""
+	reason = _validate_reason(reason)
+	existing = get_recount(doc.name, lock=True)
+	if existing:
+		if existing.replacement_count:
+			frappe.throw(_("This count already has a replacement."))
+		return doc
+	if not can_close_count(doc, lock=True):
+		frappe.throw(_("You cannot abandon this count. A posted reconciliation must be cancelled first."), frappe.PermissionError)
+	frappe.get_doc({
+		"doctype": RECOUNT, "stock_count": doc.name,
+		"reason": reason, "requested_by": frappe.session.user,
+		"requested_on": frappe.utils.now_datetime(),
+	}).insert(ignore_permissions=True)
+	return doc
+
+
 def create_recount(doc, reason):
 	"""Caller holds the original parent lock and has checked its read/revision.
 
 	Native draft insertion and immutable reference creation share one transaction.
 	Any existing replacement is returned only with native read authorization.
 	"""
-	if not isinstance(reason, str) or not reason.strip() or len(reason.strip()) > 1000:
-		frappe.throw(_("Enter a recount reason (up to 1000 characters)."))
+	reason = _validate_reason(reason)
 	existing = get_recount(doc.name, lock=True)
 	if existing:
+		if not existing.replacement_count:
+			frappe.throw(_("This count was abandoned. Create a new Stock Count if needed."))
 		replacement = frappe.get_doc(COUNT, existing.replacement_count)
 		if not frappe.has_permission(COUNT, "read", doc=replacement, ignore_share_permissions=True):
 			frappe.throw(_("You do not have permission to view the replacement count."), frappe.PermissionError)

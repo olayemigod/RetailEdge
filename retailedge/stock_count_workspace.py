@@ -17,7 +17,7 @@ from retailedge.stock_count_baseline import read_count_baseline, resolve_count_c
 from retailedge.stock_count_movement_guard import assert_unchanged, read_ledger_guard
 from retailedge.stock_count_reconciliation import HANDOFF, NATIVE, posting_enabled
 from retailedge.stock_count_valuation import calculate_valuation, get_approved_valuation
-from retailedge.stock_count_recount import can_start_recount, create_recount, get_recount, is_replacement
+from retailedge.stock_count_recount import abandon_count, can_close_count, can_start_recount, create_recount, get_recount, is_replacement
 
 REGISTER_FIELDS = (
 	"name", "company", "branch", "warehouse", "as_at_date", "count_status",
@@ -212,15 +212,19 @@ def get_register(filters=None, page: int = 1, page_size: int = 25):
 		reconciliation = _reconciliation(doc.name)
 		recount = get_recount(doc.name)
 		result.append({**row, **_valuation_summary(doc),
-			"action_status": "Recounted" if recount else reconciliation["status"] if reconciliation else row.count_status})
+			"action_status": _closure_status(recount) if recount else reconciliation["status"] if reconciliation else row.count_status})
 	return {"rows": result, "page": page, "has_next": len(rows) > page_size, "has_previous": page > 1}
+
+
+def _closure_status(recount):
+	return "Recounted" if recount.replacement_count else "Abandoned"
 
 
 def _recount_summary(recount):
 	if not recount:
 		return None
-	result = {"status": "Recounted", "reason": recount.reason, "requested_by": recount.requested_by, "requested_on": recount.requested_on}
-	if _permission("read", recount.replacement_count):
+	result = {"status": _closure_status(recount), "reason": recount.reason, "requested_by": recount.requested_by, "requested_on": recount.requested_on}
+	if recount.replacement_count and _permission("read", recount.replacement_count):
 		result["replacement_count"] = recount.replacement_count
 	return result
 
@@ -238,9 +242,10 @@ def _detail(doc):
 	result["items"] = [{key: row.get(key) for key in ROW_OUTPUTS} for row in doc.get("items") or []]
 	result.update({
 		"valuation": valuation, "reconciliation": reconciliation,
-		"action_status": "Recounted" if recount else reconciliation["status"] if reconciliation else doc.count_status,
+		"action_status": _closure_status(recount) if recount else reconciliation["status"] if reconciliation else doc.count_status,
 		"recount": _recount_summary(recount), "is_recount": is_replacement(doc.name),
 		"can_recount": can_start_recount(doc),
+		"can_abandon": can_close_count(doc),
 		"can_edit": editable, "can_approve": can_approve,
 		"can_prepare_reconciliation": bool(
 			not recount and not reconciliation and cint(doc.docstatus) == 1 and doc.count_status == "Awaiting Reconciliation"
@@ -353,3 +358,10 @@ def start_recount(name: str, modified: str, reason: str):
 	doc = _load(name, lock=True)
 	_assert_revision(doc, modified)
 	return _detail(create_recount(doc, reason))
+
+
+@frappe.whitelist(methods=["POST"])
+def abandon_saved_count(name: str, modified: str, reason: str):
+	doc = _load(name, lock=True)
+	_assert_revision(doc, modified)
+	return _detail(abandon_count(doc, reason))

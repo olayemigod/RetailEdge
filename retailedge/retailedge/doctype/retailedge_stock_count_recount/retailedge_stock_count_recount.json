@@ -24,14 +24,14 @@
    "label": "Replacement Stock Count",
    "options": "RetailEdge Stock Count",
    "unique": 1,
-   "reqd": 1,
+   "reqd": 0,
    "read_only": 1,
    "no_copy": 1
   },
   {
    "fieldname": "reason",
    "fieldtype": "Small Text",
-   "label": "Recount Reason",
+   "label": "Closure Reason",
    "reqd": 1,
    "read_only": 1,
    "no_copy": 1
