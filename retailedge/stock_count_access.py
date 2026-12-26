@@ -8,9 +8,14 @@ from frappe.model import get_permitted_fields
 from frappe.permissions import get_user_permissions
 from frappe.utils import cint
 
+from retailedge.branch_context import resolve_branch_from_warehouse
+from retailedge.branch_profile import get_enabled_branch_profiles
 from retailedge.cost_visibility import should_hide_cost_price
 from retailedge.operating_context import get_operational_branch_scope
 from retailedge.reporting_batches import iter_named_rows
+from retailedge.retailedge.report.retailedge_stock_movement_history.retailedge_stock_movement_history import (
+	get_branch_warehouses,
+)
 
 COUNT = "RetailEdge Stock Count"
 COUNT_ITEM = "RetailEdge Stock Count Item"
@@ -68,10 +73,29 @@ def _scope_locations(company: str, user: str) -> dict[str, set[str]]:
 		branches = scope.get("allowed_branches") or []
 	else:
 		branches = _readable_names("Branch", user)
-	warehouses = set(_readable_names("Warehouse", user, {"company": company}))
-	# Existing evidence retains the branch recorded at the time of count.
-	# New writes additionally revalidate the current branch/warehouse binding.
-	return {branch: warehouses for branch in branches if branch and warehouses}
+	warehouses = set(_readable_names("Warehouse", user, {"company": company, "is_group": 0}))
+	# Do not associate every permitted warehouse with every permitted branch.
+	# Resolve all configured branches, including ones outside the user's scope,
+	# so ambiguous fallback mappings cannot become unique through filtering.
+	configured = {row["branch"] for row in get_enabled_branch_profiles(company=company) if row.get("branch")}
+	candidates = configured | set(branches)
+	mapped = {branch: warehouses & get_branch_warehouses(company, branch) for branch in candidates if branch}
+	result = {}
+	for warehouse in sorted(warehouses):
+		resolved = resolve_branch_from_warehouse(warehouse, company=company)
+		explicit = (resolved or {}).get("branch")
+		matches = {branch for branch, locations in mapped.items() if warehouse in locations}
+		if explicit:
+			matches &= {explicit}
+		if len(matches) != 1:
+			continue
+		branch = next(iter(matches))
+		if branch in branches:
+			result.setdefault(branch, set()).add(warehouse)
+	# Historical evidence is not rewritten. Until a separate historical
+	# authorization policy is qualified, ordinary reads fail closed when
+	# the recorded pair is no longer a valid current mapping.
+	return result
 
 
 def has_permission(doc, ptype=None, user=None, debug=False):

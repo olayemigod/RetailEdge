@@ -30,6 +30,22 @@ class TestStockCountAccess(unittest.TestCase):
 			with patch.object(access.frappe, "get_roles", return_value=["Sales User"]):
 				self.assertFalse(access.can_access("counter@example.com"))
 
+	def test_scope_requires_exact_unambiguous_branch_warehouse_mapping(self):
+		with (
+			patch.object(access.frappe, "has_permission", return_value=True),
+			patch.object(access, "get_operational_branch_scope", return_value={"restricted": True, "allowed_branches": ["Branch A"]}),
+			patch.object(access, "_readable_names", return_value=["Warehouse A", "Warehouse B", "Ambiguous", "Explicit B"]),
+			patch.object(access, "get_enabled_branch_profiles", return_value=[{"branch": "Branch A"}, {"branch": "Branch B"}]),
+			patch.object(access, "get_branch_warehouses", side_effect=lambda company, branch: {
+				"Branch A": {"Warehouse A", "Ambiguous", "Explicit B"},
+				"Branch B": {"Warehouse B", "Ambiguous", "Explicit B"},
+			}[branch]),
+			patch.object(access, "resolve_branch_from_warehouse", side_effect=lambda warehouse, company: {
+				"branch": "Branch B" if warehouse == "Explicit B" else None,
+			}),
+		):
+			self.assertEqual(access._scope_locations("Company A", "counter@example.com"), {"Branch A": {"Warehouse A"}})
+
 	def test_direct_scope_and_no_mutation_of_approved_count(self):
 		doc = frappe._dict(doctype=access.COUNT, company="Company A", branch="Branch A",
 			warehouse="Warehouse A", docstatus=0, quantity_only=1)
