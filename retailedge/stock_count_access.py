@@ -36,7 +36,8 @@ def can_access(user: str) -> bool:
 		return False
 	if not frappe.has_permission("Item", "read", user=user, ignore_share_permissions=True):
 		return False
-	return not any(get_user_permissions(user).get(key) for key in _CHILD_RESTRICTIONS)
+	restrictions = get_user_permissions(user)
+	return not any(restrictions.get(key) for key in _CHILD_RESTRICTIONS)
 
 
 def _readable_names(doctype: str, user: str, filters: dict | None = None) -> list[str]:

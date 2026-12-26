@@ -120,3 +120,40 @@ class TestStockCountReview(unittest.TestCase):
 		doc.get("items")[0].counted = 0
 		with self.assertRaises(frappe.ValidationError):
 			self._approve(doc, previous)
+
+
+class TestStockCountNativePermissionMetadata(unittest.TestCase):
+	def test_synced_native_role_matrix(self):
+		# Exercise the actual installed DocType permission rows and the native
+		# role evaluator, without creating users or modifying site permissions.
+		from frappe import permissions
+
+		meta = frappe.get_meta(access.COUNT)
+		self.assertTrue(meta.is_submittable)
+		self.assertTrue(meta.track_changes)
+		for role, create, write, submit in (
+			("Stock User", 1, 1, 0),
+			("Stock Manager", 1, 1, 1),
+			("System Manager", 1, 1, 1),
+			("RetailEdgeAuditor", 0, 0, 0),
+			("Sales User", 0, 0, 0),
+		):
+			with (
+				self.subTest(role=role),
+				patch.object(permissions, "get_roles", return_value=[role]),
+			):
+				rights = permissions.get_role_permissions(
+					meta, user=f"stock-count-role-matrix-{role}@example.invalid", debug=True,
+				)
+				self.assertEqual(int(bool(rights.get("read"))), int(role != "Sales User"))
+				for action, expected in (("create", create), ("write", write), ("submit", submit)):
+					self.assertEqual(int(bool(rights.get(action))), expected)
+				for action in ("cancel", "amend", "delete", "share", "export", "print"):
+					self.assertFalse(rights.get(action), action)
+
+	def test_child_and_parent_hooks_registered(self):
+		query_hooks = frappe.get_hooks("permission_query_conditions")
+		document_hooks = frappe.get_hooks("has_permission")
+		self.assertIn("retailedge.stock_count_access.get_permission_query_conditions", query_hooks[access.COUNT])
+		self.assertIn("retailedge.stock_count_access.get_child_permission_query_conditions", query_hooks[access.COUNT_ITEM])
+		self.assertIn("retailedge.stock_count_access.has_permission", document_hooks[access.COUNT])

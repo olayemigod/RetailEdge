@@ -90,6 +90,8 @@ class TestStockCountFrozenDraft(unittest.TestCase):
 
 		snapshot = {"cutoff": "2026-12-25T23:59:59.999999"}
 		with (
+			patch.object(controller, "can_access", return_value=True),
+			patch.object(controller.frappe, "has_permission", return_value=True),
 			patch.object(controller, "read_count_baseline", return_value=snapshot) as read,
 			patch.object(controller, "read_ledger_guard", return_value={
 				"fingerprint": fingerprint, "later_movements": False,

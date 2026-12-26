@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import frappe
 from frappe import _
-from frappe.utils import cint, get_datetime, now_datetime
+from frappe.utils import cint, flt, get_datetime, now_datetime
 
 from retailedge.stock_count_access import COUNT
 
-_HEADER_INPUTS = ("company", "branch", "warehouse", "as_at_date", "notes", "evidence")
+_HEADER_INPUTS = ("company", "branch", "warehouse", "as_at_date", "notes", "evidence", "currency")
 _ROW_INPUTS = (
-	"item_code", "stock_uom", "counted", "physical_qty", "system_qty", "variance_qty",
-	"reason", "counted_by", "counted_on",
+	"item_code", "item_name", "stock_uom", "counted", "reason", "counted_by", "counted_on",
 )
 
 
@@ -21,7 +20,10 @@ def _comparable(value):
 
 def _row_inputs(doc):
 	return [
-		tuple(_comparable(row.get(field)) for field in _ROW_INPUTS)
+		(
+			*(_comparable(row.get(field)) for field in _ROW_INPUTS),
+			*(flt(row.get(field)) for field in ("physical_qty", "system_qty", "variance_qty", "valuation_rate", "variance_value")),
+		)
 		for row in doc.get("items") or []
 	]
 
@@ -36,9 +38,12 @@ def approve_saved_count(doc, previous):
 		frappe.throw(_("Save the changes and review the updated Stock Count before approving."))
 	if (
 		not previous.get("ledger_fingerprint")
+		or not previous.get("baseline_cutoff")
+		or not doc.get("baseline_cutoff")
 		or doc.get("ledger_fingerprint") != previous.get("ledger_fingerprint")
 		or get_datetime(doc.get("baseline_cutoff")) != get_datetime(previous.get("baseline_cutoff"))
 		or _row_inputs(doc) != _row_inputs(previous)
+		or any(cint(doc.get(field)) != cint(previous.get(field)) for field in ("later_movements", "cost_available"))
 	):
 		frappe.throw(_("Stock Count evidence changed. Save and review it before approving."))
 	rows = doc.get("items") or []
