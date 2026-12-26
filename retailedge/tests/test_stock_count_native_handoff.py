@@ -31,6 +31,7 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 		super().setUpClass()
 		cls.original_user = frappe.session.user
 		frappe.set_user("Administrator")
+		cls.branch_cache = getattr(frappe.local, "retailedge_branch_attr_target_doctypes", None)
 		_ensure_company()
 		_ensure_fiscal_year(COMPANY)
 		_ensure_transaction_masters()
@@ -59,8 +60,11 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 
 	@classmethod
 	def tearDownClass(cls):
-		frappe.set_user(cls.original_user)
-		super().tearDownClass()
+		try:
+			frappe.local.retailedge_branch_attr_target_doctypes = cls.branch_cache
+			frappe.set_user(cls.original_user)
+		finally:
+			super().tearDownClass()
 
 	def setUp(self):
 		super().setUp()

@@ -3503,10 +3503,11 @@ class TransactionBranchAttributionTests(unittest.TestCase):
 			"Payment Entry",
 			"Stock Entry",
 		}
-		self.assertEqual(
-			get_branch_attribution_target_doctypes(),
-			["Sales Invoice", "Payment Entry", "Stock Entry"],
-		)
+		with patch.object(frappe.local, "retailedge_branch_attr_target_doctypes", None, create=True):
+			self.assertEqual(
+				get_branch_attribution_target_doctypes(),
+				["Sales Invoice", "Payment Entry", "Stock Entry"],
+			)
 
 	@patch("retailedge.transaction_branch_attribution.frappe.delete_doc")
 	@patch("retailedge.transaction_branch_attribution.frappe.db.get_value")
