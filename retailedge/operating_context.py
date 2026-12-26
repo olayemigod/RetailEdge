@@ -101,11 +101,13 @@ def get_allowed_operating_contexts(company: str = "") -> dict[str, Any]:
 
 	branches = _allowed_branches(company=selected_company, user=user) if selected_company else []
 	can_view_all_branches = (
-		can_use_company_wide_branch_view(company=selected_company, user=user)
-		if selected_company
-		else False
+		can_use_company_wide_branch_view(company=selected_company, user=user) if selected_company else False
 	)
-	readiness = _get_scope_readiness(company=selected_company, user=user) if selected_company else get_retailedge_user_readiness(user=user)
+	readiness = (
+		_get_scope_readiness(company=selected_company, user=user)
+		if selected_company
+		else get_retailedge_user_readiness(user=user)
+	)
 	return {
 		"companies": companies,
 		"branches": branches,
@@ -158,7 +160,9 @@ def switch_operating_context(company: str, branch: str) -> dict[str, Any]:
 		user=user,
 		source="session",
 	)
-	shared_record = _shared_branch_selection("retailedge", company=validated["company"], branch=validated["branch"])
+	shared_record = _shared_branch_selection(
+		"retailedge", company=validated["company"], branch=validated["branch"]
+	)
 	_write_session_context(context)
 	_write_cached_context(context, user=user)
 	shared_record()
@@ -508,9 +512,7 @@ def _resolve_fallback_context(*, company: str, user: str) -> dict[str, Any]:
 			fallback_company = ""
 
 	assignment_anchor = (
-		_resolve_assignment_fallback(user=user, company=fallback_company)
-		if has_assignments
-		else {}
+		_resolve_assignment_fallback(user=user, company=fallback_company) if has_assignments else {}
 	)
 
 	# Branch Assignment can provide a deterministic initial operating anchor even
@@ -791,6 +793,32 @@ def _allowed_branches(*, company: str, user: str) -> list[str]:
 	elif has_any_setup:
 		permission_visible = []
 
+	if global_access:
+		return _filter_company_branch_mappings(company, permission_visible)
+
+	# Once a user has Branch Assignment history, effective assignments are the
+	# RetailEdge operational authority. Legacy User Permission / Branch Profile
+	# child rows remain fallback only for users not yet migrated to assignments.
+	if has_branch_assignments(user=user):
+		assigned = set(get_assignment_branches(user=user, company=company))
+		return _filter_company_branch_mappings(
+			company, [branch for branch in permission_visible if branch in assigned]
+		)
+
+	restricted = set(get_user_allowed_branches(user=user, company=company).get("branches") or [])
+	if restricted:
+		permission_visible = [branch for branch in permission_visible if branch in restricted]
+
+	profile_rows = get_user_branch_profiles(user=user, company=company)
+	profile_branches = {
+		_clean(row.get("branch")) for row in profile_rows if row.get("enabled") and _clean(row.get("branch"))
+	}
+	if profile_branches:
+		permission_visible = [branch for branch in permission_visible if branch in profile_branches]
+	return _filter_company_branch_mappings(company, permission_visible)
+
+
+def _filter_company_branch_mappings(company: str, permission_visible: list[str]) -> list[str]:
 	# Keep option discovery consistent with validate_operating_branch.
 	# A globally visible Branch can still belong to another Company.
 	if permission_visible:
@@ -807,31 +835,11 @@ def _allowed_branches(*, company: str, user: str) -> list[str]:
 			if mapped_branch and mapped_company:
 				companies_by_branch.setdefault(mapped_branch, set()).add(mapped_company)
 		permission_visible = [
-			branch for branch in permission_visible
-			if not companies_by_branch.get(branch)
-			or companies_by_branch[branch] == {company}
+			branch
+			for branch in permission_visible
+			if not companies_by_branch.get(branch) or companies_by_branch[branch] == {company}
 		]
 
-	if global_access:
-		return permission_visible
-
-	# Once a user has Branch Assignment history, effective assignments are the
-	# RetailEdge operational authority. Legacy User Permission / Branch Profile
-	# child rows remain fallback only for users not yet migrated to assignments.
-	if has_branch_assignments(user=user):
-		assigned = set(get_assignment_branches(user=user, company=company))
-		return [branch for branch in permission_visible if branch in assigned]
-
-	restricted = set(get_user_allowed_branches(user=user, company=company).get("branches") or [])
-	if restricted:
-		permission_visible = [branch for branch in permission_visible if branch in restricted]
-
-	profile_rows = get_user_branch_profiles(user=user, company=company)
-	profile_branches = {
-		_clean(row.get("branch")) for row in profile_rows if row.get("enabled") and _clean(row.get("branch"))
-	}
-	if profile_branches:
-		permission_visible = [branch for branch in permission_visible if branch in profile_branches]
 	return permission_visible
 
 

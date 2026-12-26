@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import shutil
+import subprocess
 import unittest
 from pathlib import Path
-
 
 APP_ROOT = Path(__file__).resolve().parents[1]
 
@@ -20,8 +21,23 @@ class TestWorkingBranchSwitcherInitialSelection(unittest.TestCase):
 			source,
 		)
 		self.assertIn('activeBranch || "Choose Branch"', source)
-		self.assertIn("if (!branches.length) return;", source)
+		self.assertIn("if (!branches.length) {", source)
+		guard = source[
+			source.index("if (!branches.length) {") : source.index(
+				"const activeBranch", source.index("if (!branches.length) {")
+			)
+		]
+		self.assertIn("cleanup(shell);", guard)
+		self.assertIn("data-retailedge-legacy-branch-host", guard)
+		self.assertIn("return;", guard)
+		self.assertNotIn("data-edge-working-branch-host", guard)
 		self.assertNotIn("if (!branches.length || (!activeBranch && !companyWide)) return;", source)
+
+	@unittest.skipUnless(shutil.which("node"), "Node is required for the behavioral shell contract")
+	def test_no_eligible_branch_removes_only_owned_controls(self):
+		script = APP_ROOT.parent / "scripts" / "check-bc5-no-eligible-branch.cjs"
+		result = subprocess.run(["node", str(script)], capture_output=True, text=True, check=True)
+		self.assertIn("BC5_NO_ELIGIBLE_BRANCH_DOM_PASS", result.stdout)
 
 
 if __name__ == "__main__":

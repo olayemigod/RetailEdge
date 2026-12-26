@@ -478,6 +478,13 @@
 
 		const current = identity();
 		const branches = normalizeBranches(current.branch_options);
+		if (!branches.length) {
+			// No eligible branch: remove only our own popover and legacy host.
+			// Preserve the Vue-owned anchor for a later authorized selection.
+			cleanup(shell);
+			topbarContext.querySelector('[data-retailedge-legacy-branch-host="1"]')?.remove();
+			return;
+		}
 		const activeBranch = String(current.active_branch || "").trim();
 		const companyWide = Boolean(current.company_wide);
 
