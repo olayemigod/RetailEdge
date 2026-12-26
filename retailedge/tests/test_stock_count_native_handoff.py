@@ -150,10 +150,12 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 			self.assertEqual(get_stock_balance(self.item, self.warehouse), 3)
 			ledger = frappe.get_all("Stock Ledger Entry", filters={
 				"voucher_type": service.NATIVE, "voucher_no": draft.name, "is_cancelled": 0,
-			}, fields=["actual_qty", "qty_after_transaction"])
+			}, fields=["actual_qty", "qty_after_transaction", "stock_value_difference"])
 			self.assertEqual(len(ledger), 1)
 			self.assertEqual(ledger[0].qty_after_transaction, 3)
-			self.assertEqual(ledger[0].actual_qty, -2)
+			# Native ordinary-item reconciliation records an absolute balance, not a signed movement.
+			self.assertEqual(ledger[0].qty_after_transaction - draft.get("items")[0].current_qty, -2)
+			self.assertAlmostEqual(ledger[0].stock_value_difference, -200)
 			gl = frappe.get_all("GL Entry", filters={
 				"voucher_type": service.NATIVE, "voucher_no": draft.name, "is_cancelled": 0,
 			}, fields=["debit", "credit"])
