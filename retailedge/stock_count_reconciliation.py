@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import frappe
 from frappe import _
-from frappe.utils import cint, flt, get_datetime, getdate, now_datetime
+from frappe.utils import cint, flt, getdate, get_time, now_datetime
 
 from retailedge.stock_count_access import COUNT, can_view_valuation
 from retailedge.stock_count_baseline import read_count_baseline
@@ -146,7 +146,7 @@ def create_reconciliation_draft(stock_count: str) -> dict:
 
 
 def _linked_count(doc):
-	if not doc.get("name"):
+	if not doc.get("name") or not frappe.db.table_exists(HANDOFF):
 		return None
 	return frappe.db.get_value(HANDOFF, {"stock_reconciliation": doc.name},
 		["stock_count", "posting_date", "posting_time"], as_dict=True)
@@ -160,7 +160,7 @@ def validate_linked_reconciliation(doc, method=None):
 	expected = _approved_rows(count, get_approved_valuation(count.name))
 	if (
 		not cint(doc.set_posting_time) or getdate(doc.posting_date) != getdate(link.posting_date)
-		or str(doc.posting_time) != str(link.posting_time)
+		or get_time(doc.posting_time) != get_time(link.posting_time)
 	):
 		frappe.throw(_("The reconciliation posting date and time must remain as recorded."))
 	_assert_native_payload(doc, count, expected)

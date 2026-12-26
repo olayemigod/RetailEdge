@@ -219,7 +219,14 @@ doc_events = {
 		"validate": "retailedge.branch_defaults_application.apply_branch_attribution_and_defaults",
 	},
 	"Stock Reconciliation": {
-		"validate": "retailedge.transaction_branch_attribution.apply_transaction_branch_attribution",
+		"validate": [
+			"retailedge.transaction_branch_attribution.apply_transaction_branch_attribution",
+			"retailedge.stock_count_reconciliation.validate_linked_reconciliation",
+		],
+		"before_submit": "retailedge.stock_count_reconciliation.before_submit_linked_reconciliation",
+		"before_cancel": "retailedge.stock_count_reconciliation.prevent_linked_removal",
+		"on_trash": "retailedge.stock_count_reconciliation.prevent_linked_removal",
+		"before_rename": "retailedge.stock_count_reconciliation.prevent_linked_removal",
 	},
 	"Purchase Order": {
 		"validate": "retailedge.branch_defaults_application.apply_branch_attribution_and_defaults",

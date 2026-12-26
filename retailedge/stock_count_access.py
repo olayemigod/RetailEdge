@@ -128,5 +128,5 @@ def get_child_permission_query_conditions(user=None, doctype=None):
 
 
 def reject_count_share(doc, method=None):
-	if doc.get("share_doctype") in {COUNT, COUNT_ITEM, COUNT_VALUATION}:
+	if doc.get("share_doctype") in {COUNT, COUNT_ITEM, COUNT_VALUATION, "RetailEdge Stock Count Handoff"}:
 		frappe.throw(_("Stock Count access is governed by role and branch permissions; sharing is not available."))
