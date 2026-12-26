@@ -1,0 +1,123 @@
+"""Disposable-site qualification only. Never called by the product runtime.
+
+Probes a native ledger index range lock against real stock transactions using
+two independent Frappe sessions. This is evidence for a future posting design,
+not permission to enable the linked reconciliation submit hook.
+"""
+
+from __future__ import annotations
+
+import os
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from uuid import uuid4
+
+import frappe
+from erpnext.stock.doctype.stock_entry.stock_entry_utils import make_stock_entry
+from erpnext.stock.utils import get_stock_balance
+
+from retailedge.tests.test_qa_runtime_supplier_stock_acceptance import TestQARuntimeSupplierStockAcceptance
+from retailedge.tests.upgrade_validation_fixture import (
+	COMPANY,
+	ITEM_GROUP,
+	_ensure_company,
+	_ensure_fiscal_year,
+	_ensure_transaction_masters,
+)
+
+INDEX = "item_code_warehouse_posting_datetime_creation_index"
+
+
+def _worker(site, sites_path, item_code, warehouse, *, receipt=None):
+	frappe.init(site=site, sites_path=sites_path)
+	try:
+		frappe.connect()
+		frappe.set_user("Administrator")
+		frappe.db.sql("SET SESSION innodb_lock_wait_timeout = 2")
+		try:
+			if receipt:
+				frappe.get_doc("Stock Entry", receipt).cancel()
+			else:
+				make_stock_entry(item_code=item_code, to_warehouse=warehouse, qty=1, rate=100, company=COMPANY)
+			# Even an unexpected success never becomes committed stock.
+			return "completed"
+		except (frappe.QueryTimeoutError, frappe.QueryDeadlockError):
+			return "blocked"
+		finally:
+			frappe.db.rollback()
+	finally:
+		frappe.destroy()
+
+
+def _probe(pool, sites_path, item_code, warehouse, *, receipt=None):
+	# Existing native composite index covers all timestamps for this pair,
+	# including the empty range. No core patch, table lock or stock write.
+	rows = frappe.db.sql(
+		"""SELECT name FROM `tabStock Ledger Entry`
+		FORCE INDEX (item_code_warehouse_posting_datetime_creation_index)
+		WHERE item_code = %s AND warehouse = %s FOR UPDATE""",
+		(item_code, warehouse),
+	)
+	try:
+		result = pool.submit(
+			_worker, frappe.local.site, sites_path, item_code, warehouse, receipt=receipt,
+		).result(timeout=30)
+		if result != "blocked":
+			raise AssertionError("Native stock operation bypassed the ledger range lock")
+	finally:
+		frappe.db.rollback()
+	# Positive control: the same operation must work after release, otherwise
+	# a lock timeout elsewhere or a bad fixture could produce false confidence.
+	result = pool.submit(
+		_worker, frappe.local.site, sites_path, item_code, warehouse, receipt=receipt,
+	).result(timeout=30)
+	if result != "completed":
+		raise AssertionError("Native stock operation did not recover after lock release")
+	return len(rows)
+
+
+def run():
+	if (
+		os.environ.get("CI") != "Yes"
+		or frappe.local.site != "retail-ci.localhost"
+		or not frappe.conf.get("allow_tests")
+		or frappe.db.db_type != "mariadb"
+	):
+		raise RuntimeError("Stock Count concurrency probe requires the disposable standalone MariaDB CI site")
+	frappe.set_user("Administrator")
+	isolation = str(frappe.db.sql("SELECT @@tx_isolation")[0][0]).upper().replace(" ", "-")
+	if isolation != "REPEATABLE-READ":
+		raise AssertionError(f"Unexpected stock transaction isolation: {isolation}")
+	index = frappe.db.sql(
+		"SHOW INDEX FROM `tabStock Ledger Entry` WHERE Key_name = %s",
+		(INDEX,), as_dict=True,
+	)
+	fields = [row.Column_name for row in sorted(index, key=lambda row: row.Seq_in_index)]
+	if fields != ["item_code", "warehouse", "posting_datetime", "creation"]:
+		raise AssertionError("Required native Stock Ledger Entry index is unavailable")
+	_ensure_company()
+	_ensure_fiscal_year(COMPANY)
+	_ensure_transaction_masters()
+	TestQARuntimeSupplierStockAcceptance._ensure_stock_entry_type()
+	warehouse = TestQARuntimeSupplierStockAcceptance._first_stock_warehouse()
+	items = []
+	for _ in range(2):
+		code = f"COUNT-LOCK-CI-{uuid4().hex[:10]}"
+		items.append(frappe.get_doc({
+			"doctype": "Item", "item_code": code, "item_name": code,
+			"item_group": ITEM_GROUP, "stock_uom": "Nos", "is_stock_item": 1,
+		}).insert().name)
+	receipt = make_stock_entry(item_code=items[0], to_warehouse=warehouse, qty=5, rate=100, company=COMPANY)
+	# Fixture commit is allowed only on this exact disposable CI site.
+	# Workers roll back all attempted transactions.
+	frappe.db.commit()
+	sites_path = str(Path(frappe.local.sites_path).resolve())
+	with ThreadPoolExecutor(max_workers=1) as pool:
+		if _probe(pool, sites_path, items[0], warehouse) < 1:
+			raise AssertionError("Expected existing native stock ledger entries")
+		if _probe(pool, sites_path, items[1], warehouse) != 0:
+			raise AssertionError("Expected an empty item/warehouse ledger range")
+		_probe(pool, sites_path, items[0], warehouse, receipt=receipt.name)
+	if get_stock_balance(items[0], warehouse) != 5 or get_stock_balance(items[1], warehouse) != 0:
+		raise AssertionError("Probe worker changed committed stock")
+	print("STOCK_COUNT_CONCURRENCY_PROBE=PASS existing-range empty-range cancellation positive-controls")
