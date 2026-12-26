@@ -1,0 +1,279 @@
+"""Permission-aware Stock Count workspace; native documents remain authoritative."""
+
+from __future__ import annotations
+
+import frappe
+from frappe import _
+from frappe.utils import cint, nowdate
+
+from retailedge.guided_entry_context import (
+	get_guided_branch_search_filters,
+	get_guided_warehouse_search_filters,
+	resolve_guided_company,
+)
+from retailedge.operating_context import get_operating_context
+from retailedge.stock_count_access import COUNT, COUNT_VALUATION, can_access, can_view_valuation
+from retailedge.stock_count_baseline import resolve_count_cutoff
+from retailedge.stock_count_reconciliation import HANDOFF, NATIVE, posting_enabled
+from retailedge.stock_count_valuation import get_approved_valuation
+
+REGISTER_FIELDS = (
+	"name", "company", "branch", "warehouse", "as_at_date", "count_status",
+	"items_counted", "variance_items", "docstatus", "modified",
+)
+HEADER_INPUTS = ("company", "branch", "warehouse", "as_at_date", "notes")
+ROW_INPUTS = ("item_code", "counted", "physical_qty", "reason")
+ROW_OUTPUTS = ROW_INPUTS + ("item_name", "stock_uom", "system_qty", "variance_qty", "counted_by", "counted_on")
+STATUSES = (
+	"Counting", "Ready for Review", "Balanced", "Awaiting Reconciliation",
+	"Movement Review Required", "Valuation Review Required",
+)
+
+
+def _require_access():
+	if not can_access(frappe.session.user) or not frappe.has_permission(COUNT, "read", ignore_share_permissions=True):
+		frappe.throw(_("You do not have access to Stock Count."), frappe.PermissionError)
+
+
+def _permission(ptype, doc=None):
+	return bool(frappe.has_permission(COUNT, ptype, doc=doc, ignore_share_permissions=True))
+
+
+def _load(name, *, lock=False):
+	_require_access()
+	if not isinstance(name, str) or not name.strip():
+		frappe.throw(_("Select a Stock Count."))
+	doc = frappe.get_doc(COUNT, name)
+	if not _permission("read", doc):
+		frappe.throw(_("You do not have permission to view this Stock Count."), frappe.PermissionError)
+	if lock:
+		doc = frappe.get_doc(COUNT, name, for_update=True)
+		if not _permission("read", doc):
+			frappe.throw(_("You do not have permission to view this Stock Count."), frappe.PermissionError)
+	return doc
+
+
+def _object(values):
+	if isinstance(values, str):
+		values = frappe.parse_json(values)
+	if not isinstance(values, dict):
+		frappe.throw(_("Enter valid Stock Count details."))
+	return values
+
+
+def _assert_revision(doc, modified):
+	if not modified or str(doc.modified) != str(modified):
+		frappe.throw(_("This count has changed. Open it again before saving."), frappe.TimestampMismatchError)
+
+
+def _can_approve(doc):
+	return (
+		not cint(doc.docstatus) and doc.count_status == "Ready for Review"
+		and can_view_valuation(frappe.session.user) and _permission("submit", doc)
+		and all(
+			row.counted_by and row.counted_by != frappe.session.user
+			and (not row.variance_qty or str(row.reason or "").strip())
+			for row in doc.get("items") or []
+		)
+	)
+
+
+def _reconciliation(name):
+	"""Only called after permission to read the exact parent has been checked."""
+	reference = frappe.db.get_value(HANDOFF, {"stock_count": name}, "stock_reconciliation")
+	if not reference:
+		return None
+	status = frappe.db.get_value(NATIVE, reference, "docstatus")
+	if status is None:
+		return {"status": "Reconciliation Reference Unavailable"}
+	result = {"status": {0: "Reconciliation Draft", 1: "Reconciled", 2: "Reconciliation Cancelled"}.get(cint(status))}
+	if can_view_valuation(frappe.session.user) and frappe.has_permission(
+		NATIVE, "read", doc=reference, ignore_share_permissions=True,
+	):
+		result["name"] = reference
+		result["docstatus"] = cint(status)
+	return result
+
+
+def _valuation_summary(doc):
+	if not cint(doc.docstatus) or not can_view_valuation(frappe.session.user):
+		return {}
+	row = frappe.db.get_value(
+		COUNT_VALUATION, {"stock_count": doc.name},
+		["currency", "cost_available", "shortage_value", "excess_value", "net_variance_value", "ledger_fingerprint"],
+		as_dict=True,
+	)
+	if not row or row.ledger_fingerprint != doc.ledger_fingerprint:
+		return {}
+	return {
+		"currency": row.currency,
+		**{field: row.get(field) if cint(row.cost_available) else None
+			for field in ("shortage_value", "excess_value", "net_variance_value")},
+	}
+
+
+@frappe.whitelist()
+def get_context():
+	_require_access()
+	context = get_operating_context() or {}
+	return {
+		"company": context.get("company") or "",
+		"branch": context.get("branch") or "",
+		"as_at_date": nowdate(),
+		"can_create": _permission("create"),
+		"show_costs": can_view_valuation(frappe.session.user),
+		"statuses": list(STATUSES),
+		"posting_enabled": posting_enabled(),
+	}
+
+
+@frappe.whitelist()
+def search_options(kind: str, txt: str = "", company: str = "", branch: str = "", register: int = 0):
+	_require_access()
+	txt = str(txt or "").strip()[:100]
+	if kind == "company":
+		doctype, filters = "Company", {}
+	elif kind in {"branch", "warehouse", "item"}:
+		if not company or not frappe.has_permission("Company", "read", doc=company, ignore_share_permissions=True):
+			return []
+		if not cint(register):
+			resolve_guided_company(company, user=frappe.session.user)
+		if kind == "branch":
+			doctype = "Branch"
+			filters = get_guided_branch_search_filters(company) if not cint(register) else {}
+		elif kind == "warehouse":
+			doctype = "Warehouse"
+			if not cint(register):
+				if not branch:
+					return []
+				filters = get_guided_warehouse_search_filters(company, branch)
+				if filters is None:
+					return []
+			else:
+				filters = {"company": company}
+		else:
+			if cint(register) or not branch:
+				return []
+			doctype = "Item"
+			filters = {"disabled": 0, "is_stock_item": 1, "has_batch_no": 0, "has_serial_no": 0}
+	else:
+		frappe.throw(_("Choose a supported Stock Count filter."))
+	if not frappe.has_permission(doctype, "read", ignore_share_permissions=True):
+		return []
+	from edgesuite_ui.search_ranking import rank_search_records
+
+	fields = ["name", "item_name", "stock_uom"] if doctype == "Item" else ["name"]
+	or_filters = {"name": ["like", f"%{txt}%"]}
+	if doctype == "Item":
+		or_filters["item_name"] = ["like", f"%{txt}%"]
+	rows = frappe.get_list(doctype, filters=filters, or_filters=or_filters, fields=fields,
+		order_by="name asc", limit_page_length=80)
+	rows = [row for row in rows if frappe.has_permission(doctype, "read", doc=row.name, ignore_share_permissions=True)]
+	ranked = rank_search_records(rows, txt, exact_fields=("name",), search_fields=("name", "item_name"), limit=20)
+	return [{"value": row["name"], "label": row.get("item_name") or row["name"],
+		"description": row.get("stock_uom") or ""} for row in ranked]
+
+
+@frappe.whitelist()
+def get_register(filters=None, page: int = 1, page_size: int = 25):
+	_require_access()
+	filters = _object(filters or {})
+	query = {}
+	for field in ("company", "branch", "warehouse", "as_at_date", "count_status"):
+		if filters.get(field):
+			query[field] = filters[field]
+	if "as_at_date" in query:
+		resolve_count_cutoff(query["as_at_date"])
+	if query.get("count_status") and query["count_status"] not in STATUSES:
+		frappe.throw(_("Select a valid Stock Count status."))
+	if filters.get("reference"):
+		query["name"] = ["like", "%" + str(filters["reference"])[:100].strip() + "%"]
+	page, page_size = max(1, cint(page)), max(1, min(cint(page_size) or 25, 100))
+	rows = frappe.get_list(COUNT, filters=query, fields=list(REGISTER_FIELDS),
+		order_by="as_at_date desc, name desc", limit_start=(page - 1) * page_size,
+		limit_page_length=page_size + 1)
+	result = []
+	for row in rows[:page_size]:
+		doc = frappe.get_doc(COUNT, row.name)
+		if not _permission("read", doc):
+			continue
+		reconciliation = _reconciliation(doc.name)
+		result.append({**row, **_valuation_summary(doc),
+			"action_status": reconciliation["status"] if reconciliation else row.count_status})
+	return {"rows": result, "page": page, "has_next": len(rows) > page_size, "has_previous": page > 1}
+
+
+def _detail(doc):
+	reconciliation = _reconciliation(doc.name)
+	editable = not cint(doc.docstatus) and _permission("write", doc)
+	valuation = None
+	if cint(doc.docstatus) and can_view_valuation(frappe.session.user) and cint(doc.quantity_only):
+		valuation = get_approved_valuation(doc.name)
+	can_approve = _can_approve(doc)
+	doc.apply_fieldlevel_read_permissions()
+	result = {key: doc.get(key) for key in REGISTER_FIELDS + ("notes", "evidence", "approved_by", "approved_on", "later_movements")}
+	result["items"] = [{key: row.get(key) for key in ROW_OUTPUTS} for row in doc.get("items") or []]
+	result.update({
+		"valuation": valuation, "reconciliation": reconciliation,
+		"can_edit": editable, "can_approve": can_approve,
+		"can_prepare_reconciliation": bool(
+			not reconciliation and cint(doc.docstatus) == 1 and doc.count_status == "Awaiting Reconciliation"
+			and can_view_valuation(frappe.session.user)
+			and frappe.has_permission(NATIVE, "create", ignore_share_permissions=True)
+		),
+	})
+	return result
+
+
+@frappe.whitelist()
+def get_count(name: str):
+	return _detail(_load(name))
+
+
+@frappe.whitelist(methods=["POST"])
+def save_count(values, name: str = "", modified: str = ""):
+	_require_access()
+	values = _object(values)
+	if name:
+		doc = _load(name, lock=True)
+		_assert_revision(doc, modified)
+		if cint(doc.docstatus) or not _permission("write", doc):
+			frappe.throw(_("You cannot edit this Stock Count."), frappe.PermissionError)
+	else:
+		if not _permission("create"):
+			frappe.throw(_("You cannot create a Stock Count."), frappe.PermissionError)
+		doc = frappe.new_doc(COUNT)
+	for field in HEADER_INPUTS:
+		if field in values:
+			doc.set(field, values[field])
+	rows = values.get("items")
+	if not isinstance(rows, list) or not rows:
+		frappe.throw(_("Select at least one item to count."))
+	# Preserve native child identities for unchanged items; never accept
+	# client-supplied approval, stock balance, monetary values or docstatus.
+	previous = {row.item_code: row for row in doc.get("items") or []}
+	updated = []
+	for source in rows:
+		if not isinstance(source, dict):
+			frappe.throw(_("Enter valid item details."))
+		item = previous.get(source.get("item_code"))
+		row = {key: source.get(key) for key in ROW_INPUTS}
+		if item:
+			row["name"] = item.name
+		updated.append(row)
+	doc.set("items", updated)
+	if name:
+		doc.save()
+	else:
+		doc.insert()
+	return _detail(doc)
+
+
+@frappe.whitelist(methods=["POST"])
+def approve_count(name: str, modified: str):
+	doc = _load(name, lock=True)
+	_assert_revision(doc, modified)
+	if not _can_approve(doc):
+		frappe.throw(_("You cannot approve this count. Check the quantities, reasons and reviewer."), frappe.PermissionError)
+	doc.submit()
+	return _detail(doc)
