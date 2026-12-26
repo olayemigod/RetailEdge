@@ -20,7 +20,48 @@ _LEDGER_FIELDS = (
 )
 
 
-def read_ledger_guard(snapshot: dict) -> dict:
+NATIVE_LEDGER_INDEX = "item_code_warehouse_posting_datetime_creation_index"
+
+
+def lock_ledger_ranges(snapshot: dict) -> None:
+	"""Acquire current-read native index ranges for the transaction lifetime.
+
+	Only the tested MariaDB repeatable-read contract is accepted. No manual
+	commit, session isolation changes or core hooks are introduced.
+	"""
+	if frappe.db.db_type != "mariadb":
+		frappe.throw(_("Stock Count posting is not available on this database."))
+	isolation = str(frappe.db.sql("SELECT @@tx_isolation")[0][0]).upper().replace(" ", "-")
+	if isolation != "REPEATABLE-READ" or cint(frappe.db.sql("SELECT @@autocommit")[0][0]):
+		frappe.throw(_("Stock Count posting requires an active stock transaction."))
+	index = frappe.db.sql(
+		"SHOW INDEX FROM `tabStock Ledger Entry` WHERE Key_name = %s",
+		(NATIVE_LEDGER_INDEX,), as_dict=True,
+	)
+	if [row.Column_name for row in sorted(index, key=lambda row: row.Seq_in_index)] != [
+		"item_code", "warehouse", "posting_datetime", "creation",
+	]:
+		frappe.throw(_("Stock ledger configuration must be reviewed before posting this count."))
+	for code in sorted({row["item_code"] for row in snapshot["items"]}):
+		frappe.db.sql(
+			"""SELECT name FROM `tabStock Ledger Entry`
+			FORCE INDEX (item_code_warehouse_posting_datetime_creation_index)
+			WHERE item_code = %s AND warehouse = %s FOR UPDATE""",
+			(code, snapshot["warehouse"]),
+		)
+
+
+def _current_rows(**kwargs):
+	# Called only after acquiring the full native item/warehouse index ranges.
+	# Keyset pagination and DB ordering match the original nonlocking digest.
+	return frappe.db.get_values(
+		"Stock Ledger Entry", kwargs["filters"], kwargs["fields"],
+		order_by=kwargs["order_by"], limit=kwargs["limit_page_length"],
+		as_dict=True, for_update=True,
+	)
+
+
+def read_ledger_guard(snapshot: dict, *, locked: bool = False) -> dict:
 	"""Fingerprint complete ledger state of a previously authorized baseline.
 
 	Native balance reads must validate the exact company, warehouse and items
@@ -29,9 +70,12 @@ def read_ledger_guard(snapshot: dict) -> dict:
 	Reposting may change derived ledger fields without updating modified.
 	"""
 	# Conservative until native affected-item repost coverage is qualified.
-	if frappe.db.exists("Repost Item Valuation", {
-		"docstatus": 1, "status": ["in", ["Queued", "In Progress", "Failed"]],
-	}):
+	repost_filters = {"docstatus": 1, "status": ["in", ["Queued", "In Progress", "Failed"]]}
+	pending = (
+		frappe.db.get_value("Repost Item Valuation", repost_filters, "name", for_update=True)
+		if locked else frappe.db.exists("Repost Item Valuation", repost_filters)
+	)
+	if pending:
 		frappe.throw(_("Stock valuation is awaiting recalculation. Retry after it is complete."))
 
 	cutoff = get_datetime(snapshot["cutoff"])
@@ -46,7 +90,7 @@ def read_ledger_guard(snapshot: dict) -> dict:
 		# Intentional internal complete read, after native and branch scope
 		# validation. Applying visibility filters here could miss a movement.
 		rows = iter_named_rows(
-			lambda **kwargs: frappe.get_all("Stock Ledger Entry", **kwargs),
+			_current_rows if locked else lambda **kwargs: frappe.get_all("Stock Ledger Entry", **kwargs),
 			filters={
 				"company": snapshot["company"],
 				"warehouse": snapshot["warehouse"],

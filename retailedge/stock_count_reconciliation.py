@@ -8,7 +8,7 @@ from frappe.utils import cint, flt, getdate, get_time, now_datetime
 
 from retailedge.stock_count_access import COUNT, can_view_valuation
 from retailedge.stock_count_baseline import read_count_baseline
-from retailedge.stock_count_movement_guard import assert_unchanged, read_ledger_guard
+from retailedge.stock_count_movement_guard import assert_unchanged, lock_ledger_ranges, read_ledger_guard
 from retailedge.stock_count_valuation import get_approved_valuation
 
 NATIVE = "Stock Reconciliation"
@@ -60,14 +60,18 @@ def _approved_rows(count, valuation):
 	return rows
 
 
-def _verify_current_evidence(count):
+def _verify_current_evidence(count, *, lock=False):
 	snapshot = read_count_baseline(
 		company=count.company, branch=count.branch, warehouse=count.warehouse,
 		as_at_date=count.as_at_date, frozen_cutoff=count.baseline_cutoff,
 		item_codes=[row.item_code for row in count.get("items")],
 		include_costs=False,
 	)
-	guard = read_ledger_guard(snapshot)
+	if lock:
+		lock_ledger_ranges(snapshot)
+		guard = read_ledger_guard(snapshot, locked=True)
+	else:
+		guard = read_ledger_guard(snapshot)
 	assert_unchanged(count.ledger_fingerprint, guard)
 	if guard["later_movements"]:
 		frappe.throw(_("Stock moved after the count. Record a new count before reconciling."))
@@ -156,11 +160,11 @@ def _linked_count(doc):
 		["stock_count", "posting_date", "posting_time"], as_dict=True)
 
 
-def validate_linked_reconciliation(doc, method=None):
+def validate_linked_reconciliation(doc, method=None, *, lock=False):
 	link = _linked_count(doc)
 	if not link:
 		return
-	count = _load_count(link.stock_count)
+	count = _load_count(link.stock_count, lock=lock)
 	expected = _approved_rows(count, get_approved_valuation(count.name))
 	if (
 		not cint(doc.set_posting_time) or getdate(doc.posting_date) != getdate(link.posting_date)
@@ -168,17 +172,48 @@ def validate_linked_reconciliation(doc, method=None):
 	):
 		frappe.throw(_("The reconciliation posting date and time must remain as recorded."))
 	_assert_native_payload(doc, count, expected)
-	_verify_current_evidence(count)
+	if lock:
+		_verify_current_evidence(count, lock=True)
+	else:
+		_verify_current_evidence(count)
 
 
 def before_submit_linked_reconciliation(doc, method=None):
 	if not _linked_count(doc):
 		return
-	validate_linked_reconciliation(doc)
-	# Fail closed until native concurrent posting and backdate isolation is
-	# demonstrated on the pinned database/runtime. Repeated reads alone are
-	# not a stock transaction lock.
-	frappe.throw(_("Stock Count reconciliation is pending posting authorization."))
+	if not posting_enabled():
+		validate_linked_reconciliation(doc)
+		frappe.throw(_("Stock Count reconciliation is pending posting authorization."))
+	_require_native("submit", doc)
+	validate_linked_reconciliation(doc, lock=True)
+
+
+def posting_enabled() -> bool:
+	# Explicit operational release gate. CI tests may patch this function but
+	# the site default stays disabled pending six-app qualification.
+	return bool(cint(frappe.conf.get("retailedge_stock_count_posting_enabled")))
+
+
+def before_cancel_linked_reconciliation(doc, method=None):
+	link = _linked_count(doc)
+	if not link:
+		return
+	if not posting_enabled():
+		frappe.throw(_("Stock Count reconciliation is pending posting authorization."))
+	_require_native("cancel", doc)
+	count = _load_count(link.stock_count, lock=True)
+	# Reversal uses native cancellation, not the old pre-posting fingerprint.
+	# Scope and all approved row identities still have to match.
+	_assert_native_payload(doc, count, _approved_rows(count, get_approved_valuation(count.name)))
+	snapshot = read_count_baseline(
+		company=count.company, branch=count.branch, warehouse=count.warehouse,
+		as_at_date=count.as_at_date, frozen_cutoff=count.baseline_cutoff,
+		item_codes=[row.item_code for row in count.get("items")], include_costs=False,
+	)
+	lock_ledger_ranges(snapshot)
+	# Also fail closed for pending valuation work; do not compare the original
+	# digest after the reconciliation itself has changed the ledger.
+	read_ledger_guard(snapshot, locked=True)
 
 
 def prevent_linked_removal(doc, method=None, *args, **kwargs):
