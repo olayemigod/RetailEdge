@@ -33,7 +33,7 @@ class StockCountFileEvidenceMixin:
 
 	def validate(self):
 		previous = self.get_doc_before_save()
-		if self.is_new() and _referenced(self.get("file_url")):
+		if (self.is_new() or (previous and previous.file_url != self.get("file_url"))) and _referenced(self.get("file_url")):
 			frappe.throw(_("A saved count sheet cannot be copied to another attachment."))
 		if previous and _referenced(previous.file_url):
 			if any(str(self.get(field) or "") != str(previous.get(field) or "") for field in (

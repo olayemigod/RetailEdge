@@ -322,3 +322,43 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 				# hooks clean the fixture's file. Restore original bytes first.
 				if path.exists():
 					path.write_bytes(content)
+
+
+	def test_abandonment_preserves_original_without_creating_replacement(self):
+		with patch("retailedge.guided_entry_context.get_operating_context", return_value={"company": COMPANY}):
+			values = {
+				"company": COMPANY, "branch": self.branch, "warehouse": self.warehouse,
+				"as_at_date": nowdate(), "items": [{"item_code": self.item, "counted": 1, "physical_qty": 2}],
+			}
+			for _ in range(2):
+				original = workspace.save_count(values)
+				name, modified = original["name"], str(original["modified"])
+				with self.assertRaises(frappe.ValidationError):
+					workspace.abandon_saved_count(name, modified, "")
+				closed = workspace.abandon_saved_count(name, modified, "Count stopped")
+				self.assertEqual(closed["name"], name)
+				self.assertEqual(closed["action_status"], "Abandoned")
+				self.assertEqual(closed["items"][0]["physical_qty"], 2)
+				self.assertFalse(closed["can_edit"])
+				self.assertFalse(closed["can_abandon"])
+				self.assertFalse(closed["can_recount"])
+				self.assertNotIn("replacement_count", closed["recount"])
+				self.assertEqual(workspace.abandon_saved_count(name, modified, "Retry")["recount"]["reason"], "Count stopped")
+				with self.assertRaises(frappe.ValidationError):
+					workspace.start_recount(name, modified, "Retry")
+				with self.assertRaises((frappe.PermissionError, frappe.ValidationError)):
+					workspace.save_count(values, name=name, modified=modified)
+				self.assertFalse(frappe.db.exists(service.HANDOFF, {"stock_count": name}))
+			self.assertEqual(get_stock_balance(self.item, self.warehouse), 5)
+
+	def test_abandoned_approved_count_cannot_post_existing_reconciliation(self):
+		count = self._count_and_approve(3)
+		with patch("retailedge.guided_entry_context.get_operating_context", return_value={"company": COMPANY}):
+			native = service.create_reconciliation_draft(count.name)
+			closed = workspace.abandon_saved_count(count.name, str(count.modified), "Do not adjust")
+			self.assertEqual(closed["action_status"], "Abandoned")
+			self.assertEqual(closed["valuation"]["net_variance_value"], -200)
+			self.assertFalse(closed["can_prepare_reconciliation"])
+			with patch.object(service, "posting_enabled", return_value=True), self.assertRaises(frappe.ValidationError):
+				frappe.get_doc(service.NATIVE, native["name"]).submit()
+			self.assertEqual(get_stock_balance(self.item, self.warehouse), 5)
