@@ -331,7 +331,7 @@ def _load_direct_reorder_rules(
 				fields=["name", *_REORDER_FIELDS],
 				batch_size=STOCK_POSITION_BATCH_SIZE,
 			)
-			if row.parent in names and row.warehouse in warehouses and not row.warehouse_group
+			if row.parent in names and row.warehouse in warehouses and _is_direct_reorder_rule(row)
 		)
 	return rows
 
@@ -367,6 +367,13 @@ def _new_stock_bucket(item: frappe._dict) -> dict[str, Any]:
 	}
 
 
+def _is_direct_reorder_rule(rule):
+	# ERPNext v16 normalizes an empty group to the target warehouse.
+	warehouse = str(rule.get("warehouse") or "").strip()
+	group = str(rule.get("warehouse_group") or "").strip()
+	return bool(warehouse and (not group or group == warehouse))
+
+
 def _evaluate_direct_reorder_rules(
 	rules: list[Any],
 	projected_by_warehouse: dict[str, float],
@@ -374,7 +381,7 @@ def _evaluate_direct_reorder_rules(
 	configured_count = 0
 	due_rules: list[dict[str, Any]] = []
 	for rule in rules:
-		if rule.get("warehouse_group"):
+		if not _is_direct_reorder_rule(rule):
 			continue
 		warehouse = str(rule.get("warehouse") or "").strip()
 		if not warehouse or warehouse not in projected_by_warehouse:

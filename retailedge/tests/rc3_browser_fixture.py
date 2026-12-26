@@ -2482,7 +2482,7 @@ def qualify_native_stock_position_batching() -> dict:
 				hidden = stock_position.get_stock_position_export(filters)
 		assert page["rows"] == export["rows"] == baseline["rows"]
 		assert page["summary"] == export["summary"] == baseline["summary"]
-		assert export["scan"]["complete"] and export["scan"]["bin_rows"] == export["scan"]["reorder_rows"] == 1
+		assert export["scan"]["complete"] and export["scan"]["bin_rows"] == export["scan"]["reorder_rows"] == 1, export["scan"]
 		row = export["rows"][0]
 		assert row["item_name"] == item.item_name and row["stock_uom"] == "Nos"
 		for field in ("actual_qty", "reserved_qty", "ordered_qty", "projected_qty", "stock_value"):
