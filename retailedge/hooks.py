@@ -330,7 +330,9 @@ has_permission = {
 
 # Extend DocType Class
 # ------------------------------
-# extend_doctype_class = {}
+extend_doctype_class = {
+	"File": ["retailedge.stock_count_attachments.StockCountFileEvidenceMixin"],
+}
 
 # Overriding Methods
 # ------------------------------

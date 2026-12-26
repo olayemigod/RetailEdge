@@ -21,6 +21,7 @@
   "variance_items",
   "notes",
   "evidence",
+  "evidence_sha256",
   "approved_by",
   "approved_on",
   "quantity_only"
@@ -155,6 +156,15 @@
    "read_only": 1,
    "no_copy": 1,
    "default": "0"
+  },
+  {
+   "fieldname": "evidence_sha256",
+   "fieldtype": "Data",
+   "label": "Count Sheet Fingerprint",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1,
+   "permlevel": 1
   }
  ],
  "permissions": [
@@ -209,5 +219,6 @@
  "is_submittable": 1,
  "track_changes": 1,
  "allow_rename": 0,
- "allow_import": 0
+ "allow_import": 0,
+ "protect_attached_files": 1
 }

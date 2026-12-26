@@ -8,7 +8,7 @@ from frappe.utils import cint, flt, get_datetime, now_datetime
 
 from retailedge.stock_count_access import COUNT, can_view_valuation
 
-_HEADER_INPUTS = ("company", "branch", "warehouse", "as_at_date", "notes", "evidence", "currency")
+_HEADER_INPUTS = ("company", "branch", "warehouse", "as_at_date", "notes", "evidence", "evidence_sha256", "currency")
 _ROW_INPUTS = (
 	"item_code", "item_name", "stock_uom", "counted", "reason", "counted_by", "counted_on",
 )

@@ -6,6 +6,7 @@ from frappe.model.document import Document
 from frappe.utils import cint, now_datetime
 
 from retailedge.stock_count_access import COUNT, can_access, can_view_valuation
+from retailedge.stock_count_attachments import apply_evidence_digest
 from retailedge.stock_count_baseline import read_count_baseline
 from retailedge.stock_count_evidence import apply_draft_evidence
 from retailedge.stock_count_movement_guard import assert_unchanged, read_ledger_guard
@@ -26,12 +27,7 @@ class RetailEdgeStockCount(Document):
 			frappe.throw(_("You do not have permission to edit this Stock Count."), frappe.PermissionError)
 		if previous and not cint(previous.get("quantity_only")):
 			frappe.throw(_("Record a new Stock Count to preserve the original evidence."))
-		if self.get("evidence") and (not previous or self.evidence != previous.get("evidence")):
-			if not self.evidence.startswith("/private/files/") or not frappe.db.exists("File", {
-				"file_url": self.evidence, "attached_to_doctype": COUNT,
-				"attached_to_name": self.name, "is_private": 1,
-			}):
-				frappe.throw(_("Select a private file attached to this Stock Count."))
+		apply_evidence_digest(self, previous)
 		self.quantity_only = 1
 		self.approved_by = None
 		self.approved_on = None
