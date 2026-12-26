@@ -166,3 +166,27 @@ class TestStockCountReconciliation(unittest.TestCase):
 		hooks = frappe.get_hooks("doc_events")[service.NATIVE]
 		for event in ("validate", "before_submit", "before_cancel", "on_trash"):
 			self.assertTrue(any("stock_count_reconciliation" in handler for handler in hooks[event]))
+
+
+	def test_release_gate_requires_current_lock_and_native_submit(self):
+		doc = self._native_doc()
+		with (
+			patch.object(service, "_linked_count", return_value=frappe._dict(stock_count="SC-1")),
+			patch.object(service, "posting_enabled", return_value=True),
+			patch.object(service, "_require_native") as require,
+			patch.object(service, "validate_linked_reconciliation") as validate,
+		):
+			service.before_submit_linked_reconciliation(doc)
+		require.assert_called_once_with("submit", doc)
+		validate.assert_called_once_with(doc, lock=True)
+
+	def test_locked_verification_uses_current_read(self):
+		snapshot = {"items": [{"item_code": "A"}]}
+		with (
+			patch.object(service, "read_count_baseline", return_value=snapshot),
+			patch.object(service, "lock_ledger_ranges") as lock,
+			patch.object(service, "read_ledger_guard", return_value={"fingerprint": "guard", "later_movements": False}) as read,
+		):
+			service._verify_current_evidence(self.count, lock=True)
+		lock.assert_called_once_with(snapshot)
+		read.assert_called_once_with(snapshot, locked=True)

@@ -9,6 +9,7 @@ import frappe
 from erpnext.stock.doctype.stock_entry.stock_entry_utils import make_stock_entry
 from frappe.tests import IntegrationTestCase
 from frappe.utils import nowdate
+from erpnext.stock.utils import get_stock_balance
 
 from retailedge import stock_count_reconciliation as service
 from retailedge.branch_context import BRANCH_FIELD_CANDIDATES, get_first_existing_field
@@ -133,3 +134,47 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 				self.assertFalse(frappe.db.exists(doctype, {
 					"voucher_type": service.NATIVE, "voucher_no": draft.name,
 				}))
+
+
+	def test_guarded_native_posting_and_cancellation(self):
+		count = self._count_and_approve(3)
+		with (
+			patch("retailedge.guided_entry_context.get_operating_context", return_value={"company": COMPANY}),
+			patch.object(service, "posting_enabled", return_value=True),
+			stock_fixture.TestQARuntimeSupplierStockAcceptance._temporary_perpetual_inventory(self),
+		):
+			result = service.create_reconciliation_draft(count.name)
+			draft = frappe.get_doc(service.NATIVE, result["name"])
+			draft.submit()
+			self.assertEqual(draft.docstatus, 1)
+			self.assertEqual(get_stock_balance(self.item, self.warehouse), 3)
+			ledger = frappe.get_all("Stock Ledger Entry", filters={
+				"voucher_type": service.NATIVE, "voucher_no": draft.name, "is_cancelled": 0,
+			}, fields=["actual_qty", "qty_after_transaction"])
+			self.assertEqual(len(ledger), 1)
+			self.assertEqual(ledger[0].qty_after_transaction, 3)
+			self.assertEqual(ledger[0].actual_qty, -2)
+			gl = frappe.get_all("GL Entry", filters={
+				"voucher_type": service.NATIVE, "voucher_no": draft.name, "is_cancelled": 0,
+			}, fields=["debit", "credit"])
+			self.assertTrue(gl)
+			self.assertAlmostEqual(sum(row.debit for row in gl), 200)
+			self.assertAlmostEqual(sum(row.credit for row in gl), 200)
+			draft.cancel()
+			self.assertEqual(draft.docstatus, 2)
+			self.assertEqual(get_stock_balance(self.item, self.warehouse), 5)
+			self.assertEqual(service.create_reconciliation_draft(count.name)["docstatus"], 2)
+			self.assertTrue(frappe.db.exists(service.HANDOFF, {"stock_count": count.name}))
+			self.assertEqual(get_approved_valuation(count.name)["net_variance_value"], -200)
+
+	def test_guarded_posting_rejects_intervening_receipt(self):
+		count = self._count_and_approve(3)
+		with patch("retailedge.guided_entry_context.get_operating_context", return_value={"company": COMPANY}):
+			result = service.create_reconciliation_draft(count.name)
+			frappe.set_user("Administrator")
+			make_stock_entry(item_code=self.item, to_warehouse=self.warehouse, qty=1, rate=100, company=COMPANY)
+			frappe.set_user(self.reviewer)
+			with patch.object(service, "posting_enabled", return_value=True), self.assertRaises(frappe.ValidationError):
+				frappe.get_doc(service.NATIVE, result["name"]).submit()
+			self.assertEqual(get_stock_balance(self.item, self.warehouse), 6)
+			self.assertEqual(frappe.db.get_value(service.NATIVE, result["name"], "docstatus"), 0)

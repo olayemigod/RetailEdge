@@ -28,7 +28,7 @@ from retailedge.tests.upgrade_validation_fixture import (
 INDEX = "item_code_warehouse_posting_datetime_creation_index"
 
 
-def _worker(site, sites_path, item_code, warehouse, *, receipt=None):
+def _worker(site, sites_path, item_code, warehouse, *, receipt=None, backdate=None):
 	frappe.init(site=site, sites_path=sites_path)
 	try:
 		frappe.connect()
@@ -38,7 +38,8 @@ def _worker(site, sites_path, item_code, warehouse, *, receipt=None):
 			if receipt:
 				frappe.get_doc("Stock Entry", receipt).cancel()
 			else:
-				make_stock_entry(item_code=item_code, to_warehouse=warehouse, qty=1, rate=100, company=COMPANY)
+				make_stock_entry(item_code=item_code, to_warehouse=warehouse, qty=1, rate=100, company=COMPANY,
+					**({"posting_date": backdate, "posting_time": "00:00:00"} if backdate else {}))
 			# Even an unexpected success never becomes committed stock.
 			return "completed"
 		except (frappe.QueryTimeoutError, frappe.QueryDeadlockError):
@@ -60,7 +61,7 @@ def _probe(pool, sites_path, item_code, warehouse, *, receipt=None):
 	)
 	try:
 		result = pool.submit(
-			_worker, frappe.local.site, sites_path, item_code, warehouse, receipt=receipt,
+			_worker, frappe.local.site, sites_path, item_code, warehouse, receipt=receipt, backdate=backdate,
 		).result(timeout=30)
 		if result != "blocked":
 			raise AssertionError("Native stock operation bypassed the ledger range lock")
@@ -69,7 +70,7 @@ def _probe(pool, sites_path, item_code, warehouse, *, receipt=None):
 	# Positive control: the same operation must work after release, otherwise
 	# a lock timeout elsewhere or a bad fixture could produce false confidence.
 	result = pool.submit(
-		_worker, frappe.local.site, sites_path, item_code, warehouse, receipt=receipt,
+		_worker, frappe.local.site, sites_path, item_code, warehouse, receipt=receipt, backdate=backdate,
 	).result(timeout=30)
 	if result != "completed":
 		raise AssertionError("Native stock operation did not recover after lock release")
@@ -118,6 +119,7 @@ def run():
 		if _probe(pool, sites_path, items[1], warehouse) != 0:
 			raise AssertionError("Expected an empty item/warehouse ledger range")
 		_probe(pool, sites_path, items[0], warehouse, receipt=receipt.name)
+		_probe(pool, sites_path, items[0], warehouse, backdate=str(receipt.posting_date))
 	if get_stock_balance(items[0], warehouse) != 5 or get_stock_balance(items[1], warehouse) != 0:
 		raise AssertionError("Probe worker changed committed stock")
-	print("STOCK_COUNT_CONCURRENCY_PROBE=PASS existing-range empty-range cancellation positive-controls")
+	print("STOCK_COUNT_CONCURRENCY_PROBE=PASS existing-range empty-range cancellation backdated-receipt positive-controls")
