@@ -24,7 +24,7 @@
 				</section>
 				<template v-else>
 					<section class="count-card">
-						<div class="count-actions"><EdgeStatusBadge :label="draft.reconciliation?.status || draft.count_status || 'Draft'" :status="draft.reconciliation?.status || draft.count_status || 'Draft'" />
+						<div class="count-actions"><EdgeStatusBadge :label="draft.action_status || draft.count_status || 'Draft'" :status="draft.action_status || draft.count_status || 'Draft'" />
 							<span>{{ draft.items_counted || 0 }} counted · {{ draft.variance_items || 0 }} with differences</span></div>
 						<EdgeDocumentForm :schema="countSchema" :modelValue="draft" :readonly="!canEdit || busy" :linkSearcher="formSearch" @update:modelValue="updateHeader" />
 						<p v-if="needsBaseline">Save the item selection to establish the system quantities before recording physical quantities.</p>
@@ -32,13 +32,13 @@
 					</section>
 					<section class="count-card">
 						<h3>Items counted</h3>
-						<div v-if="canEdit && !hasCounts" class="count-buttons">
+						<div v-if="canEdit && !hasCounts && !draft.is_recount" class="count-buttons">
 							<EdgeLinkField v-model="selectedItem" label="Add item" :searcher="itemSearch" :disabled="busy || !draft.warehouse" @select="addItem" />
 						</div>
 						<EdgeDataTable v-if="!canEdit" :columns="itemColumns" :rows="displayItems" />
 						<div v-else class="count-items">
 							<article v-for="(item, index) in draft.items" :key="item.item_code" class="count-item">
-								<div class="count-actions"><strong>{{ item.item_name || item.item_code }}</strong><button v-if="!hasCounts" type="button" class="edge-button" :disabled="busy" @click="removeItem(index)">Remove</button></div>
+								<div class="count-actions"><strong>{{ item.item_name || item.item_code }}</strong><button v-if="!hasCounts && !draft.is_recount" type="button" class="edge-button" :disabled="busy" @click="removeItem(index)">Remove</button></div>
 								<small>{{ item.item_code }} · {{ item.stock_uom || "Stock unit" }}</small>
 								<div class="count-item-grid">
 									<div><small>System quantity</small><div>{{ needsBaseline ? "—" : quantity(item.system_qty) }}</div></div>
@@ -52,7 +52,7 @@
 							<EdgeEmptyState v-if="!draft.items.length" title="No items selected" description="Add stock items to prepare the count sheet." />
 						</div>
 						<div v-if="canEdit" class="count-buttons">
-							<button v-if="hasCounts" type="button" class="edge-button" :disabled="busy" @click="clearCounts">Clear Physical Counts</button>
+							<button v-if="hasCounts && !draft.name" type="button" class="edge-button" :disabled="busy" @click="clearCounts">Clear Physical Counts</button>
 							<button type="button" class="edge-button edge-button--primary" data-edgesuite-save :disabled="busy || !draft.items.length" @click="save">Save Draft</button>
 						</div>
 					</section>
@@ -60,9 +60,11 @@
 						<h3>Count sheet and approval</h3>
 						<p>{{ draft.evidence ? "Evidence: " + String(draft.evidence).split('/').pop() : "No count sheet attached." }}</p>
 						<p v-if="draft.approved_by">Approved by {{ draft.approved_by }} · {{ draft.approved_on }}</p>
+						<div v-if="draft.recount"><p>Recount reason: {{ draft.recount.reason }}</p><p>Requested by {{ draft.recount.requested_by }}</p><button v-if="draft.recount.replacement_count" type="button" class="edge-button" :disabled="busy" @click="openCount(draft.recount.replacement_count)">Open Replacement Count</button></div>
+						<div v-if="draft.can_recount"><EdgeTextarea v-model="recountReason" label="Reason for recount" :disabled="busy || dirty" :rows="2" /><button type="button" class="edge-button" :disabled="busy || dirty || !recountReason.trim()" @click="recount">Start Recount</button></div>
 						<div class="count-buttons">
 							<button v-if="canEdit" type="button" class="edge-button" :disabled="busy || dirty" @click="uploadEvidence">Attach Count Sheet</button>
-							<button v-if="context.show_costs && !draft.docstatus && draft.count_status === 'Ready for Review'" type="button" class="edge-button" :disabled="busy || dirty" @click="preview">Review Valuation</button>
+							<button v-if="context.show_costs && !draft.recount && !draft.docstatus && draft.count_status === 'Ready for Review'" type="button" class="edge-button" :disabled="busy || dirty" @click="preview">Review Valuation</button>
 							<button v-if="draft.can_approve" type="button" class="edge-button edge-button--primary" :disabled="busy || dirty" @click="approve">Approve Count</button>
 							<button v-if="draft.can_prepare_reconciliation" type="button" class="edge-button edge-button--primary" :disabled="busy || dirty" @click="prepare">Prepare Reconciliation</button>
 							<button v-if="canUseNativeDesk && draft.reconciliation?.name" type="button" class="edge-button" :disabled="busy || dirty" @click="advancedReconciliation">Advanced Reconciliation</button>
@@ -73,7 +75,7 @@
 							<div><small>Excess value</small><div>{{ money(draft.valuation.excess_value, draft.valuation.currency) }}</div></div>
 							<div><small>Net variance value</small><div>{{ money(draft.valuation.net_variance_value, draft.valuation.currency) }}</div></div>
 						</div>
-						<p v-if="draft.reconciliation?.status === 'Reconciliation Draft' && !context.posting_enabled">This adjustment is awaiting stock posting authorization.</p>
+						<p v-if="!draft.recount && draft.reconciliation?.status === 'Reconciliation Draft' && !context.posting_enabled">This adjustment is awaiting stock posting authorization.</p>
 					</section>
 				</template>
 			</template>
@@ -106,7 +108,7 @@ export default {
 	components: Object.fromEntries(COMPONENTS.map(name => [name, window.EdgeSuiteUI?.components?.[name]])),
 	data() {
 		return {context: {}, userName: "", menuItems: [], canUseNativeDesk: false, filters: {},
-			register: {rows: [], page: 1}, draft: null, saved: "", needsBaseline: false, selectedItem: "",
+			register: {rows: [], page: 1}, draft: null, saved: "", needsBaseline: false, selectedItem: "", recountReason: "",
 			initializing: true, startupError: "", busy: false, error: "", sequence: 0};
 	},
 	computed: {
@@ -114,7 +116,7 @@ export default {
 		dirty() { return !!this.draft && JSON.stringify(editableData(this.draft)) !== this.saved; },
 		hasCounts() { return (this.draft?.items || []).some(row => Number(row.counted)); },
 		filterSchema() { return schema([...scopeFields(false), field("count_status", "Count Status", "Select", {options: this.context.statuses || []}), field("reference", "Reference")]); },
-		countSchema() { return schema([...scopeFields(this.hasCounts), field("notes", "Count Notes", "Small Text")]); },
+		countSchema() { return schema([...scopeFields(this.hasCounts || !!this.draft?.is_recount), field("notes", "Count Notes", "Small Text")]); },
 		registerColumns() {
 			const cols = [field("name","Count"),field("as_at_date","As at Date"),field("company","Company"),field("branch","Branch"),field("warehouse","Warehouse"),
 				field("items_counted","Items Counted","Int"),field("variance_items","Items with Differences","Int"),field("action_status","Status","Data",{status:true})];
@@ -164,21 +166,21 @@ export default {
 		updateHeader(next) {
 			if(!this.canEdit || this.busy)return;
 			const changed=["company","branch","warehouse","as_at_date"].some(key=>next[key]!==this.draft[key]);
-			if(changed && this.hasCounts)return;
+			if(changed && (this.hasCounts || this.draft.is_recount))return;
 			if(next.company!==this.draft.company){next.branch="";next.warehouse="";}
 			else if(next.branch!==this.draft.branch)next.warehouse="";
 			if(changed){this.needsBaseline=true;next.valuation=null;}
 			this.draft=next;
 		},
-		installDraft(doc) { this.draft=clone(doc);this.saved=JSON.stringify(editableData(this.draft));this.needsBaseline=!doc.name;this.selectedItem=""; },
+		installDraft(doc) { this.draft=clone(doc);this.saved=JSON.stringify(editableData(this.draft));this.needsBaseline=!doc.name;this.selectedItem="";this.recountReason=""; },
 		newCount() { this.error="";this.installDraft({company:this.context.company,branch:this.context.branch,warehouse:"",as_at_date:this.context.as_at_date,notes:"",items:[],docstatus:0,can_edit:true}); },
 		async openCount(name) {
 			if(this.busy)return;this.busy=true;this.error="";
 			try {this.installDraft(await call(API+"get_count",{name}));} catch(error){this.error=this.message(error,"Unable to open the count.");}
 			finally{this.busy=false;}
 		},
-		addItem(option) {if(!this.canEdit || this.hasCounts)return;const code=option.value;if(code && !this.draft.items.some(row=>row.item_code===code)){this.draft.items.push({item_code:code,item_name:option.label,stock_uom:option.description,counted:0,physical_qty:0,reason:""});this.needsBaseline=true;}this.selectedItem="";},
-		removeItem(index) {if(this.hasCounts)return;this.draft.items.splice(index,1);this.needsBaseline=true;},
+		addItem(option) {if(!this.canEdit || this.hasCounts || this.draft.is_recount)return;const code=option.value;if(code && !this.draft.items.some(row=>row.item_code===code)){this.draft.items.push({item_code:code,item_name:option.label,stock_uom:option.description,counted:0,physical_qty:0,reason:""});this.needsBaseline=true;}this.selectedItem="";},
+		removeItem(index) {if(this.hasCounts || this.draft.is_recount)return;this.draft.items.splice(index,1);this.needsBaseline=true;},
 		setCounted(row,value){row.counted=value?1:0;if(!value)row.physical_qty=0;else row.physical_qty="";},
 		clearCounts(){if(!window.confirm("Clear all physical quantities and save a new stock balance before counting again?"))return;for(const row of this.draft.items){row.counted=0;row.physical_qty=0;row.reason="";}this.needsBaseline=true;},
 		async save() {
@@ -191,6 +193,7 @@ export default {
 		async action(method, args = {}) { if(this.busy || this.dirty)return;this.busy=true;this.error="";
 			try{this.installDraft(await call(API+method,{name:this.draft.name,modified:this.draft.modified,...args}));}
 			catch(error){this.error=this.message(error,"Unable to complete this action.");}finally{this.busy=false;} },
+		recount(){if(this.draft.can_recount && this.recountReason.trim() && window.confirm("Preserve this count and start a new count sheet for the same items?"))return this.action("start_recount",{reason:this.recountReason.trim()});},
 		approve(){if(window.confirm("Approve this saved count and preserve its evidence?"))return this.action("approve_count");},
 		async preview(){if(this.busy||this.dirty)return;this.busy=true;this.error="";try{this.draft.valuation=await call(API+"preview_valuation",{name:this.draft.name});}catch(error){this.error=this.message(error,"Unable to review the valuation.");}finally{this.busy=false;}},
 		async prepare(){if(this.busy||this.dirty||!window.confirm("Prepare a native stock reconciliation draft from these approved differences?"))return;this.busy=true;this.error="";try{await call("retailedge.stock_count_reconciliation.create_reconciliation_draft",{stock_count:this.draft.name});this.installDraft(await call(API+"get_count",{name:this.draft.name}));}catch(error){this.error=this.message(error,"Unable to prepare reconciliation.");}finally{this.busy=false;}},

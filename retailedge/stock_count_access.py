@@ -114,6 +114,10 @@ def has_permission(doc, ptype=None, user=None, debug=False):
 	if doc.warehouse not in _scope_locations(doc.company, user).get(doc.branch, set()):
 		return False
 	if ptype in {"write", "submit"}:
+		from retailedge.stock_count_recount import get_recount
+
+		if get_recount(doc.get("name")):
+			return False
 		# During native submit the incoming document has docstatus 1, while
 		# the persisted count is still a draft.
 		status = frappe.db.get_value(COUNT, doc.name, "docstatus") if doc.get("name") else None
