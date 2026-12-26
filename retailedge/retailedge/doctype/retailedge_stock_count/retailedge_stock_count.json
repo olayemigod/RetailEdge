@@ -1,0 +1,162 @@
+{
+ "doctype": "DocType",
+ "name": "RetailEdge Stock Count",
+ "module": "RetailEdge",
+ "owner": "Administrator",
+ "creation": "2026-12-26 00:00:00.000000",
+ "modified": "2026-12-26 00:00:00.000000",
+ "engine": "InnoDB",
+ "field_order": [
+  "company",
+  "branch",
+  "warehouse",
+  "as_at_date",
+  "baseline_cutoff",
+  "count_status",
+  "currency",
+  "items",
+  "items_counted",
+  "variance_items",
+  "cost_available",
+  "shortage_value",
+  "excess_value",
+  "net_variance_value",
+  "notes",
+  "evidence"
+ ],
+ "fields": [
+  {
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "label": "Company",
+   "options": "Company",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "branch",
+   "fieldtype": "Link",
+   "label": "Branch",
+   "options": "Branch",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "warehouse",
+   "fieldtype": "Link",
+   "label": "Warehouse",
+   "options": "Warehouse",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "as_at_date",
+   "fieldtype": "Date",
+   "label": "As at Date",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "baseline_cutoff",
+   "fieldtype": "Datetime",
+   "label": "Stock Balance Cutoff",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "count_status",
+   "fieldtype": "Select",
+   "label": "Count Status",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "Counting\nReady for Review",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "currency",
+   "fieldtype": "Link",
+   "label": "Currency",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "Currency"
+  },
+  {
+   "fieldname": "items",
+   "fieldtype": "Table",
+   "label": "Items",
+   "options": "RetailEdge Stock Count Item",
+   "reqd": 1
+  },
+  {
+   "fieldname": "items_counted",
+   "fieldtype": "Int",
+   "label": "Items Counted",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "variance_items",
+   "fieldtype": "Int",
+   "label": "Items with Differences",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "cost_available",
+   "fieldtype": "Check",
+   "label": "Variance Value Available",
+   "read_only": 1,
+   "no_copy": 1,
+   "permlevel": 1
+  },
+  {
+   "fieldname": "shortage_value",
+   "fieldtype": "Currency",
+   "label": "Shortage Value",
+   "read_only": 1,
+   "no_copy": 1,
+   "permlevel": 1,
+   "options": "currency"
+  },
+  {
+   "fieldname": "excess_value",
+   "fieldtype": "Currency",
+   "label": "Excess Value",
+   "read_only": 1,
+   "no_copy": 1,
+   "permlevel": 1,
+   "options": "currency"
+  },
+  {
+   "fieldname": "net_variance_value",
+   "fieldtype": "Currency",
+   "label": "Net Variance Value",
+   "read_only": 1,
+   "no_copy": 1,
+   "permlevel": 1,
+   "options": "currency"
+  },
+  {
+   "fieldname": "notes",
+   "fieldtype": "Small Text",
+   "label": "Count Notes"
+  },
+  {
+   "fieldname": "evidence",
+   "fieldtype": "Attach",
+   "label": "Count Sheet"
+  }
+ ],
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "autoname": "format:SC-{YYYY}-{#####}",
+ "is_submittable": 1,
+ "track_changes": 1,
+ "allow_rename": 0,
+ "allow_import": 0
+}
