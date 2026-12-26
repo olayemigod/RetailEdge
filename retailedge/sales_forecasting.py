@@ -10,8 +10,6 @@ from frappe.utils import add_months, cint, flt, get_first_day, get_last_day, get
 
 from retailedge.forecasting import MAX_FORECAST_HORIZON, build_baseline_forecast
 from retailedge.sales_reporting import (
-	MAX_INVOICE_SCAN_ROWS,
-	MAX_ITEM_SCAN_ROWS,
 	_assert_report_access,
 	_coerce_filters,
 	_company_currency,
@@ -19,6 +17,7 @@ from retailedge.sales_reporting import (
 	_get_invoice_items,
 	_get_permitted_invoice_headers,
 	_validate_filters,
+	search_sales_reporting_options,
 )
 
 DEFAULT_HISTORY_MONTHS = 6
@@ -43,14 +42,36 @@ def get_sales_forecast_export(filters: dict[str, Any] | str | None = None) -> di
 		"summary": dataset["summary"],
 		"company_currency": dataset["company_currency"],
 		"metadata": dataset["metadata"],
+		"scope": dataset["scope"],
+		"scan": dataset["scan"],
 	}
+
+
+@frappe.whitelist()
+def search_sales_forecast_options(
+	kind: str, txt: str = "", filters: dict[str, Any] | str | None = None
+) -> list[dict[str, str]]:
+	"""Search against the currently selected completed months, not the last report run."""
+	resolved = _coerce_filters(filters)
+	kind = str(kind or "").strip().lower()
+	if kind in {"customer", "salesperson"}:
+		resolved = _normalise_filters(resolved)
+	return search_sales_reporting_options(
+		kind=kind,
+		txt=txt,
+		company=resolved.get("company") or "",
+		branch=resolved.get("branch") or "",
+		item_group=resolved.get("item_group") or "",
+		from_date=resolved.from_date if kind in {"customer", "salesperson"} else "",
+		to_date=resolved.to_date if kind in {"customer", "salesperson"} else "",
+	)
 
 
 def _normalise_filters(filters: dict[str, Any] | str | None) -> frappe._dict:
 	resolved = _coerce_filters(filters)
 	if not resolved.get("company"):
 		resolved.company = str(frappe.defaults.get_user_default("Company") or "").strip()
-	resolved.as_of_date = str(resolved.get("as_of_date") or nowdate())
+	resolved.as_of_date = getdate(resolved.get("as_of_date") or nowdate()).isoformat()
 	if getdate(resolved.as_of_date) > getdate(nowdate()):
 		frappe.throw(_("As of Date cannot be in the future."))
 	resolved.history_months = _bounded_int(
@@ -162,17 +183,18 @@ def _build_sales_forecast_dataset(filters: frappe._dict) -> dict[str, Any]:
 		"scan": {
 			"invoices": len(headers),
 			"item_rows": len(items),
-			"invoice_limit": MAX_INVOICE_SCAN_ROWS,
-			"item_limit": MAX_ITEM_SCAN_ROWS,
+			"matching_invoices": sum(row["invoice_count"] + row["return_count"] for row in actual_rows),
+			"item_scoped": item_scoped,
+			"complete": True,
 		},
 		"metadata": {
 			"sales_truth": "Submitted ERPNext Sales Invoice",
-			"item_truth": "Submitted ERPNext Sales Invoice Item when Item, Item Group, or Warehouse scope is selected",
+			"item_truth": "Net sales of matching items on submitted sales invoices when an Item, Item Group, or Warehouse is selected",
 			"returns_treatment": "Submitted return invoices reduce monthly net sales and remain separately visible as return value",
 			"history_policy": "Completed calendar months only; partial current month is excluded unless the as-of date is the calendar month end",
 			"zero_period_policy": "A completed month with no matching submitted invoices is supplied explicitly as zero actual sales",
 			"forecast_engine": forecast["metadata"],
-			"profit_truth": "This report forecasts sales only; ERPNext Profit and Loss remains financial profit truth",
+			"profit_truth": "This report estimates sales, not profit. Refer to Profit and Loss for actual profit.",
 			"mutates_accounting_documents": False,
 		},
 	}
@@ -272,9 +294,9 @@ def _columns(currency: str) -> list[dict[str, Any]]:
 		{"fieldname": "period_start", "label": _("Month"), "fieldtype": "Date"},
 		{"fieldname": "row_type", "label": _("Type"), "fieldtype": "Data"},
 		{"fieldname": "gross_sales", "label": _("Gross Sales"), "fieldtype": "Currency", "options": currency},
-		{"fieldname": "returns_value", "label": _("Returns"), "fieldtype": "Currency", "options": currency},
+		{"fieldname": "returns_value", "label": _("Return Value"), "fieldtype": "Currency", "options": currency},
 		{"fieldname": "net_sales", "label": _("Actual Net Sales"), "fieldtype": "Currency", "options": currency},
 		{"fieldname": "forecast", "label": _("Forecast Net Sales"), "fieldtype": "Currency", "options": currency},
 		{"fieldname": "invoice_count", "label": _("Sales Invoices"), "fieldtype": "Int"},
-		{"fieldname": "return_count", "label": _("Returns"), "fieldtype": "Int"},
+		{"fieldname": "return_count", "label": _("Return Invoices"), "fieldtype": "Int"},
 	]
