@@ -11,6 +11,7 @@ from frappe.utils import cint, flt
 from retailedge.branch_context import resolve_branch_from_warehouse
 from retailedge.cost_visibility import should_hide_cost_price
 from retailedge.operating_context import get_allowed_operating_branches, get_operational_branch_scope
+from retailedge.reporting_batches import batched_names, iter_named_rows
 from retailedge.reporting_capabilities import require_report_view_access
 from retailedge.retailedge.report.retailedge_stock_movement_history.retailedge_stock_movement_history import (
 	get_branch_warehouses,
@@ -25,6 +26,7 @@ MAX_BIN_SCAN_ROWS = 10000
 MAX_REORDER_SCAN_ROWS = 10000
 MAX_ITEM_SCOPE = 5000
 MAX_DUE_LOCATION_SUMMARY = 5
+STOCK_POSITION_BATCH_SIZE = 500
 
 _BASE_BIN_FIELDS = (
 	"item_code",
@@ -84,9 +86,7 @@ def get_stock_position_context() -> dict[str, Any]:
 		"show_costs": int(show_costs),
 		"limits": {
 			"warehouse_scope": MAX_WAREHOUSE_SCOPE,
-			"bin_scan": MAX_BIN_SCAN_ROWS,
-			"reorder_scan": MAX_REORDER_SCAN_ROWS,
-			"item_scope": MAX_ITEM_SCOPE,
+			"batch_size": STOCK_POSITION_BATCH_SIZE,
 			"page_size": MAX_PAGE_SIZE,
 			"link_results": MAX_LINK_RESULTS,
 		},
@@ -183,48 +183,31 @@ def _build_stock_position_dataset(filters: frappe._dict) -> dict[str, Any]:
 	_validate_filters(filters)
 	_assert_report_access(filters)
 	warehouses = _resolve_warehouse_scope(filters)
-	item_scope = _resolve_item_scope(filters)
 	show_costs = not should_hide_cost_price()
 
-	if item_scope is not None and not item_scope:
+	# Read only native-permitted active stock Items before accessing their children.
+	item_map = _get_stock_position_items(filters)
+	if not item_map:
 		return _empty_dataset(filters, warehouses, show_costs)
-
-	bin_filters: dict[str, Any] = {"warehouse": ["in", warehouses]}
-	if filters.get("item_code"):
-		bin_filters["item_code"] = filters.item_code
-	elif item_scope is not None:
-		bin_filters["item_code"] = ["in", item_scope]
 
 	fields = list(_BASE_BIN_FIELDS)
 	if show_costs:
 		fields.extend(_COST_BIN_FIELDS)
-	bin_rows = frappe.get_list(
-		"Bin",
-		filters=bin_filters,
-		fields=fields,
-		order_by="item_code asc, warehouse asc",
-		limit=MAX_BIN_SCAN_ROWS + 1,
-	)
-	if len(bin_rows) > MAX_BIN_SCAN_ROWS:
-		frappe.throw(
-			_(
-				"More than {0} stock position rows match this scope. Narrow the Branch, Warehouse, Item Group, or Item before loading Stock Position."
-			).format(MAX_BIN_SCAN_ROWS)
+	bin_rows = [
+		row
+		for names in batched_names(sorted(item_map), STOCK_POSITION_BATCH_SIZE)
+		for row in iter_named_rows(
+			lambda **kwargs: frappe.get_list("Bin", **kwargs),
+			filters={"warehouse": ["in", warehouses], "item_code": ["in", names]},
+			fields=["name", *fields],
+			batch_size=STOCK_POSITION_BATCH_SIZE,
 		)
-
-	reorder_rows = _load_direct_reorder_rules(warehouses, filters=filters, item_scope=item_scope)
-	item_codes = sorted(
-		{str(row.item_code) for row in bin_rows if row.item_code}
-		| {str(row.parent) for row in reorder_rows if row.parent}
-	)
-	if len(item_codes) > MAX_ITEM_SCOPE:
-		frappe.throw(
-			_("More than {0} stock items match this scope. Narrow the Branch, Warehouse, Item Group, or Item first.").format(
-				MAX_ITEM_SCOPE
-			)
-		)
-
-	item_map = _get_item_metadata(item_codes)
+		if row.item_code in item_map and row.item_code in names and row.warehouse in warehouses
+	]
+	reorder_rows = _load_direct_reorder_rules(warehouses, filters=filters, item_scope=sorted(item_map))
+	# A stock item without a Bin or direct reorder rule is not a stock position.
+	item_codes = {row.item_code for row in bin_rows} | {row.parent for row in reorder_rows}
+	item_map = {code: item for code, item in item_map.items() if code in item_codes}
 	aggregated: dict[str, dict[str, Any]] = {
 		item_code: _new_stock_bucket(item)
 		for item_code, item in item_map.items()
@@ -261,8 +244,8 @@ def _build_stock_position_dataset(filters: frappe._dict) -> dict[str, Any]:
 			_evaluate_direct_reorder_rules(
 				reorder_by_item.get(item_code) or [],
 				{
-					warehouse: projected_by_location.get((item_code, warehouse), 0.0)
-					for warehouse in warehouses
+					rule.warehouse: projected_by_location.get((item_code, rule.warehouse), 0.0)
+					for rule in reorder_by_item.get(item_code, [])
 				},
 			)
 		)
@@ -275,7 +258,7 @@ def _build_stock_position_dataset(filters: frappe._dict) -> dict[str, Any]:
 			continue
 		rows.append(bucket)
 
-	rows.sort(key=lambda row: (str(row.get("item_group") or ""), str(row.get("item_code") or "")))
+	rows.sort(key=lambda row: (str(row.get("item_group") or ""), str(row.get("item_name") or "").casefold(), str(row.get("item_code") or "")))
 	currency = _company_currency(filters.company) if show_costs else ""
 	return {
 		"columns": _columns(currency, show_costs=show_costs),
@@ -291,11 +274,10 @@ def _build_stock_position_dataset(filters: frappe._dict) -> dict[str, Any]:
 		},
 		"scan": {
 			"bin_rows": len(bin_rows),
-			"bin_limit": MAX_BIN_SCAN_ROWS,
 			"reorder_rows": len(reorder_rows),
-			"reorder_limit": MAX_REORDER_SCAN_ROWS,
 			"warehouse_count": len(warehouses),
 			"warehouse_limit": MAX_WAREHOUSE_SCOPE,
+			"complete": True,
 		},
 	}
 
@@ -316,10 +298,10 @@ def _empty_dataset(filters: frappe._dict, warehouses: list[str], show_costs: boo
 		},
 		"scan": {
 			"bin_rows": 0,
-			"bin_limit": MAX_BIN_SCAN_ROWS,
 			"reorder_rows": 0,
-			"reorder_limit": MAX_REORDER_SCAN_ROWS,
 			"warehouse_count": len(warehouses),
+			"warehouse_limit": MAX_WAREHOUSE_SCOPE,
+			"complete": True,
 		},
 	}
 
@@ -330,27 +312,45 @@ def _load_direct_reorder_rules(
 	filters: frappe._dict,
 	item_scope: list[str] | None,
 ) -> list[frappe._dict]:
-	"""Load only scope-bounded Item Reorder rows; group-availability rules are ignored later."""
-	reorder_filters: dict[str, Any] = {"warehouse": ["in", warehouses]}
+	"""Read direct native reorder rules only for permitted Item parents."""
+	permitted_items = item_scope if item_scope is not None else sorted(_get_stock_position_items(filters))
 	if filters.get("item_code"):
-		reorder_filters["parent"] = filters.item_code
-	elif item_scope is not None:
-		reorder_filters["parent"] = ["in", item_scope]
-
-	rows = frappe.get_all(
-		"Item Reorder",
-		filters=reorder_filters,
-		fields=list(_REORDER_FIELDS),
-		order_by="parent asc, warehouse asc, idx asc",
-		limit=MAX_REORDER_SCAN_ROWS + 1,
-	)
-	if len(rows) > MAX_REORDER_SCAN_ROWS:
-		frappe.throw(
-			_(
-				"More than {0} direct reorder rules match this scope. Narrow the Branch, Warehouse, Item Group, or Item before loading Stock Position."
-			).format(MAX_REORDER_SCAN_ROWS)
+		permitted_items = [code for code in permitted_items if code == filters.item_code]
+	rows = []
+	for names in batched_names(permitted_items, STOCK_POSITION_BATCH_SIZE):
+		rows.extend(
+			row
+			for row in iter_named_rows(
+				lambda **kwargs: frappe.get_all("Item Reorder", **kwargs),
+				filters={
+					"warehouse": ["in", warehouses],
+					"parent": ["in", names],
+					"parenttype": "Item",
+					"parentfield": "reorder_levels",
+				},
+				fields=["name", *_REORDER_FIELDS],
+				batch_size=STOCK_POSITION_BATCH_SIZE,
+			)
+			if row.parent in names and row.warehouse in warehouses and _is_direct_reorder_rule(row)
 		)
-	return [row for row in rows if row.warehouse and not row.warehouse_group]
+	return rows
+
+
+def _get_stock_position_items(filters: frappe._dict) -> dict[str, frappe._dict]:
+	item_filters = {"disabled": 0, "is_stock_item": 1}
+	if filters.get("item_group"):
+		item_filters["item_group"] = filters.item_group
+	if filters.get("item_code"):
+		item_filters["name"] = filters.item_code
+	return {
+		row.name: row
+		for row in iter_named_rows(
+			lambda **kwargs: frappe.get_list("Item", **kwargs),
+			filters=item_filters,
+			fields=["name", "item_name", "item_group", "stock_uom"],
+			batch_size=STOCK_POSITION_BATCH_SIZE,
+		)
+	}
 
 
 def _new_stock_bucket(item: frappe._dict) -> dict[str, Any]:
@@ -367,6 +367,13 @@ def _new_stock_bucket(item: frappe._dict) -> dict[str, Any]:
 	}
 
 
+def _is_direct_reorder_rule(rule):
+	# ERPNext v16 normalizes an empty group to the target warehouse.
+	warehouse = str(rule.get("warehouse") or "").strip()
+	group = str(rule.get("warehouse_group") or "").strip()
+	return bool(warehouse and (not group or group == warehouse))
+
+
 def _evaluate_direct_reorder_rules(
 	rules: list[Any],
 	projected_by_warehouse: dict[str, float],
@@ -374,7 +381,7 @@ def _evaluate_direct_reorder_rules(
 	configured_count = 0
 	due_rules: list[dict[str, Any]] = []
 	for rule in rules:
-		if rule.get("warehouse_group"):
+		if not _is_direct_reorder_rule(rule):
 			continue
 		warehouse = str(rule.get("warehouse") or "").strip()
 		if not warehouse or warehouse not in projected_by_warehouse:
@@ -623,8 +630,8 @@ def _summary(rows: list[dict[str, Any]], *, show_costs: bool) -> list[dict[str, 
 
 def _columns(currency: str, *, show_costs: bool) -> list[dict[str, Any]]:
 	columns = [
-		{"fieldname": "item_code", "label": _("Item Code"), "fieldtype": "Link", "options": "Item"},
 		{"fieldname": "item_name", "label": _("Item Name"), "fieldtype": "Data"},
+		{"fieldname": "item_code", "label": _("Item Code"), "fieldtype": "Link", "options": "Item"},
 		{"fieldname": "item_group", "label": _("Item Group"), "fieldtype": "Link", "options": "Item Group"},
 		{"fieldname": "stock_uom", "label": _("UOM"), "fieldtype": "Link", "options": "UOM"},
 		{"fieldname": "actual_qty", "label": _("On Hand"), "fieldtype": "Float"},

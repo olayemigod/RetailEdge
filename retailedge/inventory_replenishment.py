@@ -260,7 +260,7 @@ def _evaluate_rule(
 		"configured_reorder_qty": max(flt(rule.get("warehouse_reorder_qty")), 0.0),
 		"inherited_from_template": inherited_from,
 	}
-	if warehouse_group:
+	if warehouse_group and warehouse_group != base["warehouse"]:
 		return {
 			**base,
 			"projected_qty": None,

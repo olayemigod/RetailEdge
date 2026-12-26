@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from retailedge.stock_position import (
-	MAX_REORDER_SCAN_ROWS,
+	STOCK_POSITION_BATCH_SIZE,
 	_evaluate_direct_reorder_rules,
 	_matches_stock_status,
 	_row_has_stock_signal,
@@ -120,6 +120,20 @@ class TestC21ReplenishmentReview(unittest.TestCase):
 		self.assertEqual(result["suggested_reorder_qty"], 7)
 		self.assertEqual(result["reorder_request_types"], "Purchase, Transfer")
 
+	def test_native_same_warehouse_group_is_direct(self):
+		result = _evaluate_direct_reorder_rules(
+			[{
+				"warehouse": "Main - RET",
+				"warehouse_group": "Main - RET",
+				"warehouse_reorder_level": 10,
+				"warehouse_reorder_qty": 3,
+				"material_request_type": "Purchase",
+			}],
+			{"Main - RET": 4},
+		)
+		self.assertEqual(result["reorder_due"], 1)
+		self.assertEqual(result["suggested_reorder_qty"], 6)
+
 	def test_group_availability_rule_is_not_reinterpreted(self):
 		result = _evaluate_direct_reorder_rules(
 			[
@@ -152,10 +166,11 @@ class TestC21ReplenishmentReview(unittest.TestCase):
 	def test_backend_scope_scans_and_read_only_contract(self):
 		source = (APP_ROOT / "stock_position.py").read_text()
 		self.assertIn('"Item Reorder"', source)
-		self.assertIn('reorder_filters: dict[str, Any] = {"warehouse": ["in", warehouses]}', source)
-		self.assertIn('return [row for row in rows if row.warehouse and not row.warehouse_group]', source)
-		self.assertIn("limit=MAX_REORDER_SCAN_ROWS + 1", source)
-		self.assertEqual(MAX_REORDER_SCAN_ROWS, 10000)
+		self.assertIn('"parenttype": "Item"', source)
+		self.assertIn('"parentfield": "reorder_levels"', source)
+		self.assertIn('if row.parent in names and row.warehouse in warehouses and _is_direct_reorder_rule(row)', source)
+		self.assertIn("batch_size=STOCK_POSITION_BATCH_SIZE", source)
+		self.assertEqual(STOCK_POSITION_BATCH_SIZE, 500)
 		self.assertIn('if cint(row.get("reorder_due")):', source)
 		for forbidden in (
 			"reorder_item(",
@@ -176,7 +191,7 @@ class TestC21ReplenishmentReview(unittest.TestCase):
 		self.assertIn("EdgeReportShell", component)
 		self.assertIn("EdgeExportMenu", component)
 		self.assertIn('"Reorder Due"', component)
-		self.assertIn("ERPNext Bin + direct Item Reorder rules", component)
+		self.assertIn("Current stock and warehouse reorder rules", component)
 		self.assertIn("loadExportDataset", component)
 		self.assertIn("openReportCell", component)
 		for forbidden in ("frappe.ui.Dialog", "frappe.prompt", "frappe.msgprint", "window.EdgeUI"):

@@ -35,8 +35,8 @@ def test_shared_stock_position_consumer_uses_report_shell_without_custom_table_o
 		"search_stock_position_options",
 		"resolve_branch_warehouse_selection",
 		"Include zero rows",
-		"Cost values hidden by RetailEdge settings",
-		"Bounded server dataset",
+		"Cost values hidden by cost-visibility settings",
+		"All matching stock records included",
 	):
 		assert contract in component
 	assert "<table" not in component

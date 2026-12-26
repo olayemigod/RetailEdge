@@ -12,6 +12,7 @@ from retailedge.stock_position import (
 	_coerce_filters,
 	_evaluate_direct_reorder_rules,
 	_load_direct_reorder_rules,
+	_is_direct_reorder_rule,
 	_resolve_warehouse_scope,
 	_validate_filters,
 )
@@ -93,7 +94,7 @@ def _due_rule_payloads(rules: list[Any], projected_by_warehouse: dict[str, float
 	due_rules: list[dict[str, Any]] = []
 	for rule in rules:
 		warehouse = str(rule.get("warehouse") or "").strip()
-		if not warehouse or rule.get("warehouse_group"):
+		if not warehouse or not _is_direct_reorder_rule(rule):
 			continue
 		projected_qty = flt(projected_by_warehouse.get(warehouse))
 		evaluation = _evaluate_direct_reorder_rules([rule], {warehouse: projected_qty})
