@@ -25,9 +25,13 @@ def _load_count(name, *, lock=False):
 		frappe.throw(_("You do not have permission to reconcile this Stock Count."), frappe.PermissionError)
 	if not isinstance(name, str) or not name.strip():
 		frappe.throw(_("Select a Stock Count."))
-	doc = frappe.get_doc(COUNT, name, for_update=lock)
+	doc = frappe.get_doc(COUNT, name)
 	if not frappe.has_permission(COUNT, "read", doc=doc, ignore_share_permissions=True):
 		frappe.throw(_("You do not have permission to view this Stock Count."), frappe.PermissionError)
+	if lock:
+		doc = frappe.get_doc(COUNT, name, for_update=True)
+		if not frappe.has_permission(COUNT, "read", doc=doc, ignore_share_permissions=True):
+			frappe.throw(_("You do not have permission to view this Stock Count."), frappe.PermissionError)
 	return doc
 
 
@@ -98,7 +102,7 @@ def _assert_native_payload(doc, count, expected):
 
 
 def _existing_handoff(count_name):
-	return frappe.db.get_value(HANDOFF, {"stock_count": count_name}, "stock_reconciliation")
+	return frappe.db.get_value(HANDOFF, {"stock_count": count_name}, "stock_reconciliation", for_update=True)
 
 
 def _response(name, *, existing):
