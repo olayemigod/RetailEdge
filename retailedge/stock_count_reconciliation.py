@@ -1,0 +1,182 @@
+"""Native reconciliation draft handoff for exact approved count evidence."""
+
+from __future__ import annotations
+
+import frappe
+from frappe import _
+from frappe.utils import cint, flt, get_datetime, getdate, now_datetime
+
+from retailedge.stock_count_access import COUNT, can_view_valuation
+from retailedge.stock_count_baseline import read_count_baseline
+from retailedge.stock_count_movement_guard import assert_unchanged, read_ledger_guard
+from retailedge.stock_count_valuation import get_approved_valuation
+
+NATIVE = "Stock Reconciliation"
+HANDOFF = "RetailEdge Stock Count Handoff"
+
+
+def _require_native(ptype, doc=None):
+	if not frappe.has_permission(NATIVE, ptype, doc=doc, ignore_share_permissions=True):
+		frappe.throw(_("You do not have permission to {0} Stock Reconciliation.").format(ptype), frappe.PermissionError)
+
+
+def _load_count(name, *, lock=False):
+	if not can_view_valuation(frappe.session.user):
+		frappe.throw(_("You do not have permission to reconcile this Stock Count."), frappe.PermissionError)
+	if not isinstance(name, str) or not name.strip():
+		frappe.throw(_("Select a Stock Count."))
+	doc = frappe.get_doc(COUNT, name, for_update=lock)
+	if not frappe.has_permission(COUNT, "read", doc=doc, ignore_share_permissions=True):
+		frappe.throw(_("You do not have permission to view this Stock Count."), frappe.PermissionError)
+	return doc
+
+
+def _approved_rows(count, valuation):
+	if cint(count.docstatus) != 1 or count.count_status != "Awaiting Reconciliation":
+		frappe.throw(_("Only approved counts awaiting reconciliation can create an adjustment."))
+	if not valuation.get("cost_available") or cint(count.later_movements):
+		frappe.throw(_("Review stock movements and valuation before reconciling."))
+	rates = {row["item_code"]: row["valuation_rate"] for row in valuation["items"]}
+	rows = []
+	for row in count.get("items") or []:
+		if not cint(row.counted):
+			frappe.throw(_("Complete the physical count before reconciling."))
+		if not flt(row.variance_qty, 9):
+			continue
+		rate = rates.get(row.item_code)
+		if rate is None or rate <= 0:
+			frappe.throw(_("Review the stock valuation before reconciling."))
+		rows.append({
+			"item_code": row.item_code, "warehouse": count.warehouse,
+			"qty": row.physical_qty, "valuation_rate": rate,
+			"system_qty": row.system_qty,
+		})
+	if not rows or len({row["item_code"] for row in rows}) != len(rows):
+		frappe.throw(_("The approved count has no valid stock differences."))
+	return rows
+
+
+def _verify_current_evidence(count):
+	snapshot = read_count_baseline(
+		company=count.company, branch=count.branch, warehouse=count.warehouse,
+		as_at_date=count.as_at_date, frozen_cutoff=count.baseline_cutoff,
+		item_codes=[row.item_code for row in count.get("items")],
+		include_costs=False,
+	)
+	guard = read_ledger_guard(snapshot)
+	assert_unchanged(count.ledger_fingerprint, guard)
+	if guard["later_movements"]:
+		frappe.throw(_("Stock moved after the count. Record a new count before reconciling."))
+
+
+def _assert_native_payload(doc, count, expected):
+	if (
+		doc.company != count.company or doc.purpose != NATIVE
+		or doc.get("retailedge_branch") != count.branch or doc.get("amended_from")
+	):
+		frappe.throw(_("The reconciliation must retain the approved count's company and branch."))
+	rows = doc.get("items") or []
+	by_item = {row.item_code: row for row in rows}
+	if len(rows) != len(expected) or set(by_item) != {row["item_code"] for row in expected}:
+		frappe.throw(_("Reconciliation items must match the approved stock differences."))
+	for source in expected:
+		row = by_item[source["item_code"]]
+		rate_precision = row.precision("valuation_rate")
+		if (
+			row.warehouse != source["warehouse"]
+			or row.qty is None or flt(row.qty, 9) != flt(source["qty"], 9)
+			or row.valuation_rate is None
+			or flt(row.valuation_rate, rate_precision) != flt(source["valuation_rate"], rate_precision)
+			or flt(row.current_qty, 9) != flt(source["system_qty"], 9)
+			or cint(row.get("allow_zero_valuation_rate"))
+			or any(row.get(field) for field in (
+				"serial_no", "batch_no", "serial_and_batch_bundle", "current_serial_and_batch_bundle",
+				"use_serial_batch_fields", "reconcile_all_serial_batch",
+			))
+		):
+			frappe.throw(_("Reconciliation quantities and valuation must match the approved Stock Count."))
+
+
+def _existing_handoff(count_name):
+	return frappe.db.get_value(HANDOFF, {"stock_count": count_name}, "stock_reconciliation")
+
+
+def _response(name, *, existing):
+	_require_native("read", name)
+	doc = frappe.get_doc(NATIVE, name)
+	return {"name": doc.name, "doctype": NATIVE, "docstatus": cint(doc.docstatus), "existing": existing}
+
+
+@frappe.whitelist(methods=["POST"])
+def create_reconciliation_draft(stock_count: str) -> dict:
+	"""Idempotent, native draft only, under the approved parent row lock."""
+	count = _load_count(stock_count, lock=True)
+	existing = _existing_handoff(count.name)
+	if existing:
+		return _response(existing, existing=True)
+	_require_native("create")
+	valuation = get_approved_valuation(count.name)
+	expected = _approved_rows(count, valuation)
+	_verify_current_evidence(count)
+	doc = frappe.new_doc(NATIVE)
+	if not doc.meta.has_field("retailedge_branch"):
+		frappe.throw(_("Stock Reconciliation branch configuration is unavailable."))
+	now = now_datetime()
+	doc.company = count.company
+	doc.retailedge_branch = count.branch
+	doc.set_warehouse = count.warehouse
+	doc.purpose = NATIVE
+	doc.set_posting_time = 1
+	doc.posting_date = now.date()
+	doc.posting_time = now.time()
+	for row in expected:
+		doc.append("items", {key: row[key] for key in ("item_code", "warehouse", "qty", "valuation_rate")})
+	# Native permissions, stock validation, account defaults and reservation
+	# governance are not overridden. Both inserts share the request transaction.
+	doc.insert()
+	_assert_native_payload(doc, count, expected)
+	_verify_current_evidence(count)
+	_require_native("read", doc)
+	frappe.get_doc({
+		"doctype": HANDOFF, "stock_count": count.name, "stock_reconciliation": doc.name,
+		"posting_date": doc.posting_date, "posting_time": doc.posting_time,
+		"created_by": frappe.session.user,
+	}).insert(ignore_permissions=True)
+	return _response(doc.name, existing=False)
+
+
+def _linked_count(doc):
+	if not doc.get("name"):
+		return None
+	return frappe.db.get_value(HANDOFF, {"stock_reconciliation": doc.name},
+		["stock_count", "posting_date", "posting_time"], as_dict=True)
+
+
+def validate_linked_reconciliation(doc, method=None):
+	link = _linked_count(doc)
+	if not link:
+		return
+	count = _load_count(link.stock_count)
+	expected = _approved_rows(count, get_approved_valuation(count.name))
+	if (
+		not cint(doc.set_posting_time) or getdate(doc.posting_date) != getdate(link.posting_date)
+		or str(doc.posting_time) != str(link.posting_time)
+	):
+		frappe.throw(_("The reconciliation posting date and time must remain as recorded."))
+	_assert_native_payload(doc, count, expected)
+	_verify_current_evidence(count)
+
+
+def before_submit_linked_reconciliation(doc, method=None):
+	if not _linked_count(doc):
+		return
+	validate_linked_reconciliation(doc)
+	# Fail closed until native concurrent posting and backdate isolation is
+	# demonstrated on the pinned database/runtime. Repeated reads alone are
+	# not a stock transaction lock.
+	frappe.throw(_("Stock Count reconciliation is pending posting authorization."))
+
+
+def prevent_linked_removal(doc, method=None, *args, **kwargs):
+	if _linked_count(doc):
+		frappe.throw(_("This reconciliation is linked to approved Stock Count evidence and cannot be removed."))
