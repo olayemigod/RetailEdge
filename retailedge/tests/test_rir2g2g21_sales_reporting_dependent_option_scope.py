@@ -106,7 +106,9 @@ def test_shared_sales_frontends_pass_authoritative_option_context_and_clear_stal
 	opportunity = CUSTOMER_OPPORTUNITY.read_text(encoding="utf-8")
 
 	assert "from_date: this.filters.from_date, to_date: this.filters.to_date" in report
-	assert 'from_date: this.scope.history_from_date || "", to_date: this.scope.history_to_date || ""' in forecast
+	assert '"retailedge.sales_forecasting.search_sales_forecast_options", { kind, txt, filters }' in forecast
+	assert "const filters = { ...this.filters };" in forecast
+	assert "from_date: this.scope.history_from_date" not in forecast
 	assert "from_date: this.filters.from_date" in customer_sales
 	assert "to_date: this.filters.to_date" in customer_sales
 

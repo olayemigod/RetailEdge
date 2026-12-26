@@ -2086,6 +2086,7 @@ def qualify_native_margin_leakage_batching() -> dict:
 			customer_scope, names, item.name, today,
 		)
 		basket_result = _qualify_basket_affinity_for_native_invoices(customer_scope, created, item.name)
+		forecast_result = _qualify_sales_forecast_for_native_invoices(customer_scope, names, item.name, today)
 		frappe.set_user("browser-no-access@example.com")
 		try:
 			leakage.get_margin_leakage_evidence(item.name, filters)
@@ -2105,6 +2106,7 @@ def qualify_native_margin_leakage_batching() -> dict:
 			"companion_lines_excluded": True, "cost_restricted_and_unauthorized_denied": True,
 			"customer_360": customer_result,
 			"basket_affinity": basket_result,
+			"sales_forecast": forecast_result,
 		}
 	finally:
 		frappe.set_user("Administrator")
@@ -2301,4 +2303,106 @@ def _qualify_basket_affinity_for_native_invoices(
 		"forced_batch_size": 1, "complete_pair_count": 2,
 		"page_export_anchor_parity": True, "minimum_pair_count": True,
 		"branch_and_no_access_permissions": True, "alternate_uom_membership_only": True,
+	}
+
+
+def _qualify_sales_forecast_for_native_invoices(
+	filters: dict, names: list[str], item_code: str, today: str,
+) -> dict:
+	"""Use real submitted invoices and a month-end forecast clock only (no backdating)."""
+	from unittest.mock import patch
+
+	from frappe.utils import add_months, flt, get_first_day, get_last_day
+
+	from retailedge import sales_forecasting, sales_reporting
+
+	month_end = str(get_last_day(today))
+	prior_month_end = str(get_last_day(add_months(get_first_day(today), -1)))
+	scope = {
+		"company": filters["company"], "branch": filters["branch"], "customer": filters["customer"],
+		"as_of_date": month_end, "history_months": 2, "forecast_months": 1,
+	}
+	headers = frappe.get_list(
+		"Sales Invoice", filters={"name": ["in", names], "docstatus": 1},
+		fields=["name", "is_return", "base_net_total"], limit_page_length=0,
+	)
+	lines = frappe.get_all(
+		"Sales Invoice Item",
+		filters={"parenttype": "Sales Invoice", "parent": ["in", names], "item_code": item_code},
+		fields=["parent", "base_net_amount"], limit_page_length=0,
+	)
+	assert len(headers) == len(lines) == 3
+	line_values = {row.parent: flt(row.base_net_amount) for row in lines}
+	assert set(line_values) == set(names)
+	with (
+		patch.object(sales_forecasting, "nowdate", return_value=month_end),
+		patch.object(sales_reporting, "INVOICE_BATCH_SIZE", 1),
+		patch.object(sales_reporting, "SALES_CHILD_BATCH_SIZE", 1),
+	):
+		for item_scoped in (False, True):
+			selected = {**scope, "item_code": item_code} if item_scoped else scope
+			page = sales_forecasting.get_sales_forecast(selected)
+			export = sales_forecasting.get_sales_forecast_export(selected)
+			assert page == export
+			assert page["scan"] == {
+				"invoices": 3, "item_rows": 3 if item_scoped else 0,
+				"matching_invoices": 3, "item_scoped": item_scoped, "complete": True,
+			}
+			values = line_values if item_scoped else {row.name: flt(row.base_net_total) for row in headers}
+			gross = sum(values[row.name] for row in headers if not row.is_return)
+			returns = sum(abs(values[row.name]) for row in headers if row.is_return)
+			assert gross > returns > 0
+			zero, actual, forecast = page["rows"]
+			assert zero["net_sales"] == zero["invoice_count"] == zero["return_count"] == 0
+			assert actual["period_start"] == str(get_first_day(today))
+			assert abs(actual["gross_sales"] - gross) < 0.01
+			assert abs(actual["returns_value"] - returns) < 0.01
+			assert abs(actual["net_sales"] - (gross - returns)) < 0.01
+			assert actual["invoice_count"] == 2 and actual["return_count"] == 1
+			assert abs(forecast["forecast"] - actual["net_sales"]) < 0.01
+		customer = scope["customer"]
+		options = sales_forecasting.search_sales_forecast_options("customer", customer, scope)
+		assert customer in {entry["value"] for entry in options}
+		old_options = sales_forecasting.search_sales_forecast_options(
+			"customer", customer, {**scope, "as_of_date": prior_month_end},
+		)
+		assert customer not in {entry["value"] for entry in old_options}
+
+		frappe.set_user("browser-multi-branch@example.com")
+		try:
+			allowed = sales_forecasting.get_sales_forecast(selected)
+			assert allowed["rows"] == page["rows"]
+			for read in (sales_forecasting.get_sales_forecast, sales_forecasting.get_sales_forecast_export):
+				try:
+					read({**selected, "branch": BRANCHES[2]})
+				except frappe.PermissionError:
+					pass
+				else:
+					raise AssertionError("Sales forecast accessed an unauthorized branch.")
+		finally:
+			frappe.set_user("Administrator")
+		frappe.set_user("browser-no-access@example.com")
+		try:
+			for read in (sales_forecasting.get_sales_forecast, sales_forecasting.get_sales_forecast_export):
+				try:
+					read(selected)
+				except frappe.PermissionError:
+					pass
+				else:
+					raise AssertionError("Unauthorized persona accessed sales forecast.")
+			try:
+				sales_forecasting.search_sales_forecast_options("customer", customer, scope)
+			except frappe.PermissionError:
+				pass
+			else:
+				raise AssertionError("Unauthorized persona accessed forecast customer options.")
+		finally:
+			frappe.set_user("Administrator")
+
+	return {
+		"status": "NATIVE_SALES_FORECAST_BATCHING_PASS",
+		"native_sales": 2, "native_returns": 1, "forced_batch_size": 1,
+		"month_end_test_clock": month_end, "complete_page_export_parity": True,
+		"header_and_item_amount_parity": True, "zero_month_and_forecast": True,
+		"current_history_customer_options": True, "branch_and_no_access_permissions": True,
 	}
