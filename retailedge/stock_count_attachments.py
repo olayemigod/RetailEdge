@@ -25,8 +25,16 @@ def _reject_change():
 class StockCountFileEvidenceMixin:
 	"""Use native File lifecycle; check before native disk changes/deletion."""
 
+	def save_file(self, *args, **kwargs):
+		# Native optimize_file writes bytes before saving the File document.
+		if not self.is_new() and _referenced(self.get("file_url")):
+			_reject_change()
+		return super().save_file(*args, **kwargs)
+
 	def validate(self):
 		previous = self.get_doc_before_save()
+		if self.is_new() and _referenced(self.get("file_url")):
+			frappe.throw(_("A saved count sheet cannot be copied to another attachment."))
 		if previous and _referenced(previous.file_url):
 			if any(str(self.get(field) or "") != str(previous.get(field) or "") for field in (
 				"file_url", "is_private", "attached_to_doctype", "attached_to_name",

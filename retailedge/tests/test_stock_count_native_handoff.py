@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -275,3 +277,48 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 			native.as_at_date = frappe.utils.add_days(nowdate(), -1)
 			with self.assertRaises(frappe.ValidationError):
 				native.save()
+
+
+	def test_native_file_evidence_is_private_and_protected_before_disk_mutation(self):
+		with patch("retailedge.guided_entry_context.get_operating_context", return_value={"company": COMPANY}):
+			values = {
+				"company": COMPANY, "branch": self.branch, "warehouse": self.warehouse,
+				"as_at_date": nowdate(), "items": [{"item_code": self.item, "counted": 1, "physical_qty": 3,
+					"reason": "Physical shortage"}],
+			}
+			sheet = workspace.save_count(values)
+			content = f"Stock Count evidence {uuid4().hex}".encode()
+			file = frappe.get_doc({
+				"doctype": "File", "file_name": f"count-{uuid4().hex}.txt",
+				"content": content, "is_private": 1, "attached_to_doctype": COUNT,
+				"attached_to_name": sheet["name"], "attached_to_field": "evidence",
+			}).insert()
+			path = Path(file.get_full_path())
+			try:
+				# Native upload may already have assigned the Attach field.
+				sheet = workspace.get_count(sheet["name"])
+				sheet = workspace.attach_evidence(sheet["name"], str(sheet["modified"]), file.file_url)
+				self.assertEqual(frappe.db.get_value(COUNT, sheet["name"], "evidence_sha256"), hashlib.sha256(content).hexdigest())
+				self.assertNotIn("evidence_sha256", sheet)
+				with self.assertRaises(frappe.ValidationError):
+					file.save_file(content=b"replacement", overwrite=True)
+				with self.assertRaises(frappe.ValidationError):
+					frappe.delete_doc("File", file.name)
+				self.assertEqual(path.read_bytes(), content)
+				frappe.set_user(self.reviewer)
+				# Out-of-band tamper detection on disposable fixture only.
+				path.write_bytes(b"changed")
+				with self.assertRaises(frappe.ValidationError):
+					workspace.approve_count(sheet["name"], str(sheet["modified"]))
+				path.write_bytes(content)
+				approved = workspace.approve_count(sheet["name"], str(sheet["modified"]))
+				self.assertEqual(approved["docstatus"], 1)
+				frappe.set_user("Administrator")
+				with self.assertRaises(frappe.ValidationError):
+					frappe.delete_doc("File", file.name)
+				self.assertEqual(path.read_bytes(), content)
+			finally:
+				# Integration transaction rolls back metadata; native rollback
+				# hooks clean the fixture's file. Restore original bytes first.
+				if path.exists():
+					path.write_bytes(content)
