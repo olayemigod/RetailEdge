@@ -174,6 +174,7 @@ jobs:
           grep -Eq 'stock_movement_history\.bundle' sites/assets/assets.json
           grep -Eq 'sales_reporting\.bundle' sites/assets/assets.json
           grep -Eq 'stock_position\.bundle' sites/assets/assets.json
+          grep -Eq 'stock_count\.bundle' sites/assets/assets.json
           grep -Eq 'action_center\.bundle' sites/assets/assets.json
           grep -Eq 'expense_review\.bundle' sites/assets/assets.json
           grep -Eq 'cash_shift_verification\.bundle' sites/assets/assets.json

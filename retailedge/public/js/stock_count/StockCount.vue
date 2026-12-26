@@ -14,7 +14,7 @@
 				</header>
 				<p v-if="error" class="count-error" role="alert">{{ error }}</p>
 				<section v-if="!draft" class="count-card">
-					<EdgeDocumentForm :schema="filterSchema" v-model="filters" :linkSearcher="filterSearch" @change="filterChanged" />
+					<EdgeDocumentForm :schema="filterSchema"  :modelValue="filters" :linkSearcher="filterSearch" @update:modelValue="updateFilters" />
 					<div class="count-actions"><button type="button" class="edge-button edge-button--primary" :disabled="busy" @click="loadRegister(1)">Apply Filters</button></div>
 					<EdgeLoadingState v-if="busy" message="Loading counts…" />
 					<EdgeDataTable v-else :columns="registerColumns" :rows="registerRows" emptyTitle="No counts found" emptyDescription="Create a count or change the selected filters." @row-click="row => openCount(row.name)" />
@@ -160,7 +160,7 @@ export default {
 		filterSearch(field, txt, values) { return this.options(field.fieldname,txt,values,true); },
 		formSearch(field, txt, values) { return this.options(field.fieldname,txt,values,false); },
 		itemSearch(txt) { return this.options("item",txt,this.draft,false); },
-		filterChanged({field}) { if(field.fieldname==="company"){this.filters.branch="";this.filters.warehouse="";} if(field.fieldname==="branch")this.filters.warehouse=""; },
+		updateFilters(next) { if(next.company!==this.filters.company){next.branch="";next.warehouse="";} else if(next.branch!==this.filters.branch)next.warehouse="";this.filters=next; },
 		updateHeader(next) {
 			if(!this.canEdit || this.busy)return;
 			const changed=["company","branch","warehouse","as_at_date"].some(key=>next[key]!==this.draft[key]);

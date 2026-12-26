@@ -725,3 +725,33 @@ test("Vue runtime contract: Professional Selling preserves nested template refs"
     await context.close().catch(() => {});
   }
 });
+
+
+test("Stock Count register uses the existing inventory menu and a date-only count sheet", async ({ browser }) => {
+  const { context, page } = await newPersona(browser, USERS.manager);
+  try {
+    await openProductPage(page, "stock-count", "Stock Count Register", "Stock Count");
+    await expect(page.getByRole("button", { name: "New Stock Count", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "New Stock Count", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "New Stock Count", exact: true })).toBeVisible();
+    await expect(page.getByLabel("As at Date", { exact: true })).toHaveAttribute("type", "date");
+    await expect(page.locator(".count-page input[type='datetime-local'], .count-page input[type='time']")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Save Draft", exact: true })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Approve Count", exact: true })).toHaveCount(0);
+    await page.getByRole("button", { name: "Back to Register", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Stock Count Register", exact: true })).toBeVisible();
+  } finally {
+    await context.close().catch(() => {});
+  }
+});
+
+test("unauthorized user cannot access Stock Count register directly", async ({ browser }) => {
+  const { context } = await newPersona(browser, USERS.noAccess);
+  try {
+    const response = await context.request.get(`${BASE_URL}/api/method/retailedge.stock_count_workspace.get_register`);
+    expect(response.ok()).toBeFalsy();
+    expect(await response.text()).toMatch(/PermissionError|permission|access/i);
+  } finally {
+    await context.close().catch(() => {});
+  }
+});

@@ -12,6 +12,7 @@ from frappe.utils import nowdate
 from erpnext.stock.utils import get_stock_balance
 
 from retailedge import stock_count_reconciliation as service
+from retailedge import stock_count_workspace as workspace
 from retailedge.branch_context import BRANCH_FIELD_CANDIDATES, get_first_existing_field
 from retailedge.stock_count_access import COUNT, COUNT_VALUATION
 from retailedge.stock_count_valuation import get_approved_valuation
@@ -180,3 +181,48 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 				frappe.get_doc(service.NATIVE, result["name"]).submit()
 			self.assertEqual(get_stock_balance(self.item, self.warehouse), 6)
 			self.assertEqual(frappe.db.get_value(service.NATIVE, result["name"], "docstatus"), 0)
+
+
+	def test_workspace_count_sheet_and_permission_aware_register(self):
+		with patch("retailedge.guided_entry_context.get_operating_context", return_value={"company": COMPANY}):
+			values = {
+				"company": COMPANY, "branch": self.branch, "warehouse": self.warehouse,
+				"as_at_date": nowdate(), "items": [{"item_code": self.item, "counted": 0, "physical_qty": 0}],
+			}
+			sheet = workspace.save_count(values)
+			self.assertEqual(sheet["items"][0]["system_qty"], 5)
+			self.assertEqual(sheet["count_status"], "Counting")
+			self.assertNotIn("ledger_fingerprint", sheet)
+			self.assertIsNone(sheet["valuation"])
+			values["items"][0].update({"counted": 1, "physical_qty": 3, "reason": "Physical shortage",
+				"system_qty": 999, "valuation_rate": 999, "variance_qty": 999})
+			values["docstatus"] = 1
+			with self.assertRaises(frappe.TimestampMismatchError):
+				workspace.save_count(values, name=sheet["name"], modified="stale")
+			saved = workspace.save_count(values, name=sheet["name"], modified=str(sheet["modified"]))
+			self.assertEqual(saved["docstatus"], 0)
+			self.assertEqual(saved["items"][0]["system_qty"], 5)
+			self.assertEqual(saved["items"][0]["variance_qty"], -2)
+			self.assertFalse(saved["can_approve"])
+			self.assertNotIn("valuation_rate", saved["items"][0])
+			frappe.set_user(self.reviewer)
+			review = workspace.get_count(saved["name"])
+			self.assertTrue(review["can_approve"])
+			self.assertEqual(workspace.preview_valuation(saved["name"])["net_variance_value"], -200)
+			approved = workspace.approve_count(saved["name"], str(saved["modified"]))
+			self.assertEqual(approved["docstatus"], 1)
+			self.assertFalse(approved["can_edit"])
+			self.assertEqual(approved["valuation"]["net_variance_value"], -200)
+			rows = workspace.get_register({"company": COMPANY, "branch": self.branch,
+				"reference": saved["name"]})["rows"]
+			self.assertEqual(len(rows), 1)
+			self.assertEqual(rows[0]["net_variance_value"], -200)
+			with patch("retailedge.stock_count_access.should_hide_cost_price", return_value=True):
+				hidden = workspace.get_count(saved["name"])
+				self.assertIsNone(hidden["valuation"])
+				self.assertFalse(hidden["can_prepare_reconciliation"])
+				rows = workspace.get_register({"reference": saved["name"]})["rows"]
+				self.assertEqual(len(rows), 1)
+				self.assertNotIn("net_variance_value", rows[0])
+				with self.assertRaises(frappe.PermissionError):
+					workspace.preview_valuation(saved["name"])

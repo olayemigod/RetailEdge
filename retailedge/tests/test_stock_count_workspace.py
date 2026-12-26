@@ -1,0 +1,61 @@
+from __future__ import annotations
+
+import unittest
+from unittest.mock import patch
+from pathlib import Path
+
+import frappe
+
+from retailedge import stock_count_workspace as workspace
+
+
+class TestStockCountWorkspace(unittest.TestCase):
+	def test_native_permission_required_before_register_query(self):
+		with (
+			patch.object(workspace, "can_access", return_value=False),
+			patch.object(workspace.frappe, "get_list") as query,
+			self.assertRaises(frappe.PermissionError),
+		):
+			workspace.get_register()
+		query.assert_not_called()
+
+	def test_register_rejects_client_filter_operators(self):
+		with (
+			patch.object(workspace, "_require_access"),
+			patch.object(workspace.frappe, "get_list") as query,
+			self.assertRaises(frappe.ValidationError),
+		):
+			workspace.get_register({"company": ["!=", "A"]})
+		query.assert_not_called()
+
+	def test_quantity_reader_cannot_access_draft_cost(self):
+		with (
+			patch.object(workspace, "_load", return_value=frappe._dict(docstatus=0)),
+			patch.object(workspace, "can_view_valuation", return_value=False),
+			patch.object(workspace, "read_count_baseline") as baseline,
+			self.assertRaises(frappe.PermissionError),
+		):
+			workspace.preview_valuation("SC-1")
+		baseline.assert_not_called()
+
+	def test_attachment_must_be_private_and_exactly_attached(self):
+		doc = frappe._dict(name="SC-1", modified="saved", docstatus=0)
+		with (
+			patch.object(workspace, "_load", return_value=doc),
+			patch.object(workspace, "_permission", return_value=True),
+			patch.object(workspace.frappe.db, "get_value", return_value=None) as file_query,
+		):
+			with self.assertRaises(frappe.PermissionError):
+				workspace.attach_evidence(doc.name, "saved", "/files/public.pdf")
+			file_query.assert_not_called()
+			with self.assertRaises(frappe.PermissionError):
+				workspace.attach_evidence(doc.name, "saved", "/private/files/other.pdf")
+			self.assertEqual(file_query.call_args.args[1]["attached_to_name"], "SC-1")
+			self.assertEqual(file_query.call_args.args[1]["is_private"], 1)
+
+	def test_workspace_uses_shared_form_and_table(self):
+		source = (Path(__file__).resolve().parents[1] / "public/js/stock_count/StockCount.vue").read_text()
+		for token in ("EdgeAppShell", "EdgeDocumentForm", "EdgeDataTable", "EdgeLinkField", "EdgeCheckbox", "EdgeInput",
+			'field("as_at_date", "As at Date", "Date"', "needsBaseline", "can_approve", "canUseNativeDesk"):
+			self.assertIn(token, source)
+		self.assertNotIn('type="datetime-local"', source)
