@@ -13,6 +13,7 @@ from erpnext.stock.utils import get_stock_balance
 
 from retailedge import stock_count_reconciliation as service
 from retailedge import stock_count_workspace as workspace
+from retailedge import stock_count_recount as recount
 from retailedge.branch_context import BRANCH_FIELD_CANDIDATES, get_first_existing_field
 from retailedge.stock_count_access import COUNT, COUNT_VALUATION
 from retailedge.stock_count_valuation import get_approved_valuation
@@ -163,10 +164,12 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 			self.assertTrue(gl)
 			self.assertAlmostEqual(sum(row.debit for row in gl), 200)
 			self.assertAlmostEqual(sum(row.credit for row in gl), 200)
+			self.assertFalse(recount.can_start_recount(count))
 			draft.cancel()
 			self.assertEqual(draft.docstatus, 2)
 			self.assertEqual(get_stock_balance(self.item, self.warehouse), 5)
 			self.assertEqual(service.create_reconciliation_draft(count.name)["docstatus"], 2)
+			self.assertTrue(recount.can_start_recount(count))
 			self.assertTrue(frappe.db.exists(service.HANDOFF, {"stock_count": count.name}))
 			self.assertEqual(get_approved_valuation(count.name)["net_variance_value"], -200)
 
@@ -226,3 +229,49 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 				self.assertNotIn("net_variance_value", rows[0])
 				with self.assertRaises(frappe.PermissionError):
 					workspace.preview_valuation(saved["name"])
+
+
+	def test_recount_preserves_approved_evidence_and_blocks_linked_draft(self):
+		count = self._count_and_approve(3)
+		with patch("retailedge.guided_entry_context.get_operating_context", return_value={"company": COMPANY}):
+			native = service.create_reconciliation_draft(count.name)
+			original = workspace.get_count(count.name)
+			replacement = workspace.start_recount(count.name, str(original["modified"]), "Recheck physical shortage")
+			retry = workspace.start_recount(count.name, str(original["modified"]), "Repeated request")
+			self.assertEqual(retry["name"], replacement["name"])
+			self.assertNotEqual(replacement["name"], count.name)
+			self.assertTrue(replacement["is_recount"])
+			self.assertEqual(replacement["docstatus"], 0)
+			self.assertEqual(replacement["items"][0]["system_qty"], 5)
+			self.assertFalse(replacement["items"][0]["counted"])
+			superseded = workspace.get_count(count.name)
+			self.assertEqual(superseded["action_status"], "Recounted")
+			self.assertEqual(superseded["recount"]["replacement_count"], replacement["name"])
+			self.assertEqual(superseded["recount"]["reason"], "Recheck physical shortage")
+			self.assertEqual(superseded["valuation"]["net_variance_value"], -200)
+			self.assertEqual(superseded["items"][0]["physical_qty"], 3)
+			self.assertFalse(superseded["can_prepare_reconciliation"])
+			with self.assertRaises(frappe.ValidationError):
+				service.create_reconciliation_draft(count.name)
+			with patch.object(service, "posting_enabled", return_value=True), self.assertRaises(frappe.ValidationError):
+				frappe.get_doc(service.NATIVE, native["name"]).submit()
+			self.assertEqual(frappe.db.get_value(service.NATIVE, native["name"], "docstatus"), 0)
+			self.assertEqual(get_stock_balance(self.item, self.warehouse), 5)
+			self.assertEqual(frappe.db.count(recount.RECOUNT, {"stock_count": count.name}), 1)
+
+	def test_recount_preserves_draft_and_cannot_change_replacement_scope(self):
+		with patch("retailedge.guided_entry_context.get_operating_context", return_value={"company": COMPANY}):
+			values = {
+				"company": COMPANY, "branch": self.branch, "warehouse": self.warehouse,
+				"as_at_date": nowdate(), "items": [{"item_code": self.item, "counted": 1, "physical_qty": 2}],
+			}
+			original = workspace.save_count(values)
+			replacement = workspace.start_recount(original["name"], str(original["modified"]), "Repeat counting")
+			self.assertFalse(workspace.get_count(original["name"])["can_edit"])
+			self.assertEqual(workspace.get_count(original["name"])["items"][0]["physical_qty"], 2)
+			with self.assertRaises((frappe.ValidationError, frappe.PermissionError)):
+				workspace.save_count(values, name=original["name"], modified=str(original["modified"]))
+			native = frappe.get_doc(COUNT, replacement["name"])
+			native.as_at_date = frappe.utils.add_days(nowdate(), -1)
+			with self.assertRaises(frappe.ValidationError):
+				native.save()

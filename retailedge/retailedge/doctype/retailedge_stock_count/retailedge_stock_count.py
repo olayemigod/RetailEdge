@@ -40,17 +40,21 @@ class RetailEdgeStockCount(Document):
 			for field in ("company", "branch", "warehouse", "as_at_date")
 		)
 		if previous and not same_context and any(row.counted for row in self.get("items") or []):
-			frappe.throw(_("Clear physical counts before changing Company, Branch, Warehouse or As at Date."))
+			frappe.throw(_("Start a recount before changing the scope of saved physical quantities."))
 		rows = self.get("items") or []
 		counting = any(row.counted for row in rows)
-		freeze = bool(counting and previous)
+		previous_counted = previous and any(row.counted for row in previous.get("items") or [])
+		if previous_counted and not counting:
+			frappe.throw(_("Start a recount to preserve the previous physical quantities."))
 		codes = [row.item_code for row in rows]
+		same_items = previous and set(codes) == {row.item_code for row in previous.get("items") or []}
+		freeze = bool(previous and (counting or (same_context and same_items)))
 		if freeze:
 			old_codes = {row.item_code for row in previous.get("items") or []}
 			if not same_context or set(codes) != old_codes:
-				frappe.throw(_("Clear physical counts before changing the selected items or count scope."))
+				frappe.throw(_("Start a recount before changing the selected items or count scope."))
 			if not previous.get("baseline_cutoff"):
-				frappe.throw(_("Clear physical counts to establish a new stock balance cutoff."))
+				frappe.throw(_("Start a recount to establish a new stock balance cutoff."))
 		baseline_args = {
 			"company": self.company,
 			"branch": self.branch,

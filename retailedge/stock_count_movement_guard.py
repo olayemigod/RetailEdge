@@ -110,4 +110,4 @@ def read_ledger_guard(snapshot: dict, *, locked: bool = False) -> dict:
 
 def assert_unchanged(expected: str, current: dict) -> None:
 	if not expected or expected != current["fingerprint"]:
-		frappe.throw(_("Stock movements or valuation changed. Clear the physical counts and recount."))
+		frappe.throw(_("Stock movements or valuation changed. Start a new recount."))

@@ -112,7 +112,7 @@ class TestStockCountFrozenDraft(unittest.TestCase):
 		self.assertEqual(calls[1].kwargs["frozen_cutoff"], "2026-12-25T23:59:59.999999")
 		self.assertEqual(doc.ledger_fingerprint, "saved-fingerprint")
 
-	def test_stale_or_missing_guard_blocks_until_count_cleared(self):
+	def test_stale_or_missing_guard_blocks_and_requires_recount(self):
 		previous = self._doc()
 		with self.assertRaises(frappe.ValidationError):
 			self._validate(self._doc(previous=previous), fingerprint="changed")
@@ -120,9 +120,13 @@ class TestStockCountFrozenDraft(unittest.TestCase):
 		with self.assertRaises(frappe.ValidationError):
 			self._validate(self._doc(previous=previous))
 		reset = self._doc(previous=previous, counted=0)
-		calls = self._validate(reset)
-		self.assertNotIn("frozen_cutoff", calls[0].kwargs)
-		self.assertEqual(reset.ledger_fingerprint, "saved-fingerprint")
+		with self.assertRaises(frappe.ValidationError):
+			self._validate(reset)
+
+	def test_uncounted_sheet_note_save_retains_baseline(self):
+		previous = self._doc(counted=0)
+		calls = self._validate(self._doc(previous=previous, counted=0))
+		self.assertEqual(calls[0].kwargs["frozen_cutoff"], previous.baseline_cutoff)
 
 	def test_first_physical_count_cannot_silently_rebase_saved_sheet(self):
 		previous = self._doc(counted=0)

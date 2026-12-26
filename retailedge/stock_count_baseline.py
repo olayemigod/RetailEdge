@@ -63,7 +63,7 @@ def read_count_baseline(
 	if frozen_cutoff is not None:
 		stored_cutoff = get_datetime(frozen_cutoff)
 		if stored_cutoff.date() != cutoff.date() or stored_cutoff > cutoff:
-			frappe.throw(_("The saved stock balance cutoff is invalid. Clear the count and start again."))
+			frappe.throw(_("The saved stock balance cutoff is invalid. Start a new recount."))
 		cutoff = stored_cutoff
 	if not all(isinstance(v, str) and v.strip() for v in (company, branch, warehouse)):
 		frappe.throw(_("Company, Branch and Warehouse are required."))
