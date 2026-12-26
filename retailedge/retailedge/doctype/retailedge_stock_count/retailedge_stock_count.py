@@ -10,12 +10,16 @@ from retailedge.stock_count_baseline import read_count_baseline
 from retailedge.stock_count_evidence import apply_draft_evidence
 from retailedge.stock_count_movement_guard import assert_unchanged, read_ledger_guard
 from retailedge.stock_count_review import approve_saved_count
+from retailedge.stock_count_recount import assert_not_superseded, validate_replacement_scope
 from retailedge.stock_count_valuation import COUNT_VALUATION, calculate_valuation, persist_approved_valuation
 
 
 class RetailEdgeStockCount(Document):
 	def validate(self):
 		previous = self.get_doc_before_save()
+		if previous:
+			assert_not_superseded(previous.get("name"), lock=True)
+			validate_replacement_scope(self, previous)
 		if not can_access(frappe.session.user):
 			frappe.throw(_("You do not have access to this Stock Count."), frappe.PermissionError)
 		if previous and not frappe.has_permission(COUNT, "write", doc=previous, ignore_share_permissions=True):

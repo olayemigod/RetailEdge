@@ -10,6 +10,7 @@ from retailedge.stock_count_access import COUNT, can_view_valuation
 from retailedge.stock_count_baseline import read_count_baseline
 from retailedge.stock_count_movement_guard import assert_unchanged, lock_ledger_ranges, read_ledger_guard
 from retailedge.stock_count_valuation import get_approved_valuation
+from retailedge.stock_count_recount import assert_not_superseded
 
 NATIVE = "Stock Reconciliation"
 HANDOFF = "RetailEdge Stock Count Handoff"
@@ -32,6 +33,7 @@ def _load_count(name, *, lock=False):
 		doc = frappe.get_doc(COUNT, name, for_update=True)
 		if not frappe.has_permission(COUNT, "read", doc=doc, ignore_share_permissions=True):
 			frappe.throw(_("You do not have permission to view this Stock Count."), frappe.PermissionError)
+	assert_not_superseded(doc.name, lock=lock)
 	return doc
 
 
@@ -161,6 +163,10 @@ def _linked_count(doc):
 
 
 def validate_linked_reconciliation(doc, method=None, *, lock=False):
+	if doc.get("amended_from") and frappe.db.table_exists(HANDOFF) and frappe.db.exists(
+		HANDOFF, {"stock_reconciliation": doc.amended_from},
+	):
+		frappe.throw(_("Record a new Stock Count instead of amending a count-linked reconciliation."))
 	link = _linked_count(doc)
 	if not link:
 		return
