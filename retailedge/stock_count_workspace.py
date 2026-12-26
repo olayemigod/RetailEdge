@@ -12,10 +12,11 @@ from retailedge.guided_entry_context import (
 	resolve_guided_company,
 )
 from retailedge.operating_context import get_operating_context
-from retailedge.stock_count_access import COUNT, COUNT_VALUATION, can_access, can_view_valuation
-from retailedge.stock_count_baseline import resolve_count_cutoff
+from retailedge.stock_count_access import COUNT, COUNT_VALUATION, _scope_locations, can_access, can_view_valuation
+from retailedge.stock_count_baseline import read_count_baseline, resolve_count_cutoff
+from retailedge.stock_count_movement_guard import assert_unchanged, read_ledger_guard
 from retailedge.stock_count_reconciliation import HANDOFF, NATIVE, posting_enabled
-from retailedge.stock_count_valuation import get_approved_valuation
+from retailedge.stock_count_valuation import calculate_valuation, get_approved_valuation
 
 REGISTER_FIELDS = (
 	"name", "company", "branch", "warehouse", "as_at_date", "count_status",
@@ -133,6 +134,10 @@ def search_options(kind: str, txt: str = "", company: str = "", branch: str = ""
 	txt = str(txt or "").strip()[:100]
 	if kind == "company":
 		doctype, filters = "Company", {}
+		if not cint(register):
+			active = (get_operating_context() or {}).get("company")
+			if active:
+				filters["name"] = active
 	elif kind in {"branch", "warehouse", "item"}:
 		if not company or not frappe.has_permission("Company", "read", doc=company, ignore_share_permissions=True):
 			return []
@@ -140,7 +145,9 @@ def search_options(kind: str, txt: str = "", company: str = "", branch: str = ""
 			resolve_guided_company(company, user=frappe.session.user)
 		if kind == "branch":
 			doctype = "Branch"
-			filters = get_guided_branch_search_filters(company) if not cint(register) else {}
+			filters = get_guided_branch_search_filters(company) if not cint(register) else {
+				"name": ["in", list(_scope_locations(company, frappe.session.user))],
+			}
 		elif kind == "warehouse":
 			doctype = "Warehouse"
 			if not cint(register):
@@ -150,7 +157,9 @@ def search_options(kind: str, txt: str = "", company: str = "", branch: str = ""
 				if filters is None:
 					return []
 			else:
-				filters = {"company": company}
+				locations = _scope_locations(company, frappe.session.user)
+				allowed = locations.get(branch, set()) if branch else set().union(*locations.values())
+				filters = {"company": company, "name": ["in", sorted(allowed)]}
 		else:
 			if cint(register) or not branch:
 				return []
@@ -181,6 +190,8 @@ def get_register(filters=None, page: int = 1, page_size: int = 25):
 	query = {}
 	for field in ("company", "branch", "warehouse", "as_at_date", "count_status"):
 		if filters.get(field):
+			if not isinstance(filters[field], str):
+				frappe.throw(_("Choose a valid Stock Count filter."))
 			query[field] = filters[field]
 	if "as_at_date" in query:
 		resolve_count_cutoff(query["as_at_date"])
@@ -254,7 +265,7 @@ def save_count(values, name: str = "", modified: str = ""):
 	previous = {row.item_code: row for row in doc.get("items") or []}
 	updated = []
 	for source in rows:
-		if not isinstance(source, dict):
+		if not isinstance(source, dict) or not isinstance(source.get("item_code"), str):
 			frappe.throw(_("Enter valid item details."))
 		item = previous.get(source.get("item_code"))
 		row = {key: source.get(key) for key in ROW_INPUTS}
@@ -276,4 +287,43 @@ def approve_count(name: str, modified: str):
 	if not _can_approve(doc):
 		frappe.throw(_("You cannot approve this count. Check the quantities, reasons and reviewer."), frappe.PermissionError)
 	doc.submit()
+	return _detail(doc)
+
+
+@frappe.whitelist()
+def preview_valuation(name: str):
+	doc = _load(name)
+	if not can_view_valuation(frappe.session.user):
+		frappe.throw(_("You do not have permission to view stock valuation."), frappe.PermissionError)
+	if cint(doc.docstatus):
+		return get_approved_valuation(name)
+	if doc.count_status != "Ready for Review" or not doc.ledger_fingerprint:
+		frappe.throw(_("Save the completed count before reviewing its valuation."))
+	snapshot = read_count_baseline(
+		company=doc.company, branch=doc.branch, warehouse=doc.warehouse,
+		as_at_date=doc.as_at_date, frozen_cutoff=doc.baseline_cutoff,
+		item_codes=[row.item_code for row in doc.get("items")], include_costs=True,
+	)
+	assert_unchanged(doc.ledger_fingerprint, read_ledger_guard(snapshot))
+	precision = frappe.new_doc(COUNT_VALUATION)
+	precision.currency = doc.currency
+	return {"currency": doc.currency, **calculate_valuation(
+		doc, snapshot, currency_precision=precision.precision("net_variance_value"),
+	)}
+
+
+@frappe.whitelist(methods=["POST"])
+def attach_evidence(name: str, modified: str, file_url: str):
+	doc = _load(name, lock=True)
+	_assert_revision(doc, modified)
+	if cint(doc.docstatus) or not _permission("write", doc):
+		frappe.throw(_("You cannot change the count evidence."), frappe.PermissionError)
+	file_name = frappe.db.get_value("File", {
+		"file_url": file_url, "attached_to_doctype": COUNT,
+		"attached_to_name": doc.name, "is_private": 1,
+	}, "name")
+	if not file_name or not frappe.has_permission("File", "read", doc=file_name, ignore_share_permissions=True):
+		frappe.throw(_("Select a private file attached to this count."), frappe.PermissionError)
+	doc.evidence = file_url
+	doc.save()
 	return _detail(doc)

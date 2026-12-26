@@ -122,7 +122,12 @@ class TestStockCountFrozenDraft(unittest.TestCase):
 		reset = self._doc(previous=previous, counted=0)
 		calls = self._validate(reset)
 		self.assertNotIn("frozen_cutoff", calls[0].kwargs)
-		self.assertIsNone(reset.ledger_fingerprint)
+		self.assertEqual(reset.ledger_fingerprint, "saved-fingerprint")
+
+	def test_first_physical_count_cannot_silently_rebase_saved_sheet(self):
+		previous = self._doc(counted=0)
+		with self.assertRaises(frappe.ValidationError):
+			self._validate(self._doc(previous=previous), fingerprint="changed")
 
 	def test_counted_item_selection_cannot_change_without_reset(self):
 		previous = self._doc()

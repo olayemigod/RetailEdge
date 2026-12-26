@@ -33,8 +33,7 @@ class RetailEdgeStockCount(Document):
 			frappe.throw(_("Clear physical counts before changing Company, Branch, Warehouse or As at Date."))
 		rows = self.get("items") or []
 		counting = any(row.counted for row in rows)
-		previous_counted = previous and any(row.counted for row in previous.get("items") or [])
-		freeze = bool(counting and previous_counted)
+		freeze = bool(counting and previous)
 		codes = [row.item_code for row in rows]
 		if freeze:
 			old_codes = {row.item_code for row in previous.get("items") or []}
@@ -53,7 +52,8 @@ class RetailEdgeStockCount(Document):
 		if freeze:
 			baseline_args["frozen_cutoff"] = previous.baseline_cutoff
 		snapshot = read_count_baseline(**baseline_args)
-		if counting:
+		# Even an uncounted saved sheet must preserve the baseline shown to the counter.
+		if rows:
 			guard = read_ledger_guard(snapshot)
 			if freeze:
 				assert_unchanged(previous.get("ledger_fingerprint"), guard)
