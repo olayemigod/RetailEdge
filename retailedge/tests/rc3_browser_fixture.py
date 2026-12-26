@@ -2440,6 +2440,11 @@ def qualify_native_stock_position_batching() -> dict:
 				"warehouse_reorder_qty": 3, "material_request_type": "Purchase",
 			}],
 		}).insert()
+		# Minimal browser sites may not have the standard Stock Entry Type seeded.
+		if not frappe.db.exists("Stock Entry Type", "Material Receipt"):
+			frappe.get_doc({
+				"doctype": "Stock Entry Type", "name": "Material Receipt", "purpose": "Material Receipt",
+			}).insert()
 		entry = frappe.get_doc({
 			"doctype": "Stock Entry", "company": COMPANY,
 			"stock_entry_type": "Material Receipt", "purpose": "Material Receipt",
