@@ -292,8 +292,8 @@ def get_governed_supplier_payables_export(filters=None):
 
 
 @frappe.whitelist()
-def get_stock_position(filters=None, page=1, page_size=50):
-	return _base_get_stock_position(filters=_constrain_report_filters(filters), page=page, page_size=page_size)
+def get_stock_position(filters=None, page=1, page_size=50, sort=None):
+	return _base_get_stock_position(filters=_constrain_report_filters(filters), page=page, page_size=page_size, sort=sort)
 
 
 @frappe.whitelist()

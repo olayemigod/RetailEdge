@@ -280,6 +280,13 @@ jobs:
         run: |
           bench --site retail-browser.localhost execute retailedge.tests.rc3_browser_fixture.qualify_native_margin_leakage_batching
 
+      - name: Qualify native stock position batching
+        working-directory: frappe-bench
+        env:
+          RETAILEDGE_CASHIER_POSTING_QA: ephemeral-ci-only
+        run: |
+          bench --site retail-browser.localhost execute retailedge.tests.rc3_browser_fixture.qualify_native_stock_position_batching
+
       - name: Preserve browser QA evidence
         if: always()
         uses: actions/upload-artifact@v4

@@ -56,7 +56,7 @@ class TestStockPositionEdgeUI(unittest.TestCase):
 		):
 			self.assertIn(role, roles)
 
-	def test_bin_source_is_permission_aware_and_hard_bounded(self):
+	def test_bin_source_is_permission_aware_and_batched(self):
 		source = self.read(BACKEND)
 		for contract in (
 			"MAX_WAREHOUSE_SCOPE = 500",
@@ -64,8 +64,9 @@ class TestStockPositionEdgeUI(unittest.TestCase):
 			"MAX_ITEM_SCOPE = 5000",
 			"MAX_LINK_RESULTS = 20",
 			'frappe.has_permission("Bin", "read")',
-			'frappe.get_list(\n\t\t"Bin"',
-			"limit=MAX_BIN_SCAN_ROWS + 1",
+			'frappe.get_list("Bin", **kwargs)',
+			"iter_named_rows(",
+			"STOCK_POSITION_BATCH_SIZE = 500",
 			"get_operational_branch_scope",
 			"_assert_branch_read_scope",
 			"_branch_scope_warehouses",
@@ -212,7 +213,7 @@ class TestStockPositionEdgeUI(unittest.TestCase):
 		self.assertIn("if show_costs:\n\t\tfields.extend(_COST_BIN_FIELDS)", source)
 		self.assertLess(
 			source.index("if show_costs:\n\t\tfields.extend(_COST_BIN_FIELDS)"),
-			source.index('frappe.get_list(\n\t\t"Bin"'),
+			source.index('frappe.get_list("Bin", **kwargs)'),
 		)
 		module_source = self.read(BACKEND)
 		self.assertIn("from retailedge.cost_visibility import should_hide_cost_price", module_source)

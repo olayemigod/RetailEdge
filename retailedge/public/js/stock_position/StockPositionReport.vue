@@ -18,7 +18,7 @@
 		<EdgeReportShell
 			title="Stock Position"
 			eyebrow="Stock Intelligence"
-			subtitle="See current and projected stock together with ERPNext direct-warehouse replenishment signals across your permitted Branch or Warehouse scope."
+			subtitle="View current stock, expected stock and replenishment needs across your permitted warehouses."
 			:columns="reportColumns"
 			:rows="rows"
 			:summary="summary"
@@ -40,7 +40,7 @@
 		>
 			<template #actions>
 				<EdgeExportMenu
-					v-if="rows.length"
+					v-if="rows.length && !loading && !metadataLoading"
 					:dataset="exportDataset"
 					:loadDataset="loadExportDataset"
 				/>
@@ -107,13 +107,13 @@
 
 			<template #resultMeta>
 				<span>{{ scopeLabel }}</span>
-				<span v-if="scan.bin_rows !== undefined">{{ scan.bin_rows }} Bin row{{ scan.bin_rows === 1 ? "" : "s" }} scanned</span>
-				<span v-if="scan.reorder_rows !== undefined">{{ scan.reorder_rows }} direct reorder rule{{ scan.reorder_rows === 1 ? "" : "s" }} scanned</span>
-				<span v-if="canUseNativeDesk && canCreateMaterialRequest">Select a Reorder Due status to open a prefilled native Material Request.</span>
+				<span v-if="scan.bin_rows !== undefined">{{ scan.bin_rows }} item-warehouse stock record{{ scan.bin_rows === 1 ? "" : "s" }}</span>
+				<span v-if="scan.reorder_rows !== undefined">{{ scan.reorder_rows }} direct reorder rule{{ scan.reorder_rows === 1 ? "" : "s" }}</span>
+				<span v-if="canUseNativeDesk && canCreateMaterialRequest">Select Reorder Due to prepare a Material Request.</span>
 				<span v-if="handoffError" class="stock-position-handoff-error">{{ handoffError }}</span>
 				<span v-if="!showCosts">Cost values hidden by cost-visibility settings</span>
 				<span v-else-if="companyCurrency">Valuation in {{ companyCurrency }}</span>
-				<span>Bounded server dataset · {{ providerDatasetLimit.toLocaleString() }} export-row cap</span>
+				<span v-if="scan.complete">All matching stock records included</span>
 			</template>
 		</EdgeReportShell>
 	</EdgeAppShell>
@@ -169,7 +169,7 @@ export default {
 			handoffLoadingItem: "",
 			rows: [],
 			columns: [],
-			summary: [], reportSort: null,
+			summary: [], reportSort: null, appliedFilters: {}, requestSequence: 0,
 			pagination: {},
 			scan: {},
 			scope: {},
@@ -202,7 +202,6 @@ export default {
 				|| window.EdgeSuiteUI?.reports?.getProvider?.(REPORT_PRODUCT, REPORT_KEY)
 				|| null;
 		},
-		providerDatasetLimit() { return Number(this.reportProvider?.max_dataset_rows || 0); },
 		includeZero: {
 			get() { return Boolean(Number(this.filters.include_zero)); },
 			set(value) { this.filters.include_zero = value ? 1 : 0; },
@@ -227,7 +226,7 @@ export default {
 		exportDataset() {
 			return {
 				title: "Stock Position",
-				filename: `ProcessEdge Retail Stock Position ${this.filters.company || ""}`.trim(),
+				filename: `ProcessEdge Retail Stock Position ${this.appliedFilters.company || ""}`.trim(),
 				columns: this.columns,
 				rows: this.rows,
 				filters: this.exportFilters,
@@ -238,15 +237,15 @@ export default {
 		exportFilters() {
 			const labels = {
 				company: "Company", branch: "Branch", warehouse: "Warehouse", item_group: "Item Group",
-				item_code: "Item", stock_status: "Stock Status",
+				item_code: "Item", stock_status: "Stock Status", include_zero: "Include Zero Stock",
 			};
 			return Object.entries(labels)
-				.map(([key, label]) => ({ label, value: this.filters[key] }))
+				.map(([key, label]) => ({ label, value: key === "include_zero" ? (Number(this.appliedFilters[key]) ? "Yes" : "No") : this.appliedFilters[key] }))
 				.filter((entry) => entry.value !== "" && entry.value !== null && entry.value !== undefined && entry.value !== "All");
 		},
 		exportMetadata() {
 			return [
-				{ label: "Source", value: "ERPNext Bin + direct Item Reorder rules" },
+				{ label: "Source", value: "Current stock and warehouse reorder rules" },
 				{ label: "Warehouse Scope", value: this.scopeLabel },
 				{ label: "Cost Visibility", value: this.showCosts ? "Included" : "Hidden by cost-visibility settings" },
 			].concat(this.showCosts && this.companyCurrency ? [{ label: "Company Currency", value: this.companyCurrency }] : []);
@@ -312,10 +311,9 @@ export default {
 			else if (item.target_type === "URL" && item.target) window.location.assign(item.target);
 		},
 		async searchOptions(kind, txt) {
-			const result = await callMethod("retailedge.stock_position.search_stock_position_options", {
-				kind, txt, company: this.filters.company, branch: this.filters.branch, item_group: this.filters.item_group,
-			});
-			return Array.isArray(result) ? result : [];
+			const { company, branch, item_group } = this.filters;
+			const result = await callMethod("retailedge.stock_position.search_stock_position_options", { kind, txt, company, branch, item_group });
+			return company === this.filters.company && branch === this.filters.branch && item_group === this.filters.item_group && Array.isArray(result) ? result : [];
 		},
 		companySearch(txt) { return this.searchOptions("company", txt); },
 		branchSearch(txt) { return this.searchOptions("branch", txt); },
@@ -346,18 +344,20 @@ export default {
 			this.filters.warehouse = option.value;
 			this.currentPage = 1;
 			if (!this.filters.company) return;
+			const { company, branch, warehouse } = this.filters;
+			const stillSelected = () => company === this.filters.company && branch === this.filters.branch && warehouse === this.filters.warehouse;
 			try {
 				const resolved = await callMethod("retailedge.guided_entry_context.resolve_branch_warehouse_selection", {
-					company: this.filters.company,
-					branch: this.filters.branch,
-					warehouse: this.filters.warehouse,
+					company, branch, warehouse,
 					preference: "default",
 				});
+				if (!stillSelected()) return;
 				if (resolved.branch) {
 					this.filters.branch = resolved.branch;
 					this.branchName = resolved.branch;
 				}
 			} catch (error) {
+				if (!stillSelected()) return;
 				this.filters.warehouse = "";
 				this.error = errorMessage(error, "The selected Warehouse is not valid for Stock Position.");
 			}
@@ -390,8 +390,10 @@ export default {
 			const { page_size: _pageSize, ...filters } = this.filters;
 			return filters;
 		},
-		async fetchData() {
-			if (!this.filters.company) return;
+		async fetchData(useApplied = false) {
+			const filters = useApplied === true && this.appliedFilters.company ? { ...this.appliedFilters } : this.providerFilters();
+			if (!filters.company) return;
+			const request = ++this.requestSequence;
 			if (!this.reportProvider?.load) {
 				this.error = "The Stock Position reporting service is unavailable.";
 				return;
@@ -401,7 +403,9 @@ export default {
 			try {
 				const pageSize = Number(this.filters.page_size || 50);
 				const start = Math.max(0, (this.currentPage - 1) * pageSize);
-				const result = await this.reportProvider.load({ filters: this.providerFilters(), start, page_length: pageSize, sort: this.reportSort });
+				const result = await this.reportProvider.load({ filters, start, page_length: pageSize, sort: this.reportSort });
+				if (request !== this.requestSequence) return;
+				this.appliedFilters = { ...filters, ...Object.fromEntries(["company", "branch", "warehouse"].filter((key) => result.metadata?.scope?.[key] !== undefined).map((key) => [key, result.metadata.scope[key]])) };
 				this.rows = result.rows || [];
 				this.columns = result.columns || [];
 				this.summary = result.summary || []; this.reportSort = result.sort || null;
@@ -421,40 +425,42 @@ export default {
 					has_next: this.currentPage < totalPages,
 				};
 			} catch (error) {
+				if (request !== this.requestSequence) return;
+				this.appliedFilters = {}; this.scan = {}; this.scope = {}; this.pagination = {};
 				this.rows = [];
 				this.columns = [];
 				this.summary = [];
 				this.error = errorMessage(error, "Stock Position failed to load.");
 			} finally {
-				this.loading = false;
+				if (request === this.requestSequence) this.loading = false;
 			}
 		},
 		async loadExportDataset() {
 			const result = this.reportProvider?.export
-				? await this.reportProvider.export({ filters: this.providerFilters() })
+				? await this.reportProvider.export({ filters: { ...this.appliedFilters } })
 				: {};
 			return {
 				columns: result.columns || this.columns,
 				rows: result.rows || [],
 				summary: result.summary || this.summary,
 				metadata: [
-					{ label: "Source", value: "ERPNext Bin + direct Item Reorder rules" },
+					{ label: "Source", value: "Current stock and warehouse reorder rules" },
 					{ label: "Warehouse Scope", value: this.scopeLabel },
 					{ label: "Cost Visibility", value: Number(result.show_costs) ? "Included" : "Hidden by cost-visibility settings" },
 				].concat(result.company_currency ? [{ label: "Company Currency", value: result.company_currency }] : []),
 			};
 		},
-		handleSortChange(sort) { this.reportSort = sort || null; this.currentPage = 1; return this.fetchData(); },
+		handleSortChange(sort) { this.reportSort = sort || null; this.currentPage = 1; return this.fetchData(true); },
 		goToPage(page) {
 			const next = Math.max(1, Number(page || 1));
 			if (next === this.currentPage) return;
 			this.currentPage = next;
-			this.fetchData();
+			this.fetchData(true);
 		},
 		setPageSize(pageSize) {
 			this.filters.page_size = Number(pageSize || 50);
 			this.currentPage = 1;
-			this.fetchData();
+			this.fetchData(true);
 		},
 		openReportCell(payload) {
 			if (!this.canUseNativeDesk) return;
@@ -475,12 +481,13 @@ export default {
 			if (!this.canUseNativeDesk || !itemCode || !this.canCreateMaterialRequest || this.handoffLoadingItem) return;
 			this.handoffError = "";
 			this.handoffLoadingItem = itemCode;
+			const request = this.requestSequence;
 			try {
 				const handoff = await callPostMethod(
 					"retailedge.operating_report_defaults.get_replenishment_material_request_handoff",
-					{ item_code: itemCode, filters: this.providerFilters() },
+					{ item_code: itemCode, filters: { ...this.appliedFilters } },
 				);
-				this.openNativeMaterialRequest(handoff);
+				if (request === this.requestSequence && !this.loading) this.openNativeMaterialRequest(handoff);
 			} catch (error) {
 				this.handoffError = errorMessage(error, "Could not start the Material Request. Refresh Stock Position and try again.");
 			} finally {
@@ -491,7 +498,7 @@ export default {
 			if (!this.canUseNativeDesk) return;
 			const items = Array.isArray(handoff?.items) ? handoff.items : [];
 			if (handoff?.handoff_mode !== "unsaved_native_form" || !handoff.company || !handoff.material_request_type || !items.length) {
-				this.handoffError = "The replenishment handoff returned incomplete Material Request context.";
+				this.handoffError = "The Material Request could not be prepared. Refresh Stock Position and try again.";
 				return;
 			}
 			frappe.model.with_doctype("Material Request", () => {

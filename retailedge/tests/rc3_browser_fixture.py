@@ -2406,3 +2406,116 @@ def _qualify_sales_forecast_for_native_invoices(
 		"header_and_item_amount_parity": True, "zero_month_and_forecast": True,
 		"current_history_customer_options": True, "branch_and_no_access_permissions": True,
 	}
+
+
+def qualify_native_stock_position_batching() -> dict:
+	"""Verify Stock Position against native stock postings on the disposable site."""
+	import os
+	from unittest.mock import patch
+
+	from frappe.utils import flt
+
+	from retailedge import stock_position
+
+	if (
+		frappe.local.site != "retail-browser.localhost"
+		or not frappe.conf.allow_tests
+		or os.environ.get("RETAILEDGE_CASHIER_POSTING_QA") != "ephemeral-ci-only"
+		or frappe.session.user != "Administrator"
+	):
+		raise RuntimeError("Native stock position qualification requires the disposable CI site.")
+
+	try:
+		branch = BRANCHES[0]
+		warehouse = frappe.db.get_value(
+			"Warehouse", {"company": COMPANY, "warehouse_name": f"{branch} Stock"}, "name"
+		)
+		assert warehouse
+		item = frappe.get_doc({
+			"doctype": "Item", "item_code": "RE-QA-STOCK-POSITION",
+			"item_name": "Stock Position QA Product", "item_group": ITEM_GROUP,
+			"stock_uom": "Nos", "is_stock_item": 1,
+			"reorder_levels": [{
+				"warehouse": warehouse, "warehouse_reorder_level": 10,
+				"warehouse_reorder_qty": 3, "material_request_type": "Purchase",
+			}],
+		}).insert()
+		entry = frappe.get_doc({
+			"doctype": "Stock Entry", "company": COMPANY,
+			"stock_entry_type": "Material Receipt", "purpose": "Material Receipt",
+			"items": [{
+				"item_code": item.name, "qty": 4, "t_warehouse": warehouse,
+				"basic_rate": 125, "expense_account": _first_leaf_account(COMPANY, root_type="Expense"),
+				"cost_center": _first_cost_center(COMPANY),
+			}],
+		})
+		for field in ("retailedge_branch", "branch"):
+			if entry.meta.has_field(field):
+				entry.set(field, branch)
+		entry.insert()
+		entry.submit()
+		entry.reload()
+		assert entry.docstatus == 1
+		ledger = frappe.get_list(
+			"Stock Ledger Entry",
+			filters={"voucher_type": "Stock Entry", "voucher_no": entry.name, "item_code": item.name, "warehouse": warehouse, "is_cancelled": 0},
+			fields=["actual_qty", "qty_after_transaction", "stock_value"], limit_page_length=0,
+		)
+		assert len(ledger) == 1
+		native = frappe.db.get_value(
+			"Bin", {"item_code": item.name, "warehouse": warehouse},
+			["actual_qty", "reserved_qty", "ordered_qty", "projected_qty", "stock_value"], as_dict=True,
+		)
+		assert flt(native.actual_qty) == flt(ledger[0].qty_after_transaction) == 4
+		assert abs(flt(native.stock_value) - flt(ledger[0].stock_value)) < 0.01
+		filters = {"company": COMPANY, "branch": branch, "warehouse": warehouse, "item_code": item.name, "item_group": ITEM_GROUP}
+		baseline = stock_position.get_stock_position_export(filters)
+		with patch.object(stock_position, "STOCK_POSITION_BATCH_SIZE", 1):
+			export = stock_position.get_stock_position_export(filters)
+			page = stock_position.get_stock_position(filters)
+			with patch.object(stock_position, "should_hide_cost_price", return_value=True):
+				hidden = stock_position.get_stock_position_export(filters)
+		assert page["rows"] == export["rows"] == baseline["rows"]
+		assert page["summary"] == export["summary"] == baseline["summary"]
+		assert export["scan"]["complete"] and export["scan"]["bin_rows"] == export["scan"]["reorder_rows"] == 1
+		row = export["rows"][0]
+		assert row["item_name"] == item.item_name and row["stock_uom"] == "Nos"
+		for field in ("actual_qty", "reserved_qty", "ordered_qty", "projected_qty", "stock_value"):
+			assert abs(flt(row[field]) - flt(native[field])) < 0.01
+		assert row["available_qty"] == flt(native.actual_qty) - flt(native.reserved_qty)
+		assert abs(row["valuation_rate"] - flt(native.stock_value) / flt(native.actual_qty)) < 0.01
+		assert row["reorder_due"] and row["suggested_reorder_qty"] == max(3, 10 - flt(native.projected_qty))
+		assert "stock_value" not in hidden["rows"][0] and "valuation_rate" not in hidden["rows"][0]
+		frappe.set_user("browser-multi-branch@example.com")
+		try:
+			allowed = stock_position.get_stock_position(filters)
+			assert allowed["rows"][0]["actual_qty"] == 4
+			try:
+				stock_position.get_stock_position({**filters, "branch": BRANCHES[2]})
+			except (frappe.PermissionError, frappe.ValidationError):
+				pass
+			else:
+				raise AssertionError("Stock Position accepted an unauthorized branch.")
+		finally:
+			frappe.set_user("Administrator")
+		frappe.set_user("browser-no-access@example.com")
+		try:
+			for read in (stock_position.get_stock_position, stock_position.get_stock_position_export):
+				try:
+					read(filters)
+				except frappe.PermissionError:
+					pass
+				else:
+					raise AssertionError("Unauthorized persona accessed Stock Position.")
+		finally:
+			frappe.set_user("Administrator")
+		return {
+			"status": "NATIVE_STOCK_POSITION_BATCHING_PASS", "native_receipt_qty": 4,
+			"native_stock_value": flt(native.stock_value), "forced_batch_size": 1,
+			"ledger_bin_report_parity": True, "report_export_parity": True,
+			"reorder_and_cost_visibility": True, "branch_and_no_access_permissions": True,
+		}
+	finally:
+		frappe.set_user("Administrator")
+		frappe.db.rollback()
+		frappe.clear_cache()
