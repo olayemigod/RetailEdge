@@ -46,6 +46,12 @@ def get_operating_context(company: str = "") -> dict[str, Any]:
 	persisted = _read_session_context()
 	cached = persisted or _read_cached_context(user=user)
 
+	shared, shared_blocker = _resolve_shared_operating_context(
+		requested_company=requested_company, user=user, cached=cached
+	)
+	if shared is not None:
+		return shared
+
 	if cached:
 		cached_company = _clean(cached.get("company"))
 		company_wide = bool(cached.get("company_wide"))
@@ -65,18 +71,63 @@ def get_operating_context(company: str = "") -> dict[str, Any]:
 		)
 		if validated.get("allowed"):
 			if not requested_company or validated.get("company") == requested_company:
-				return _build_context(
+				context = _build_context(
 					company=validated.get("company") or "",
 					branch=validated.get("branch") or "",
 					user=user,
 					source="session",
 					company_wide=bool(validated.get("company_wide")),
 				)
+				if shared_blocker:
+					context["shared_branch_blocker"] = shared_blocker
+				return context
 		else:
 			_clear_session_context()
 			_clear_cached_context(user=user)
 
-	return _resolve_fallback_context(company=requested_company, user=user)
+	context = _resolve_fallback_context(company=requested_company, user=user)
+	if shared_blocker:
+		context["shared_branch_blocker"] = shared_blocker
+	return context
+
+
+def _resolve_shared_operating_context(*, requested_company, user, cached):
+	"""Read the permission-checked Foundation selection on every new context read.
+
+	The launcher handshake remains useful, but native Desk routes and direct
+	links do not necessarily call it. Do not write session/cache state on GET,
+	do not override explicit Company scope, and do not move an open POS shift.
+	"""
+	if not user or user == "Guest" or getattr(frappe.flags, "retailedge_shared_context_read", False):
+		return None, ""
+	providers = frappe.get_hooks("processedge_branch_current_providers", default=[])
+	if not providers:
+		return None, ""
+	if len(providers) != 1:
+		frappe.throw(_("Shared branch configuration is ambiguous."), frappe.PermissionError)
+	frappe.flags.retailedge_shared_context_read = True
+	try:
+		shared = frappe.get_attr(providers[0])("retailedge", user=user)
+	finally:
+		frappe.flags.retailedge_shared_context_read = False
+	if not shared:
+		return None, ""
+	company = _clean(shared.get("company"))
+	branch = _clean(shared.get("branch"))
+	if not company or not branch or (requested_company and requested_company != company):
+		return None, ""
+	validated = _validate_context(company=company, branch=branch, user=user, throw=False)
+	if not validated.get("allowed"):
+		return None, ""
+	# Only adopt a different shared selection when the existing switch authority
+	# would permit it. Keep the native POS session usable if another app has
+	# selected a different location; the server still rejects an unsafe switch.
+	cached_pair = (_clean(cached.get("company")), _clean(cached.get("branch")))
+	if (company, branch) != cached_pair or cached.get("company_wide"):
+		blocker = _context_switch_blocker(company=company, branch=branch, user=user)
+		if blocker:
+			return None, blocker
+	return _build_context(company=company, branch=branch, user=user, source="shared_branch"), ""
 
 
 @frappe.whitelist()
@@ -706,14 +757,21 @@ def _find_open_erpnext_pos_opening(*, user: str) -> dict[str, Any] | None:
 		frappe.local.message_log = previous_messages
 
 
-def _assert_switch_safe(*, company: str, branch: str, user: str) -> None:
+def _context_switch_blocker(*, company: str, branch: str, user: str) -> str:
 	for blocker in _get_switch_blockers(user=user):
 		blocker_company = _clean(blocker.get("company"))
 		blocker_branch = _clean(blocker.get("branch"))
 		if blocker_company and blocker_company != company:
-			frappe.throw(blocker["message"])
+			return blocker["message"]
 		if not blocker_branch or blocker_branch != branch:
-			frappe.throw(blocker["message"])
+			return blocker["message"]
+	return ""
+
+
+def _assert_switch_safe(*, company: str, branch: str, user: str) -> None:
+	blocker = _context_switch_blocker(company=company, branch=branch, user=user)
+	if blocker:
+		frappe.throw(blocker)
 
 
 def _allowed_companies(*, user: str) -> list[str]:
