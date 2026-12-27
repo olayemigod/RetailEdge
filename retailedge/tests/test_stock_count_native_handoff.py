@@ -203,11 +203,23 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 			with patch("retailedge.stock_count_batch_capture.batch_capture_enabled", return_value=False):
 				with self.assertRaises(frappe.PermissionError):
 					frappe.get_doc(values).insert()
+				with self.assertRaises(frappe.PermissionError):
+					workspace.save_batch_count(values)
+				with self.assertRaises(frappe.PermissionError):
+					workspace.get_register(basis="Batch")
+				with self.assertRaises(frappe.PermissionError):
+					workspace.search_options("item", company=COMPANY, branch=self.branch, count_basis="Batch")
 			with patch("retailedge.stock_count_batch_capture.batch_capture_enabled", return_value=True):
 				with self.assertRaises(frappe.ValidationError):
 					frappe.get_doc({**values, "items": physical}).insert()
-				sheet = frappe.get_doc(values).insert()
-				sheet = frappe.get_doc(COUNT, sheet.name)
+				batch_options = workspace.search_options("item", txt=item, company=COMPANY, branch=self.branch, count_basis="Batch")
+				self.assertEqual([option["value"] for option in batch_options], [item])
+				self.assertEqual(workspace.search_options("item", txt=item, company=COMPANY, branch=self.branch), [])
+				initial_sheet = workspace.save_batch_count(values)
+				self.assertEqual(initial_sheet["count_basis"], "Batch")
+				self.assertNotIn("ledger_fingerprint", initial_sheet)
+				self.assertFalse(initial_sheet["can_approve"])
+				sheet = frappe.get_doc(COUNT, initial_sheet["name"])
 				self.assertEqual(sheet.count_basis, "Batch")
 				self.assertEqual(sheet.docstatus, 0)
 				self.assertEqual(sheet.count_status, "Counting")
@@ -234,8 +246,34 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 				sheet.save()
 				self.assertEqual({r.name: r.counted_on for r in frappe.get_doc(COUNT, sheet.name).items}, provenance)
 				self.assertEqual(workspace.get_register({"reference": sheet.name})["rows"], [])
+				batch_register = workspace.get_register({"reference": sheet.name, "count_status": "Counting"}, basis="Batch")
+				self.assertEqual([row["name"] for row in batch_register["rows"]], [sheet.name])
+				self.assertEqual(batch_register["rows"][0]["quantity_differences"],
+					[{"stock_uom": "Nos", "shortage_qty": 1, "excess_qty": 1}])
+				self.assertNotIn("net_variance_value", batch_register["rows"][0])
+				detail = workspace.get_batch_count(sheet.name)
+				self.assertEqual({row["batch_no"]: row["physical_qty"] for row in detail["items"]}, quantities)
+				self.assertNotIn("ledger_fingerprint", detail)
+				self.assertNotIn("valuation", detail)
+				self.assertFalse(detail["can_prepare_reconciliation"])
+				self.assertFalse(detail["can_recount"])
+				values_copy = {**values, "notes": "Saved via workspace",
+					"items": [{**row, "name": "spoofed", "system_qty": 999, "counted_by": self.reviewer}
+						for row in detail["items"]]}
+				with self.assertRaises(frappe.TimestampMismatchError):
+					workspace.save_batch_count(values_copy, sheet.name, "stale")
+				with self.assertRaises(frappe.ValidationError):
+					workspace.save_batch_count({**values_copy, "items": values_copy["items"][:-1]}, sheet.name, str(detail["modified"]))
+				saved = workspace.save_batch_count(values_copy, sheet.name, str(detail["modified"]))
+				sheet = frappe.get_doc(COUNT, sheet.name)
+				self.assertEqual(saved["notes"], "Saved via workspace")
+				self.assertEqual({r.batch_no: r.name for r in sheet.items}, identities)
+				self.assertEqual({r.name: r.counted_on for r in sheet.items}, provenance)
+				self.assertEqual({r.batch_no: r.system_qty for r in sheet.items}, {first: 4, second: 0, later: 2})
 				with self.assertRaises(frappe.PermissionError):
 					workspace.get_count(sheet.name)
+				with self.assertRaises(frappe.PermissionError):
+					workspace.approve_count(sheet.name, str(sheet.modified))
 				with self.assertRaises(frappe.PermissionError):
 					service.create_reconciliation_draft(sheet.name)
 				self.assertFalse(recount.can_start_recount(sheet))
@@ -258,11 +296,21 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 					self.assertFalse(frappe.has_permission(COUNT, "read",
 						doc=frappe.get_doc(COUNT, sheet.name), ignore_share_permissions=True))
 					self.assertEqual(frappe.get_list(COUNT, filters={"name": sheet.name}, fields=["name"]), [])
+					for operation in (
+						lambda: workspace.get_batch_count(sheet.name),
+						lambda: workspace.get_register(basis="Batch"),
+						lambda: workspace.save_batch_count(values_copy, sheet.name, str(sheet.modified)),
+						lambda: workspace.search_options("item", company=COMPANY, branch=self.branch, count_basis="Batch"),
+					):
+						with self.assertRaises(frappe.PermissionError):
+							operation()
 				finally:
 					frappe.set_user("Administrator")
 			with patch("retailedge.stock_count_batch_capture.batch_capture_enabled", return_value=False):
 				with self.assertRaises(frappe.PermissionError):
 					frappe.get_doc(COUNT, sheet.name).save()
+				with self.assertRaises(frappe.PermissionError):
+					workspace.get_batch_count(sheet.name)
 			# Actual intervening stock entry invalidates the saved candidate
 			# even though the original frozen native quantities still match.
 			make_stock_entry(item_code=item, to_warehouse=self.warehouse, qty=1, rate=100,

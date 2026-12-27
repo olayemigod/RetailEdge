@@ -14,7 +14,8 @@ from retailedge.guided_entry_context import (
 	resolve_guided_company,
 )
 from retailedge.operating_context import get_operating_context
-from retailedge.stock_count_access import COUNT, COUNT_VALUATION, ITEM_BASIS, _scope_locations, can_access, can_view_valuation, is_item_count
+from retailedge.stock_count_access import BATCH_BASIS, COUNT, COUNT_VALUATION, ITEM_BASIS, _scope_locations, can_access, can_view_valuation, count_basis, is_item_count
+from retailedge import stock_count_batch_capture
 from retailedge.stock_count_baseline import read_count_baseline, resolve_count_cutoff
 from retailedge.stock_count_movement_guard import assert_unchanged, read_ledger_guard
 from retailedge.stock_count_reconciliation import HANDOFF, NATIVE, posting_enabled
@@ -48,8 +49,22 @@ def _permission(ptype, doc=None):
 	return bool(frappe.has_permission(COUNT, ptype, doc=doc, ignore_share_permissions=True))
 
 
-def _load(name, *, lock=False):
+def _batch_workspace_available():
+	return frappe.session.user == "Administrator" and stock_count_batch_capture.batch_capture_enabled()
+
+
+def _require_basis(basis):
+	if basis == ITEM_BASIS:
+		return
+	if basis != BATCH_BASIS:
+		frappe.throw(_("Choose a valid Stock Count basis."))
+	if not _batch_workspace_available():
+		frappe.throw(_("You do not have access to batch Stock Count."), frappe.PermissionError)
+
+
+def _load(name, *, lock=False, basis=ITEM_BASIS):
 	_require_access()
+	_require_basis(basis)
 	if not isinstance(name, str) or not name.strip():
 		frappe.throw(_("Select a Stock Count."))
 	doc = frappe.get_doc(COUNT, name)
@@ -59,8 +74,8 @@ def _load(name, *, lock=False):
 		doc = frappe.get_doc(COUNT, name, for_update=True)
 		if not _permission("read", doc):
 			frappe.throw(_("You do not have permission to view this Stock Count."), frappe.PermissionError)
-	if not is_item_count(doc):
-		frappe.throw(_("Batch counts are not available in this workspace."), frappe.PermissionError)
+	if count_basis(doc) != basis:
+		frappe.throw(_("This Stock Count is not available in the selected register."), frappe.PermissionError)
 	return doc
 
 
@@ -132,6 +147,7 @@ def get_context():
 		"branch": context.get("branch") or "",
 		"as_at_date": nowdate(),
 		"can_create": _permission("create"),
+		"can_capture_batch": _batch_workspace_available(),
 		"show_costs": can_view_valuation(frappe.session.user),
 		"statuses": list(STATUSES),
 		"posting_enabled": posting_enabled(),
@@ -139,8 +155,10 @@ def get_context():
 
 
 @frappe.whitelist()
-def search_options(kind: str, txt: str = "", company: str = "", branch: str = "", register: int = 0):
+def search_options(kind: str, txt: str = "", company: str = "", branch: str = "", register: int = 0,
+	count_basis: str = ITEM_BASIS):
 	_require_access()
+	_require_basis(count_basis)
 	txt = str(txt or "").strip()[:100]
 	if kind == "company":
 		doctype, filters = "Company", {}
@@ -174,7 +192,7 @@ def search_options(kind: str, txt: str = "", company: str = "", branch: str = ""
 			if cint(register) or not branch:
 				return []
 			doctype = "Item"
-			filters = {"disabled": 0, "is_stock_item": 1, "has_batch_no": 0, "has_serial_no": 0}
+			filters = {"disabled": 0, "is_stock_item": 1, "has_batch_no": int(count_basis == BATCH_BASIS), "has_serial_no": 0}
 	else:
 		frappe.throw(_("Choose a supported Stock Count filter."))
 	if not frappe.has_permission(doctype, "read", ignore_share_permissions=True):
@@ -244,8 +262,9 @@ def _quantity_summary(doc):
 
 
 @frappe.whitelist()
-def get_register(filters=None, page: int = 1, page_size: int = 25):
+def get_register(filters=None, page: int = 1, page_size: int = 25, basis: str = ITEM_BASIS):
 	_require_access()
+	_require_basis(basis)
 	filters = _object(filters or {})
 	query = {}
 	for field in ("company", "branch", "warehouse", "as_at_date", "count_status"):
@@ -256,7 +275,7 @@ def get_register(filters=None, page: int = 1, page_size: int = 25):
 	if "as_at_date" in query:
 		resolve_count_cutoff(query["as_at_date"])
 	status = query.pop("count_status", None)
-	if status and status not in STATUSES:
+	if status and status not in (("Counting",) if basis == BATCH_BASIS else STATUSES):
 		frappe.throw(_("Select a valid Stock Count status."))
 	if filters.get("reference"):
 		query["name"] = ["like", "%" + str(filters["reference"])[:100].strip() + "%"]
@@ -265,14 +284,23 @@ def get_register(filters=None, page: int = 1, page_size: int = 25):
 		order_by="as_at_date desc, name desc", limit_start=(page - 1) * page_size,
 		limit_page_length=page_size + 1, run=False)
 	count = frappe.qb.DocType(COUNT)
-	register_query = register_query.where(count.count_basis.isnull() | count.count_basis.isin(("", ITEM_BASIS)))
-	if status:
-		register_query = register_query.where(_status_condition(status))
+	if basis == BATCH_BASIS:
+		register_query = register_query.where((count.count_basis == BATCH_BASIS) & (count.docstatus == 0))
+		if status:
+			register_query = register_query.where(count.count_status == status)
+	else:
+		register_query = register_query.where(count.count_basis.isnull() | count.count_basis.isin(("", ITEM_BASIS)))
+		if status:
+			register_query = register_query.where(_status_condition(status))
 	rows = register_query.run(as_dict=True)
 	result = []
 	for row in rows[:page_size]:
 		doc = frappe.get_doc(COUNT, row.name)
-		if not _permission("read", doc):
+		if not _permission("read", doc) or count_basis(doc) != basis:
+			continue
+		if basis == BATCH_BASIS:
+			result.append({**row, "count_basis": BATCH_BASIS, "quantity_differences": _quantity_summary(doc),
+				"action_status": row.count_status})
 			continue
 		reconciliation = _reconciliation(doc.name)
 		recount = get_recount(doc.name)
@@ -371,6 +399,83 @@ def save_count(values, name: str = "", modified: str = ""):
 	else:
 		doc.insert()
 	return _detail(doc)
+
+
+def _batch_detail(doc):
+	# The batch workspace only discloses quantity evidence. Native valuation,
+	# approval, recount and handoff remain outside this qualified boundary.
+	_require_basis(BATCH_BASIS)
+	if count_basis(doc) != BATCH_BASIS or cint(doc.docstatus) or not _permission("read", doc):
+		frappe.throw(_("You do not have access to this batch count."), frappe.PermissionError)
+	doc.apply_fieldlevel_read_permissions()
+	result = {key: doc.get(key) for key in REGISTER_FIELDS + ("notes", "later_movements")}
+	result["items"] = [{key: row.get(key) for key in ROW_OUTPUTS + ("batch_no",)}
+		for row in doc.get("items") or []]
+	result.update({
+		"count_basis": BATCH_BASIS, "action_status": doc.count_status,
+		"can_edit": _permission("write", doc), "quantity_differences": _quantity_summary(doc),
+		"can_approve": False, "can_prepare_reconciliation": False, "can_recount": False, "can_abandon": False,
+	})
+	return result
+
+
+@frappe.whitelist()
+def get_batch_count(name: str):
+	return _batch_detail(_load(name, basis=BATCH_BASIS))
+
+
+@frappe.whitelist(methods=["POST"])
+def save_batch_count(values, name: str = "", modified: str = ""):
+	_require_access()
+	_require_basis(BATCH_BASIS)
+	values = _object(values)
+	if values.get("count_basis") not in (None, BATCH_BASIS):
+		frappe.throw(_("The Stock Count basis cannot be changed."))
+	if name:
+		doc = _load(name, lock=True, basis=BATCH_BASIS)
+		_assert_revision(doc, modified)
+		if cint(doc.docstatus) or not _permission("write", doc):
+			frappe.throw(_("You cannot edit this Stock Count."), frappe.PermissionError)
+	else:
+		if not _permission("create"):
+			frappe.throw(_("You cannot create a Stock Count."), frappe.PermissionError)
+		doc = frappe.new_doc(COUNT)
+		doc.count_basis = BATCH_BASIS
+	for field in HEADER_INPUTS:
+		if field in values:
+			doc.set(field, values[field])
+	rows = values.get("items")
+	if not isinstance(rows, list) or not rows:
+		frappe.throw(_("Select at least one batch-tracked item to count."))
+	previous = {(row.item_code, row.batch_no): row for row in doc.get("items") or []}
+	updated = []
+	seen = set()
+	for source in rows:
+		if not isinstance(source, dict) or not isinstance(source.get("item_code"), str):
+			frappe.throw(_("Enter valid item details."))
+		if source.get("counted") in (1, "1") and source.get("physical_qty") in (None, ""):
+			frappe.throw(_("Enter a physical quantity for every counted batch."))
+		batch_no = source.get("batch_no")
+		if name and (not isinstance(batch_no, str) or not batch_no.strip()):
+			frappe.throw(_("Select a valid batch."))
+		if not name and batch_no not in (None, ""):
+			frappe.throw(_("Save the complete batch count sheet before entering physical quantities."))
+		key = (source["item_code"], batch_no or "")
+		if key in seen or (name and key not in previous):
+			frappe.throw(_("The saved batch count identities cannot be changed."))
+		seen.add(key)
+		row = {field: source.get(field) for field in ROW_INPUTS}
+		if name:
+			row.update({"batch_no": batch_no, "name": previous[key].name})
+		updated.append(row)
+	if name and seen != set(previous):
+		frappe.throw(_("The saved batch count identities cannot be changed."))
+	doc.set("items", updated)
+	if name:
+		doc.save()
+	else:
+		doc.insert()
+	return _batch_detail(doc)
 
 
 @frappe.whitelist(methods=["POST"])

@@ -732,6 +732,10 @@ test("Stock Count register uses the existing inventory menu and a date-only coun
   try {
     await openProductPage(page, "stock-count", "Stock Count Register", "Stock Count");
     await expect(page.getByRole("button", { name: "New Stock Count", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Batch Counts", exact: true })).toHaveCount(0);
+    const denied = await context.request.get(`${BASE_URL}/api/method/retailedge.stock_count_workspace.get_register?basis=Batch`);
+    expect(denied.ok()).toBeFalsy();
+    expect(await denied.text()).toMatch(/PermissionError|permission|access/i);
     await page.getByRole("button", { name: "New Stock Count", exact: true }).click();
     await expect(page.getByRole("heading", { name: "New Stock Count", exact: true })).toBeVisible();
     await expect(page.getByLabel("As at Date", { exact: true })).toHaveAttribute("type", "date");
@@ -751,6 +755,57 @@ test("unauthorized user cannot access Stock Count register directly", async ({ b
     const response = await context.request.get(`${BASE_URL}/api/method/retailedge.stock_count_workspace.get_register`);
     expect(response.ok()).toBeFalsy();
     expect(await response.text()).toMatch(/PermissionError|permission|access/i);
+  } finally {
+    await context.close().catch(() => {});
+  }
+});
+
+
+// Simulate only the gated browser contract; the native integration test
+// verifies the real Administrator-only endpoints and persisted evidence.
+test("batch count presentation preserves individual lot rows without approval actions", async ({ browser }) => {
+  const { context, page } = await newPersona(browser, USERS.manager);
+  const batch = {
+    name: "SC-QA-BATCH", count_basis: "Batch", docstatus: 0, count_status: "Counting",
+    action_status: "Counting", company: "Example Company", branch: "Example Branch",
+    warehouse: "Example Warehouse", as_at_date: "2026-12-26", modified: "saved",
+    can_edit: true, can_approve: false, can_recount: false, can_abandon: false,
+    can_prepare_reconciliation: false, items_counted: 2, variance_items: 2, notes: "",
+    items: [
+      { item_code: "LOT-QA", item_name: "Batch QA Item", batch_no: "LOT-A", stock_uom: "Nos", counted: 1, system_qty: 4, physical_qty: 3, variance_qty: -1 },
+      { item_code: "LOT-QA", item_name: "Batch QA Item", batch_no: "LOT-B", stock_uom: "Nos", counted: 1, system_qty: 2, physical_qty: 3, variance_qty: 1 },
+    ],
+    quantity_differences: [{ stock_uom: "Nos", shortage_qty: 1, excess_qty: 1 }],
+  };
+  try {
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_context*", async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.message.can_capture_batch = true;
+      await route.fulfill({ response, json });
+    });
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_register*", async (route) => {
+      const request = route.request();
+      const isBatch = (request.postData() || "").includes("Batch") || request.url().includes("basis=Batch");
+      await route.fulfill({ json: { message: { rows: isBatch ? [batch] : [], page: 1, has_next: false, has_previous: false } } });
+    });
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_batch_count*", (route) =>
+      route.fulfill({ json: { message: batch } }));
+    await openProductPage(page, "stock-count", "Stock Count Register", "Stock Count");
+    await page.getByRole("button", { name: "Batch Counts", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Batch Count Register", exact: true })).toBeVisible();
+    await expect(page.getByText("Batches Counted", { exact: true })).toBeVisible();
+    await page.getByText(batch.name, { exact: true }).click();
+    await expect(page.getByRole("heading", { name: batch.name, exact: true })).toBeVisible();
+    await expect(page.getByText("LOT-A", { exact: true })).toBeVisible();
+    await expect(page.getByText("LOT-B", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Save Draft", exact: true })).toBeVisible();
+    for (const label of ["Remove", "Approve Count", "Review Valuation", "Prepare Reconciliation", "Start Recount", "Abandon Count"]) {
+      await expect(page.getByRole("button", { name: label, exact: true })).toHaveCount(0);
+    }
+    await page.getByRole("button", { name: "Back to Register", exact: true }).click();
+    await page.getByRole("button", { name: "Item Counts", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Stock Count Register", exact: true })).toBeVisible();
   } finally {
     await context.close().catch(() => {});
   }

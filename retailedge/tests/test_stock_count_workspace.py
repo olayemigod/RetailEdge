@@ -77,6 +77,26 @@ class TestStockCountWorkspace(unittest.TestCase):
 			workspace.save_count({"count_basis": "Batch"})
 		native.assert_not_called()
 
+	def test_batch_workspace_permission_checked_before_queries(self):
+		with (
+			patch.object(workspace, "_require_access"),
+			patch.object(workspace, "_batch_workspace_available", return_value=False),
+			patch.object(workspace.frappe, "get_doc") as doc,
+			patch.object(workspace.frappe, "get_list") as query,
+			patch.object(workspace.frappe, "new_doc") as native,
+		):
+			for operation in (
+				lambda: workspace.get_batch_count("SC-NO-ACCESS"),
+				lambda: workspace.get_register(basis="Batch"),
+				lambda: workspace.save_batch_count({"items": []}),
+				lambda: workspace.search_options("item", count_basis="Batch"),
+			):
+				with self.assertRaises(frappe.PermissionError):
+					operation()
+			doc.assert_not_called()
+			query.assert_not_called()
+			native.assert_not_called()
+
 	def test_workspace_uses_shared_form_and_table(self):
 		source = (Path(__file__).resolve().parents[1] / "public/js/stock_count/StockCount.vue").read_text()
 		for token in ("EdgeAppShell", "EdgeDocumentForm", "EdgeDataTable", "EdgeLinkField", "EdgeCheckbox", "EdgeInput",
@@ -84,3 +104,6 @@ class TestStockCountWorkspace(unittest.TestCase):
 			self.assertIn(token, source)
 		self.assertNotIn('type="datetime-local"', source)
 		self.assertIn("unitDifferences(row.quantity_differences", source)
+		for token in ("context.can_capture_batch", "get_batch_count", "save_batch_count", "Batch Count Register",
+			"rowKey(item)", "wasCounted(item)", "Batches with Differences", "draft.name && !isBatch"):
+			self.assertIn(token, source)
