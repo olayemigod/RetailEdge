@@ -47,7 +47,7 @@ def _parent_permission(doc, ptype, user):
 		or not frappe.db.exists(COUNT, name) or _has_url_alias(doc)):
 		return False
 	return frappe.has_permission(
-		COUNT, ptype, doc=name, user=user, ignore_share_permissions=True, print_logs=False,
+		COUNT, ptype, doc=name, user=user, ignore_share_permissions=True,
 	)
 
 
