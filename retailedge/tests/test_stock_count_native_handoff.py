@@ -119,6 +119,18 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 			self.assertEqual(workspace.get_register(lookup)["rows"], [])
 
 	def test_batch_only_history_uses_native_cutoff_and_preserves_zero_identity(self):
+		# Batch/serial capability is opt-in on the pinned ERPNext test site.
+		# Use the native Single setter (which invalidates its caches) only
+		# for this fixture, and restore the original setting on every exit.
+		field = "enable_serial_and_batch_no_for_item"
+		original = frappe.db.get_single_value("Stock Settings", field, cache=False)
+		try:
+			frappe.db.set_single_value("Stock Settings", field, 1, update_modified=False)
+			self._assert_batch_history()
+		finally:
+			frappe.db.set_single_value("Stock Settings", field, original, update_modified=False)
+
+	def _assert_batch_history(self):
 		from datetime import datetime
 
 		from retailedge.stock_count_batch_baseline import read_batch_count_baseline

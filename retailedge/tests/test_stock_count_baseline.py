@@ -124,7 +124,7 @@ class TestBatchCountBaseline(unittest.TestCase):
 			master = {"item": "ITEM", "disabled": 0}
 		with (
 			patch.object(batches, "can_access", return_value=True),
-			patch.object(batches.frappe.session, "user", "Administrator"),
+			patch.dict(batches.frappe.local.session, {"user": "Administrator"}),
 			patch.object(batches, "_prepare_scope", return_value=(
 				"Company A", "Branch A", "Warehouse A", self.CUTOFF, ["ITEM"], {"qty_after_transaction"},
 			)),
@@ -208,7 +208,7 @@ class TestBatchCountBaseline(unittest.TestCase):
 
 		with (
 			patch.object(batches, "can_access", return_value=True),
-			patch.object(batches.frappe.session, "user", "counter@example.invalid"),
+			patch.dict(batches.frappe.local.session, {"user": "counter@example.invalid"}),
 			patch.object(batches, "get_user_permissions", return_value={"Batch": [{"doc": "A"}]}),
 			patch.object(batches, "_prepare_scope") as scope,
 			patch.object(batches, "get_batch_qty") as native,
