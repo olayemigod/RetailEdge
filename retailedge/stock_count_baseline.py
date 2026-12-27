@@ -48,17 +48,7 @@ def _require_read(doctype: str, name: str | None = None) -> None:
 		frappe.throw(_("You do not have permission to read {0}.").format(doctype), frappe.PermissionError)
 
 
-def read_count_baseline(
-	*, company: str, branch: str, warehouse: str, as_at_date: date | str, item_codes: Sequence[str],
-	frozen_cutoff: datetime | str | None = None,
-	include_costs: bool = True,
-) -> dict:
-	"""Read selected ordinary items at one cutoff; not an RPC or posting API.
-
-	The caller must separately enforce the eventual count document's lifecycle,
-	scope, and permissions. Do not use this helper to claim a complete warehouse
-	inventory, resolve serial/batch/dimension identities, or authorize adjustment.
-	"""
+def _prepare_scope(company, branch, warehouse, as_at_date, item_codes, frozen_cutoff):
 	cutoff = resolve_count_cutoff(as_at_date)
 	if frozen_cutoff is not None:
 		stored_cutoff = get_datetime(frozen_cutoff)
@@ -91,11 +81,14 @@ def read_count_baseline(
 	ledger_fields = set(get_permitted_fields("Stock Ledger Entry", user=user, permission_type="read"))
 	if "qty_after_transaction" not in ledger_fields:
 		frappe.throw(_("You do not have permission to view stock quantities."), frappe.PermissionError)
-	show_costs = include_costs and "valuation_rate" in ledger_fields and not should_hide_cost_price(user=user)
 	if get_inventory_dimensions():
 		frappe.throw(_("Stock Count for configured inventory dimensions is not yet supported."))
+	return company, branch, warehouse, cutoff, codes, ledger_fields
 
+
+def _read_items(codes, *, batch_only=False):
 	# Validate every selected identity before fetching any native balances.
+	user = frappe.session.user
 	item_fields = set(get_permitted_fields("Item", user=user, permission_type="read"))
 	if not {"item_name", "stock_uom"}.issubset(item_fields):
 		frappe.throw(_("You do not have permission to view item names and stock units."), frappe.PermissionError)
@@ -108,9 +101,32 @@ def read_count_baseline(
 		)
 		if not item or not cint(item.get("is_stock_item")) or cint(item.get("disabled")) or not item.get("stock_uom"):
 			frappe.throw(_("Item {0} is not an enabled stock item with a stock unit.").format(code))
-		if cint(item.get("has_batch_no")) or cint(item.get("has_serial_no")):
+		if batch_only:
+			if not cint(item.get("has_batch_no")) or cint(item.get("has_serial_no")):
+				frappe.throw(_("Item {0} is not a batch-only stock item.").format(code))
+		elif cint(item.get("has_batch_no")) or cint(item.get("has_serial_no")):
 			frappe.throw(_("Item {0} requires a serial or batch count.").format(code))
 		items.append({"item_code": code, "item_name": item.get("item_name") or code, "stock_uom": item["stock_uom"]})
+
+	return items
+
+
+def read_count_baseline(
+	*, company: str, branch: str, warehouse: str, as_at_date: date | str, item_codes: Sequence[str],
+	frozen_cutoff: datetime | str | None = None,
+	include_costs: bool = True,
+) -> dict:
+	"""Read selected ordinary items at one cutoff; not an RPC or posting API.
+
+	The caller must separately enforce the eventual count document's lifecycle,
+	scope, and permissions. Do not use this helper to claim a complete warehouse
+	inventory, resolve serial/batch/dimension identities, or authorize adjustment.
+	"""
+	company, branch, warehouse, cutoff, codes, ledger_fields = _prepare_scope(
+		company, branch, warehouse, as_at_date, item_codes, frozen_cutoff,
+	)
+	show_costs = include_costs and "valuation_rate" in ledger_fields and not should_hide_cost_price(user=frappe.session.user)
+	items = _read_items(codes)
 
 	posting_date, posting_time = cutoff.date().isoformat(), cutoff.time().isoformat()
 	for row in items:

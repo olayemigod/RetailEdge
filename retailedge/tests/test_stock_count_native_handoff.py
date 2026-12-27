@@ -118,6 +118,60 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 			lookup["count_status"] = excluded
 			self.assertEqual(workspace.get_register(lookup)["rows"], [])
 
+	def test_batch_only_history_uses_native_cutoff_and_preserves_zero_identity(self):
+		from datetime import datetime
+
+		from retailedge.stock_count_batch_baseline import read_batch_count_baseline
+
+		item = frappe.get_doc({
+			"doctype": "Item", "item_code": f"COUNT-BATCH-{uuid4().hex[:10]}",
+			"item_name": "Stock Count Batch QA Item", "item_group": ITEM_GROUP,
+			"stock_uom": "Nos", "is_stock_item": 1, "has_batch_no": 1,
+		}).insert().name
+		first, second, later = [
+			frappe.get_doc({"doctype": "Batch", "batch_id": f"COUNT-{uuid4().hex[:12]}", "item": item}).insert().name
+			for _ in range(3)
+		]
+		day = nowdate()
+		for batch, qty, posting_time in (
+			(first, 4, "00:00:01"), (second, 3, "00:00:02"),
+		):
+			make_stock_entry(item_code=item, to_warehouse=self.warehouse, qty=qty, rate=100,
+				company=COMPANY, batch_no=batch, posting_date=day, posting_time=posting_time)
+		# Empty one lot before the historic cutoff. It must still be present
+		# even though omitting it would not change native item-level parity.
+		make_stock_entry(item_code=item, from_warehouse=self.warehouse, qty=3,
+			company=COMPANY, batch_no=second, posting_date=day, posting_time="00:00:03")
+		make_stock_entry(item_code=item, to_warehouse=self.warehouse, qty=2, rate=100,
+			company=COMPANY, batch_no=later, posting_date=day, posting_time="00:00:04")
+		with patch("retailedge.guided_entry_context.get_operating_context", return_value={"company": COMPANY}):
+			scope = dict(company=COMPANY, branch=self.branch, warehouse=self.warehouse,
+				as_at_date=day, item_codes=[item])
+			historical = read_batch_count_baseline(
+				**scope, frozen_cutoff=datetime.fromisoformat(f"{day}T00:00:03"),
+			)
+			row = historical["items"][0]
+			self.assertEqual(row["system_qty"], 4)
+			self.assertEqual({r["batch_no"]: r["system_qty"] for r in row["batches"]}, {first: 4, second: 0})
+			# Physical stock still includes an expired lot; dispatch availability does not.
+			expired = frappe.get_doc("Batch", first)
+			expired.expiry_date = frappe.utils.add_days(day, -1)
+			expired.save()
+			current = read_batch_count_baseline(**scope)["items"][0]
+			self.assertEqual(current["system_qty"], 6)
+			self.assertEqual({r["batch_no"]: r["system_qty"] for r in current["batches"]},
+				{first: 4, second: 0, later: 2})
+			with self.assertRaises(frappe.ValidationError):
+				workspace.save_count({
+					**{key: scope[key] for key in ("company", "branch", "warehouse", "as_at_date")},
+					"items": [{"item_code": item, "counted": 1, "physical_qty": 4}],
+				})
+			disabled = frappe.get_doc("Batch", second)
+			disabled.disabled = 1
+			disabled.save()
+			with self.assertRaises(frappe.ValidationError):
+				read_batch_count_baseline(**scope)
+
 	def test_balanced_count_retains_valuation_and_no_reconciliation(self):
 		count = self._count_and_approve(5)
 		self.assertEqual(count.count_status, "Balanced")

@@ -106,3 +106,115 @@ class TestStockCountBaseline(unittest.TestCase):
 		):
 			with self.subTest(options=options), self.assertRaises(frappe.ValidationError):
 				self._read(**options)
+
+class TestBatchCountBaseline(unittest.TestCase):
+	CUTOFF = datetime(2026, 12, 25, 23, 59, 59, 999999)
+
+	def _read(self, *, native_rows=None, expected=None, total=7, master=None, denied=None):
+		from retailedge import stock_count_batch_baseline as batches
+
+		if native_rows is None:
+			native_rows = [
+				{"batch_no": "B", "warehouse": "Warehouse A", "qty": 7},
+				{"batch_no": "A", "warehouse": "Warehouse A", "qty": 0},
+			]
+		if expected is None:
+			expected = {"A", "B"}
+		if master is None:
+			master = {"item": "ITEM", "disabled": 0}
+		with (
+			patch.object(batches, "can_access", return_value=True),
+			patch.object(batches.frappe.session, "user", "Administrator"),
+			patch.object(batches, "_prepare_scope", return_value=(
+				"Company A", "Branch A", "Warehouse A", self.CUTOFF, ["ITEM"], {"qty_after_transaction"},
+			)),
+			patch.object(batches, "_read_items", return_value=[
+				{"item_code": "ITEM", "item_name": "Product", "stock_uom": "Nos"},
+			]) as items,
+			patch.object(batches.frappe, "has_permission", side_effect=lambda dt, *a, **kw: kw.get("doc") != denied or denied is None),
+			patch.object(batches, "get_permitted_fields", return_value=["item", "disabled"]),
+			patch.object(batches.frappe, "get_precision", return_value=6),
+			patch.object(batches, "_historical_identities", return_value=expected),
+			patch.object(batches.frappe.db, "get_value", return_value=master),
+			patch.object(batches, "get_batch_qty", return_value=native_rows) as native,
+			patch.object(batches, "get_stock_balance", return_value=total) as balance,
+		):
+			result = batches.read_batch_count_baseline(
+				company="Company A", branch="Branch A", warehouse="Warehouse A",
+				as_at_date="2026-12-25", item_codes=["ITEM"],
+			)
+			items.assert_called_once_with(["ITEM"], batch_only=True)
+			native.assert_called_once_with(
+				item_code="ITEM", warehouse="Warehouse A", posting_datetime=self.CUTOFF,
+				for_stock_levels=True, ignore_reserved_stock=True,
+				do_not_check_future_batches=True, consider_negative_batches=True,
+			)
+			balance.assert_called_once_with("ITEM", "Warehouse A", "2026-12-25", "23:59:59.999999",
+				with_valuation_rate=False)
+			return result
+
+	def test_complete_native_batch_evidence_keeps_zero_and_no_cost(self):
+		result = self._read()
+		self.assertEqual(result["items"], [{
+			"item_code": "ITEM", "item_name": "Product", "stock_uom": "Nos", "system_qty": 7,
+			"batches": [{"batch_no": "A", "system_qty": 0}, {"batch_no": "B", "system_qty": 7}],
+		}])
+		self.assertEqual(result["cutoff"], self.CUTOFF.isoformat())
+
+	def test_incomplete_or_invalid_batch_data_fails_closed(self):
+		zero = {"batch_no": "A", "warehouse": "Warehouse A", "qty": 0}
+		seven = {"batch_no": "B", "warehouse": "Warehouse A", "qty": 7}
+		for options in (
+			{"native_rows": [seven]},  # omitted zero identity despite quantity parity
+			{"native_rows": [zero, seven, seven]},
+			{"native_rows": [zero, dict(seven, warehouse="Other")]},
+			{"native_rows": [zero, dict(seven, batch_no="Other")]},
+			{"native_rows": [dict(zero, qty=-1), dict(seven, qty=8)]},
+			{"native_rows": [dict(zero, qty="NaN"), seven]},
+			{"native_rows": [dict(zero, qty=None), seven]},
+			{"total": 8},
+			{"master": {"item": "OTHER", "disabled": 0}},
+			{"master": {"item": "ITEM", "disabled": 1}},
+		):
+			with self.subTest(options=options), self.assertRaises(frappe.ValidationError):
+				self._read(**options)
+		with self.assertRaises(frappe.PermissionError):
+			self._read(denied="A")
+
+	def test_identity_manifest_refuses_missing_mixed_or_wrong_location_entries(self):
+		from retailedge import stock_count_batch_baseline as batches
+
+		legacy = frappe._dict(company="Company A", legacy_batch="A", has_bundle=0,
+			legacy_serial=None, batch_no=None, serial_no=None, warehouse=None)
+		bundled = frappe._dict(company="Company A", legacy_batch=None, has_bundle=1,
+			legacy_serial=None, batch_no="B", serial_no=None, warehouse="Warehouse A")
+		with patch.object(batches.frappe.db, "sql", return_value=[legacy, bundled]) as query:
+			self.assertEqual(batches._historical_identities("Company A", "Warehouse A", "ITEM", self.CUTOFF), {"A", "B"})
+			self.assertEqual(query.call_args.args[1], {
+				"item_code": "ITEM", "warehouse": "Warehouse A", "cutoff": self.CUTOFF,
+			})
+		for changes in (
+			{"batch_no": None}, {"legacy_batch": "A"}, {"serial_no": "SERIAL"},
+			{"warehouse": "Other"}, {"company": "Other"},
+		):
+			invalid = frappe._dict(bundled)
+			invalid.update(changes)
+			with self.subTest(changes=changes), patch.object(batches.frappe.db, "sql", return_value=[invalid]):
+				with self.assertRaises(frappe.ValidationError):
+					batches._historical_identities("Company A", "Warehouse A", "ITEM", self.CUTOFF)
+
+	def test_restricted_persona_cannot_read_batch_subset(self):
+		from retailedge import stock_count_batch_baseline as batches
+
+		with (
+			patch.object(batches, "can_access", return_value=True),
+			patch.object(batches.frappe.session, "user", "counter@example.invalid"),
+			patch.object(batches, "get_user_permissions", return_value={"Batch": [{"doc": "A"}]}),
+			patch.object(batches, "_prepare_scope") as scope,
+			patch.object(batches, "get_batch_qty") as native,
+		):
+			with self.assertRaises(frappe.PermissionError):
+				batches.read_batch_count_baseline(company="Company A", branch="Branch A",
+					warehouse="Warehouse A", as_at_date="2026-12-25", item_codes=["ITEM"])
+			scope.assert_not_called()
+			native.assert_not_called()
