@@ -115,15 +115,19 @@ export default {
 		canEdit() { return !!this.draft && (!this.draft.name ? this.context.can_create : this.draft.can_edit); },
 		dirty() { return !!this.draft && JSON.stringify(editableData(this.draft)) !== this.saved; },
 		hasCounts() { return (this.draft?.items || []).some(row => Number(row.counted)); },
-		filterSchema() { return schema([...scopeFields(false), field("count_status", "Count Status", "Select", {options: this.context.statuses || []}), field("reference", "Reference")]); },
+		filterSchema() { return schema([...scopeFields(false), field("count_status", "Status", "Select", {options: this.context.statuses || []}), field("reference", "Reference")]); },
 		countSchema() { return schema([...scopeFields(this.hasCounts || !!this.draft?.is_recount), field("notes", "Count Notes", "Small Text")]); },
 		registerColumns() {
 			const cols = [field("name","Count"),field("as_at_date","As at Date"),field("company","Company"),field("branch","Branch"),field("warehouse","Warehouse"),
-				field("items_counted","Items Counted","Int"),field("variance_items","Items with Differences","Int"),field("action_status","Status","Data",{status:true})];
+				field("items_counted","Items Counted","Int"),field("variance_items","Items with Differences","Int"),
+				field("shortage_qty","Shortage Quantity"),field("excess_qty","Excess Quantity"),field("action_status","Status","Data",{status:true})];
 			if (this.context.show_costs) cols.push(field("shortage","Shortage Value"),field("excess","Excess Value"),field("net_value","Net Variance Value"));
 			return cols;
 		},
-		registerRows() { return (this.register.rows || []).map(row => ({...row, shortage: this.money(row.shortage_value,row.currency),excess: this.money(row.excess_value,row.currency),net_value: this.money(row.net_variance_value,row.currency)})); },
+		registerRows() { return (this.register.rows || []).map(row => ({...row,
+			shortage_qty: this.unitDifferences(row.quantity_differences, "shortage_qty"),
+			excess_qty: this.unitDifferences(row.quantity_differences, "excess_qty"),
+			shortage: this.money(row.shortage_value,row.currency),excess: this.money(row.excess_value,row.currency),net_value: this.money(row.net_variance_value,row.currency)})); },
 		itemColumns() { return [field("item_name","Item"),field("stock_uom","Stock Unit"),field("system_qty","System Quantity"),field("physical_qty","Physical Quantity"),field("variance_qty","Quantity Difference"),field("reason","Reason"),field("counted_by","Counted By"),field("counted_on","Counted On")]; },
 		displayItems() { return (this.draft?.items || []).map(row => ({...row, name: row.item_code, system_qty: this.quantity(row.system_qty),
 			physical_qty: Number(row.counted) ? this.quantity(row.physical_qty) : "—", variance_qty: Number(row.counted) ? this.quantity(row.variance_qty) : "—"})); },
@@ -132,6 +136,10 @@ export default {
 	beforeUnmount() { window.removeEventListener("beforeunload", this.beforeUnload); },
 	methods: {
 		quantity(value) { return value == null || value === "" ? "—" : Number(value).toLocaleString(undefined, {maximumFractionDigits: 9}); },
+		unitDifferences(groups, field) {
+			if (!groups?.length) return "—";
+			return groups.map(group => this.quantity(group[field]) + " " + group.stock_uom).join("; ");
+		},
 		money(value, currency) { if (value == null || !currency) return "—"; try { return Number(value).toLocaleString(undefined,{style:"currency",currency}); } catch (_) { return currency + " " + this.quantity(value); } },
 		message(error, fallback) { return window.retailedge?.userErrorMessage?.(error, fallback) || fallback; },
 		routeFor(item) { if(item.target_type === "Page") return "/app/" + item.target; if(item.target_type === "DocType") return "/app/" + String(item.target).toLowerCase().replace(/\s+/g,"-"); if(item.target_type === "Report") return "/app/query-report/" + encodeURIComponent(item.target); return item.target || ""; },
@@ -182,7 +190,7 @@ export default {
 		addItem(option) {if(!this.canEdit || this.hasCounts || this.draft.is_recount)return;const code=option.value;if(code && !this.draft.items.some(row=>row.item_code===code)){this.draft.items.push({item_code:code,item_name:option.label,stock_uom:option.description,counted:0,physical_qty:0,reason:""});this.needsBaseline=true;}this.selectedItem="";},
 		removeItem(index) {if(this.hasCounts || this.draft.is_recount)return;this.draft.items.splice(index,1);this.needsBaseline=true;},
 		setCounted(row,value){row.counted=value?1:0;if(!value)row.physical_qty=0;else row.physical_qty="";},
-		clearCounts(){if(!window.confirm("Clear all physical quantities and save a new stock balance before counting again?"))return;for(const row of this.draft.items){row.counted=0;row.physical_qty=0;row.reason="";}this.needsBaseline=true;},
+		clearCounts(){if(!window.confirm("Clear unsaved physical quantities? Saved counts must be replaced using Start Recount."))return;for(const row of this.draft.items){row.counted=0;row.physical_qty=0;row.reason="";}this.needsBaseline=true;},
 		async save() {
 			if(!this.canEdit || this.busy)return;
 			if(this.draft.items.some(row=>Number(row.counted)&&(row.physical_qty===""||row.physical_qty==null))){this.error="Enter a physical quantity for every counted item.";return;}

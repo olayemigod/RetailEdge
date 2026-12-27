@@ -107,9 +107,19 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 			self.assertEqual(count.approved_by, self.reviewer)
 			return count
 
+	def _assert_register_status(self, name, status, excluded=None):
+		lookup = {"company": COMPANY, "branch": self.branch, "reference": name, "count_status": status}
+		rows = workspace.get_register(lookup)["rows"]
+		self.assertEqual([row["name"] for row in rows], [name])
+		self.assertEqual(rows[0]["action_status"], status)
+		if excluded:
+			lookup["count_status"] = excluded
+			self.assertEqual(workspace.get_register(lookup)["rows"], [])
+
 	def test_balanced_count_retains_valuation_and_no_reconciliation(self):
 		count = self._count_and_approve(5)
 		self.assertEqual(count.count_status, "Balanced")
+		self._assert_register_status(count.name, "Balanced", "Reconciled")
 		self.assertTrue(frappe.db.exists(COUNT_VALUATION, {"stock_count": count.name}))
 		self.assertEqual(get_approved_valuation(count.name)["net_variance_value"], 0)
 		with self.assertRaises(frappe.ValidationError):
@@ -119,6 +129,7 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 	def test_discrepancy_creates_one_native_draft_without_posting(self):
 		count = self._count_and_approve(3)
 		self.assertEqual(count.count_status, "Awaiting Reconciliation")
+		self._assert_register_status(count.name, "Awaiting Reconciliation", "Reconciliation Draft")
 		self.assertEqual(get_approved_valuation(count.name)["net_variance_value"], -200)
 		with patch("retailedge.guided_entry_context.get_operating_context", return_value={"company": COMPANY}):
 			first = service.create_reconciliation_draft(count.name)
@@ -127,6 +138,7 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 			self.assertTrue(second["existing"])
 			draft = frappe.get_doc(service.NATIVE, first["name"])
 			self.assertEqual(draft.docstatus, 0)
+			self._assert_register_status(count.name, "Reconciliation Draft", "Awaiting Reconciliation")
 			self.assertEqual(draft.get("items")[0].qty, 3)
 			self.assertEqual(draft.get("items")[0].current_qty, 5)
 			self.assertEqual(draft.get("items")[0].warehouse, self.warehouse)
@@ -151,6 +163,7 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 			draft = frappe.get_doc(service.NATIVE, result["name"])
 			draft.submit()
 			self.assertEqual(draft.docstatus, 1)
+			self._assert_register_status(count.name, "Reconciled", "Reconciliation Draft")
 			self.assertEqual(get_stock_balance(self.item, self.warehouse), 3)
 			ledger = frappe.get_all("Stock Ledger Entry", filters={
 				"voucher_type": service.NATIVE, "voucher_no": draft.name, "is_cancelled": 0,
@@ -169,6 +182,7 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 			self.assertFalse(recount.can_start_recount(count))
 			draft.cancel()
 			self.assertEqual(draft.docstatus, 2)
+			self._assert_register_status(count.name, "Reconciliation Cancelled", "Reconciled")
 			self.assertEqual(get_stock_balance(self.item, self.warehouse), 5)
 			self.assertEqual(service.create_reconciliation_draft(count.name)["docstatus"], 2)
 			self.assertTrue(recount.can_start_recount(count))
@@ -222,6 +236,9 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 				"reference": saved["name"]})["rows"]
 			self.assertEqual(len(rows), 1)
 			self.assertEqual(rows[0]["net_variance_value"], -200)
+			self.assertEqual(rows[0]["quantity_differences"], [
+				{"stock_uom": "Nos", "shortage_qty": 2.0, "excess_qty": 0.0},
+			])
 			with patch("retailedge.stock_count_access.should_hide_cost_price", return_value=True):
 				hidden = workspace.get_count(saved["name"])
 				self.assertIsNone(hidden["valuation"])
@@ -229,6 +246,7 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 				rows = workspace.get_register({"reference": saved["name"]})["rows"]
 				self.assertEqual(len(rows), 1)
 				self.assertNotIn("net_variance_value", rows[0])
+				self.assertEqual(rows[0]["quantity_differences"][0]["shortage_qty"], 2.0)
 				with self.assertRaises(frappe.PermissionError):
 					workspace.preview_valuation(saved["name"])
 
@@ -248,6 +266,8 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 			self.assertFalse(replacement["items"][0]["counted"])
 			superseded = workspace.get_count(count.name)
 			self.assertEqual(superseded["action_status"], "Recounted")
+			self._assert_register_status(count.name, "Recounted", "Reconciliation Draft")
+			self._assert_register_status(replacement["name"], "Counting", "Recounted")
 			self.assertEqual(superseded["recount"]["replacement_count"], replacement["name"])
 			self.assertEqual(superseded["recount"]["reason"], "Recheck physical shortage")
 			self.assertEqual(superseded["valuation"]["net_variance_value"], -200)
@@ -330,6 +350,7 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 				"company": COMPANY, "branch": self.branch, "warehouse": self.warehouse,
 				"as_at_date": nowdate(), "items": [{"item_code": self.item, "counted": 1, "physical_qty": 2}],
 			}
+			closed_names = set()
 			for _ in range(2):
 				original = workspace.save_count(values)
 				name, modified = original["name"], str(original["modified"])
@@ -337,6 +358,8 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 					workspace.abandon_saved_count(name, modified, "")
 				closed = workspace.abandon_saved_count(name, modified, "Count stopped")
 				self.assertEqual(closed["name"], name)
+				closed_names.add(name)
+				self._assert_register_status(name, "Abandoned", "Ready for Review")
 				self.assertEqual(closed["action_status"], "Abandoned")
 				self.assertEqual(closed["items"][0]["physical_qty"], 2)
 				self.assertFalse(closed["can_edit"])
@@ -349,6 +372,14 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 				with self.assertRaises((frappe.PermissionError, frappe.ValidationError)):
 					workspace.save_count(values, name=name, modified=modified)
 				self.assertFalse(frappe.db.exists(service.HANDOFF, {"stock_count": name}))
+			# A newer open count must not consume a page of closed results.
+			workspace.save_count(values)
+			filters = {"company": COMPANY, "branch": self.branch, "count_status": "Abandoned"}
+			first = workspace.get_register(filters, page=1, page_size=1)
+			second = workspace.get_register(filters, page=2, page_size=1)
+			self.assertTrue(first["has_next"])
+			self.assertFalse(second["has_next"])
+			self.assertEqual({first["rows"][0]["name"], second["rows"][0]["name"]}, closed_names)
 			self.assertEqual(get_stock_balance(self.item, self.warehouse), 5)
 
 	def test_abandoned_approved_count_cannot_post_existing_reconciliation(self):
@@ -356,6 +387,7 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 		with patch("retailedge.guided_entry_context.get_operating_context", return_value={"company": COMPANY}):
 			native = service.create_reconciliation_draft(count.name)
 			closed = workspace.abandon_saved_count(count.name, str(count.modified), "Do not adjust")
+			self._assert_register_status(count.name, "Abandoned", "Reconciliation Draft")
 			self.assertEqual(closed["action_status"], "Abandoned")
 			self.assertEqual(closed["valuation"]["net_variance_value"], -200)
 			self.assertFalse(closed["can_prepare_reconciliation"])

@@ -53,9 +53,25 @@ class TestStockCountWorkspace(unittest.TestCase):
 			self.assertEqual(file_query.call_args.args[1]["attached_to_name"], "SC-1")
 			self.assertEqual(file_query.call_args.args[1]["is_private"], 1)
 
+	def test_quantity_summary_separates_units_directions_and_uncounted_items(self):
+		doc = frappe._dict(items=[
+			frappe._dict(counted=1, stock_uom="Nos", variance_qty=-2),
+			frappe._dict(counted=1, stock_uom="Nos", variance_qty=3),
+			frappe._dict(counted=1, stock_uom="Kg", variance_qty=-0.1),
+			frappe._dict(counted=1, stock_uom="Kg", variance_qty=-0.2),
+			frappe._dict(counted=0, stock_uom="Nos", variance_qty=-50),
+			frappe._dict(counted=0, stock_uom="Litre", variance_qty=0),
+		])
+		self.assertEqual(workspace._quantity_summary(doc), [
+			{"stock_uom": "Kg", "shortage_qty": 0.3, "excess_qty": 0.0},
+			{"stock_uom": "Nos", "shortage_qty": 2.0, "excess_qty": 3.0},
+		])
+		self.assertEqual(workspace._quantity_summary(frappe._dict(items=[])), [])
+
 	def test_workspace_uses_shared_form_and_table(self):
 		source = (Path(__file__).resolve().parents[1] / "public/js/stock_count/StockCount.vue").read_text()
 		for token in ("EdgeAppShell", "EdgeDocumentForm", "EdgeDataTable", "EdgeLinkField", "EdgeCheckbox", "EdgeInput",
 			'field("as_at_date", "As at Date", "Date"', "needsBaseline", "can_approve", "canUseNativeDesk"):
 			self.assertIn(token, source)
 		self.assertNotIn('type="datetime-local"', source)
+		self.assertIn("unitDifferences(row.quantity_differences", source)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
+
 import frappe
 from frappe import _
 from frappe.utils import cint, nowdate
@@ -17,7 +19,9 @@ from retailedge.stock_count_baseline import read_count_baseline, resolve_count_c
 from retailedge.stock_count_movement_guard import assert_unchanged, read_ledger_guard
 from retailedge.stock_count_reconciliation import HANDOFF, NATIVE, posting_enabled
 from retailedge.stock_count_valuation import calculate_valuation, get_approved_valuation
-from retailedge.stock_count_recount import abandon_count, can_close_count, can_start_recount, create_recount, get_recount, is_replacement
+from retailedge.stock_count_recount import (
+	RECOUNT, abandon_count, can_close_count, can_start_recount, create_recount, get_recount, is_replacement,
+)
 
 REGISTER_FIELDS = (
 	"name", "company", "branch", "warehouse", "as_at_date", "count_status",
@@ -26,10 +30,13 @@ REGISTER_FIELDS = (
 HEADER_INPUTS = ("company", "branch", "warehouse", "as_at_date", "notes")
 ROW_INPUTS = ("item_code", "counted", "physical_qty", "reason")
 ROW_OUTPUTS = ROW_INPUTS + ("item_name", "stock_uom", "system_qty", "variance_qty", "counted_by", "counted_on")
-STATUSES = (
+BASE_STATUSES = (
 	"Counting", "Ready for Review", "Balanced", "Awaiting Reconciliation",
 	"Movement Review Required", "Valuation Review Required",
 )
+NATIVE_STATUSES = {0: "Reconciliation Draft", 1: "Reconciled", 2: "Reconciliation Cancelled"}
+UNAVAILABLE_STATUS = "Reconciliation Reference Unavailable"
+STATUSES = BASE_STATUSES + tuple(NATIVE_STATUSES.values()) + (UNAVAILABLE_STATUS, "Recounted", "Abandoned")
 
 
 def _require_access():
@@ -87,8 +94,8 @@ def _reconciliation(name):
 		return None
 	status = frappe.db.get_value(NATIVE, reference, "docstatus")
 	if status is None:
-		return {"status": "Reconciliation Reference Unavailable"}
-	result = {"status": {0: "Reconciliation Draft", 1: "Reconciled", 2: "Reconciliation Cancelled"}.get(cint(status))}
+		return {"status": UNAVAILABLE_STATUS}
+	result = {"status": NATIVE_STATUSES.get(cint(status), UNAVAILABLE_STATUS)}
 	if can_view_valuation(frappe.session.user) and frappe.has_permission(
 		NATIVE, "read", doc=reference, ignore_share_permissions=True,
 	):
@@ -184,6 +191,56 @@ def search_options(kind: str, txt: str = "", company: str = "", branch: str = ""
 		"description": row.get("stock_uom") or ""} for row in ranked]
 
 
+def _status_condition(status):
+	"""Filter the effective register status before pagination, not persisted docstatus.
+
+	Only the authorized parent list is returned. Private links are used solely
+	to derive its already-disclosed action status; never select link references.
+	"""
+	count = frappe.qb.DocType(COUNT)
+	closure = frappe.qb.DocType(RECOUNT)
+	handoff = frappe.qb.DocType(HANDOFF)
+	native = frappe.qb.DocType(NATIVE)
+	closed = frappe.qb.from_(closure).select(closure.stock_count).where(closure.stock_count.notnull())
+	replaced = closure.replacement_count.notnull() & (closure.replacement_count != "")
+	if status in ("Recounted", "Abandoned"):
+		abandoned = closure.replacement_count.isnull() | (closure.replacement_count == "")
+		return count.name.isin(closed.where(replaced if status == "Recounted" else abandoned))
+	linked = frappe.qb.from_(handoff).select(handoff.stock_count).where(
+		handoff.stock_count.notnull() & handoff.stock_reconciliation.notnull()
+		& (handoff.stock_reconciliation != "")
+	)
+	if status in BASE_STATUSES:
+		return (count.count_status == status) & count.name.notin(closed) & count.name.notin(linked)
+	if status == UNAVAILABLE_STATUS:
+		selected = linked.left_join(native).on(handoff.stock_reconciliation == native.name).where(
+			native.name.isnull() | native.docstatus.notin(tuple(NATIVE_STATUSES))
+		)
+	else:
+		native_status = next(key for key, value in NATIVE_STATUSES.items() if value == status)
+		selected = linked.join(native).on(handoff.stock_reconciliation == native.name).where(native.docstatus == native_status)
+	return count.name.notin(closed) & count.name.isin(selected)
+
+
+def _quantity_summary(doc):
+	"""Never sum different stock units or treat uncounted items as zero."""
+	totals = {}
+	for row in doc.get("items") or []:
+		if not cint(row.counted) or not row.stock_uom:
+			continue
+		shortage, excess = totals.setdefault(row.stock_uom, [Decimal(0), Decimal(0)])
+		variance = Decimal(str(row.variance_qty or 0))
+		if variance < 0:
+			shortage -= variance
+		elif variance > 0:
+			excess += variance
+		totals[row.stock_uom] = [shortage, excess]
+	return [
+		{"stock_uom": uom, "shortage_qty": float(shortage), "excess_qty": float(excess)}
+		for uom, (shortage, excess) in sorted(totals.items())
+	]
+
+
 @frappe.whitelist()
 def get_register(filters=None, page: int = 1, page_size: int = 25):
 	_require_access()
@@ -196,14 +253,18 @@ def get_register(filters=None, page: int = 1, page_size: int = 25):
 			query[field] = filters[field]
 	if "as_at_date" in query:
 		resolve_count_cutoff(query["as_at_date"])
-	if query.get("count_status") and query["count_status"] not in STATUSES:
+	status = query.pop("count_status", None)
+	if status and status not in STATUSES:
 		frappe.throw(_("Select a valid Stock Count status."))
 	if filters.get("reference"):
 		query["name"] = ["like", "%" + str(filters["reference"])[:100].strip() + "%"]
 	page, page_size = max(1, cint(page)), max(1, min(cint(page_size) or 25, 100))
-	rows = frappe.get_list(COUNT, filters=query, fields=list(REGISTER_FIELDS),
+	register_query = frappe.get_list(COUNT, filters=query, fields=list(REGISTER_FIELDS),
 		order_by="as_at_date desc, name desc", limit_start=(page - 1) * page_size,
-		limit_page_length=page_size + 1)
+		limit_page_length=page_size + 1, run=False)
+	if status:
+		register_query = register_query.where(_status_condition(status))
+	rows = register_query.run(as_dict=True)
 	result = []
 	for row in rows[:page_size]:
 		doc = frappe.get_doc(COUNT, row.name)
@@ -211,7 +272,7 @@ def get_register(filters=None, page: int = 1, page_size: int = 25):
 			continue
 		reconciliation = _reconciliation(doc.name)
 		recount = get_recount(doc.name)
-		result.append({**row, **_valuation_summary(doc),
+		result.append({**row, **_valuation_summary(doc), "quantity_differences": _quantity_summary(doc),
 			"action_status": _closure_status(recount) if recount else reconciliation["status"] if reconciliation else row.count_status})
 	return {"rows": result, "page": page, "has_next": len(rows) > page_size, "has_previous": page > 1}
 
