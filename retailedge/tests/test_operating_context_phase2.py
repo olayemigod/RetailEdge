@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import ast
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 APP_ROOT = Path(__file__).resolve().parents[1]
 
@@ -21,8 +23,8 @@ class TestOperatingContextPhase2(unittest.TestCase):
 			"frappe.get_list(",
 			"validate_user_branch_access",
 			"get_user_branch_profiles",
-			"frappe.has_permission(\"Company\", \"read\"",
-			"frappe.has_permission(\"Branch\", \"read\"",
+			'frappe.has_permission("Company", "read"',
+			'frappe.has_permission("Branch", "read"',
 			"Branch {0} does not belong to Company {1}",
 			"Branch {0} is disabled",
 		):
@@ -30,7 +32,15 @@ class TestOperatingContextPhase2(unittest.TestCase):
 
 		# Unscoped reads are permitted only inside the operating-option resolvers
 		# after RetailEdge has established global or assignment authority.
-		self.assertEqual(source.count("frappe.get_all"), 2)
+		self.assertEqual(source.count("frappe.get_all"), 3)
+		# The new internal mapping lookup must inspect only branch names that
+		# have passed Company, native permission and product assignment checks.
+		mapping = source[
+			source.index("def _filter_company_branch_mappings(") : source.index("def _assert_company_access(")
+		]
+		self.assertIn('filters={"branch": ["in", permission_visible], "enabled": 1}', mapping)
+		self.assertIn('fields=["branch", "company"]', mapping)
+		self.assertIn("companies_by_branch[branch] == {company}", mapping)
 		self.assertNotIn("ignore_permissions", source)
 		self.assertNotIn("frappe.db.commit", source)
 
@@ -63,7 +73,10 @@ class TestOperatingContextPhase2(unittest.TestCase):
 		switch_start = source.index("def switch_operating_context(")
 		switch_end = source.index("\n\n@frappe.whitelist()\ndef clear_operating_context", switch_start)
 		switch_source = source[switch_start:switch_end]
-		self.assertLess(switch_source.index("_write_session_context(context)"), switch_source.index("_write_cached_context(context"))
+		self.assertLess(
+			switch_source.index("_write_session_context(context)"),
+			switch_source.index("_write_cached_context(context"),
+		)
 
 		clear_start = source.index("def clear_operating_context(")
 		clear_end = source.index("\n\ndef get_effective_operating_context", clear_start)
@@ -91,7 +104,10 @@ class TestOperatingContextPhase2(unittest.TestCase):
 		scope_start = source.index("def get_operational_branch_scope(")
 		scope_end = source.index("\n\ndef resolve_operational_branch", scope_start)
 		scope_source = source[scope_start:scope_end]
-		self.assertLess(scope_source.index("if has_global_access:"), scope_source.index("if has_branch_assignments(user=user):"))
+		self.assertLess(
+			scope_source.index("if has_global_access:"),
+			scope_source.index("if has_branch_assignments(user=user):"),
+		)
 		self.assertIn('"restricted": False', scope_source)
 		self.assertIn('"source": "global"', scope_source)
 
@@ -114,7 +130,7 @@ class TestOperatingContextPhase2(unittest.TestCase):
 			"global_access = user_has_global_branch_access(user=user)",
 			"reader = frappe.get_all if (global_access or assignment_authoritative) else frappe.get_list",
 			"if global_access:",
-			"return permission_visible",
+			"return _filter_company_branch_mappings(company, permission_visible)",
 		):
 			self.assertIn(contract, branches_source)
 
@@ -147,9 +163,9 @@ class TestOperatingContextPhase2(unittest.TestCase):
 		self.assertIn("Explicit arguments win", source)
 		self.assertIn("Existing documents continue to use", source)
 		self.assertNotIn("db.set_value", source)
-		self.assertNotIn("set_value(\"Sales Invoice\"", source)
-		self.assertNotIn("set_value(\"Payment Entry\"", source)
-		self.assertNotIn("set_value(\"Stock Entry\"", source)
+		self.assertNotIn('set_value("Sales Invoice"', source)
+		self.assertNotIn('set_value("Payment Entry"', source)
+		self.assertNotIn('set_value("Stock Entry"', source)
 
 	def test_branch_setup_membership_adds_a_server_side_branch_constraint(self):
 		source = self.read("operating_context.py")
@@ -170,7 +186,9 @@ class TestOperatingContextPhase2(unittest.TestCase):
 		self.assertIn("_resolve_fallback_context", clear_source)
 		self.assertIn("_assert_switch_safe", clear_source)
 		self.assertIn("_clear_cached_context", clear_source)
-		self.assertLess(clear_source.index("_assert_switch_safe"), clear_source.index("_clear_cached_context"))
+		self.assertLess(
+			clear_source.index("_assert_switch_safe"), clear_source.index("_clear_cached_context")
+		)
 
 	def test_branch_profile_defaults_are_returned_for_active_context(self):
 		source = self.read("operating_context.py")
@@ -246,7 +264,7 @@ class TestOperatingContextPhase2(unittest.TestCase):
 			self.assertIn(contract, shell)
 
 		for contract in (
-			'window.retailedgeSyncShellIdentity({',
+			"window.retailedgeSyncShellIdentity({",
 			'active_company: this.context.company || ""',
 			'active_branch: this.context.branch || ""',
 			"branch_options: Array.isArray(this.context.branch_options)",
@@ -287,6 +305,70 @@ class TestOperatingContextPhase2(unittest.TestCase):
 		self.assertIn('"name": "operating-context"', source)
 		self.assertIn('"page_name": "operating-context"', source)
 		self.assertIn('"title": "Operating Context"', source)
+
+
+class TestCompanyBranchMappingScope(unittest.TestCase):
+	def setUp(self):
+		self.global_access = True
+		self.assigned = []
+		self.configured = []
+		self.has_setup = False
+		self.reads = []
+		self.branch_names = ["HQ", "EAST", "OTHER", "AMBIGUOUS", "UNMAPPED"]
+		self.mappings = [
+			{"branch": "HQ", "company": "A"},
+			{"branch": "EAST", "company": "A"},
+			{"branch": "OTHER", "company": "B"},
+			{"branch": "AMBIGUOUS", "company": "A"},
+			{"branch": "AMBIGUOUS", "company": "B"},
+		]
+		source = (APP_ROOT / "operating_context.py").read_text()
+		definitions = [
+			n
+			for n in ast.parse(source).body
+			if isinstance(n, ast.FunctionDef)
+			and n.name in ("_allowed_branches", "_filter_company_branch_mappings")
+		]
+		env = {
+			"frappe": SimpleNamespace(
+				get_all=self.read, get_list=self.read, db=SimpleNamespace(exists=lambda *_: self.has_setup)
+			),
+			"_clean": lambda value: str(value or "").strip(),
+			"_get_scope_readiness": lambda **_: {},
+			"_doctype_has_field": lambda *_: False,
+			"user_has_global_branch_access": lambda **_: self.global_access,
+			"has_branch_assignments": lambda **_: bool(self.assigned),
+			"get_assignment_branches": lambda **_: self.assigned,
+			"get_enabled_branch_profiles": lambda **_: [{"branch": branch} for branch in self.configured],
+			"get_user_allowed_branches": lambda **_: {"branches": []},
+			"get_user_branch_profiles": lambda **_: [],
+		}
+		exec(compile(ast.Module(body=definitions, type_ignores=[]), "<scope-contract>", "exec"), env)
+		self.resolve = lambda: env["_allowed_branches"](company="A", user="operator")
+
+	def read(self, doctype, **kw):
+		if doctype == "Branch":
+			return [{"name": name} for name in self.branch_names]
+		self.assertEqual(doctype, "RetailEdge Branch Profile")
+		self.assertEqual(kw["fields"], ["branch", "company"])
+		self.assertEqual(kw["filters"]["enabled"], 1)
+		only = kw["filters"]["branch"][1]
+		self.reads.append(only)
+		return [row for row in self.mappings if row["branch"] in only]
+
+	def test_global_options_reject_other_company_and_ambiguous_mapping(self):
+		self.assertEqual(self.resolve(), ["HQ", "EAST", "UNMAPPED"])
+
+	def test_restricted_mapping_lookup_receives_only_assigned_candidates(self):
+		self.global_access = False
+		self.assigned = ["HQ", "OTHER"]
+		self.assertEqual(self.resolve(), ["HQ"])
+		self.assertEqual(self.reads, [["HQ", "OTHER"]])
+
+	def test_disabled_only_setup_does_not_fall_back(self):
+		self.has_setup = True
+		self.assertEqual(self.resolve(), [])
+		self.assertEqual(self.reads, [])
 
 
 if __name__ == "__main__":

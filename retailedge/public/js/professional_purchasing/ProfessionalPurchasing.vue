@@ -418,6 +418,9 @@ export default {
 	},
 	methods: {
 		applyPendingTarget() {
+			// Page-show and initial mount share the same guarded overlay handoff.
+			if (typeof window.retailedgeConsumeProfessionalPurchasingTarget === "function" &&
+				window.retailedgeConsumeProfessionalPurchasingTarget()) return;
 			const target = window.retailedgeProfessionalPurchasingTarget;
 			if (!target?.action) return;
 			delete window.retailedgeProfessionalPurchasingTarget;

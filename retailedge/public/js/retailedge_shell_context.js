@@ -79,11 +79,8 @@
 		} catch (_error) {
 			// A detached Desk route should not block cleanup.
 		}
-		try {
-			mounted.host?.remove?.();
-		} catch (_error) {
-			// Ignore already-removed route nodes.
-		}
+		// teardown owns the button/popover, but the shell owns the host.
+		// Removing a Vue-hosted node corrupts the renderer's insertion anchors.
 		mounts.delete(shell);
 	}
 
@@ -114,11 +111,11 @@
 		return normalized;
 	}
 
-	function fetchBusinessHubContext() {
+	function fetchBusinessHubContext({ force = false } = {}) {
 		if (typeof window.retailedgeGetBusinessHubContext === "function") {
-			return window.retailedgeGetBusinessHubContext();
+			return window.retailedgeGetBusinessHubContext({ force });
 		}
-		const cached = cachedBusinessHubContext();
+		const cached = force ? null : cachedBusinessHubContext();
 		if (cached) return Promise.resolve(cached);
 		if (shellContextRequest) return shellContextRequest;
 		shellContextRequest = new Promise((resolve, reject) => {
@@ -216,8 +213,8 @@
 		if (!edgeUI || typeof edgeUI.registerAdapter !== "function") return false;
 		if (shellAdapterRuntime === edgeUI && edgeUI.getAdapter?.(SHELL_ADAPTER_NAME)) return true;
 		const adapter = {
-			async getContext() {
-				const data = await fetchBusinessHubContext();
+			async getContext({ force = false } = {}) {
+				const data = await fetchBusinessHubContext({ force });
 				const context = data.context || {};
 				const existing = identity();
 				if (typeof window.retailedgeSyncShellIdentity === "function") {
@@ -481,9 +478,15 @@
 
 		const current = identity();
 		const branches = normalizeBranches(current.branch_options);
+		if (!branches.length) {
+			// No eligible branch: remove only our own popover and legacy host.
+			// Preserve the Vue-owned anchor for a later authorized selection.
+			cleanup(shell);
+			topbarContext.querySelector('[data-retailedge-legacy-branch-host="1"]')?.remove();
+			return;
+		}
 		const activeBranch = String(current.active_branch || "").trim();
 		const companyWide = Boolean(current.company_wide);
-		if (!branches.length) return;
 
 		const signature = JSON.stringify({
 			activeBranch,
@@ -493,15 +496,24 @@
 			canSwitch: Boolean(current.can_switch_branch),
 		});
 		const mounted = mounts.get(shell);
-		if (mounted?.signature === signature && mounted.host?.isConnected) return;
+		let host = topbarContext.querySelector('[data-edge-working-branch-host="retailedge"]');
+		if (!host) {
+			// Older EdgeSuite deployments get a non-destructive independent host.
+			host = topbarContext.querySelector('[data-retailedge-legacy-branch-host="1"]');
+			if (!host) {
+				host = document.createElement("div");
+				host.className = HOST_CLASS;
+				host.setAttribute("aria-label", "Working branch");
+				host.setAttribute("data-retailedge-legacy-branch-host", "1");
+				topbarContext.appendChild(host);
+			}
+		}
+		if (mounted?.signature === signature && mounted.host === host && host.isConnected) return;
 		cleanup(shell);
-
-		topbarContext.replaceChildren();
-		const host = document.createElement("div");
-		host.className = HOST_CLASS;
-		host.setAttribute("aria-label", "Working branch");
-		topbarContext.appendChild(host);
-
+		if (mounted?.host !== host && mounted?.host?.dataset?.retailedgeLegacyBranchHost === "1") {
+			mounted.host.remove();
+		}
+		// Only createBranchPopover/teardown mutate this island's children.
 		mounts.set(shell, createBranchPopover(shell, host, current, branches, signature));
 	}
 

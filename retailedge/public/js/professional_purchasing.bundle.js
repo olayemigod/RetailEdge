@@ -1,5 +1,6 @@
 import ProfessionalPurchasing from "./professional_purchasing/ProfessionalPurchasing.vue";
 import ProfessionalRfqPreviewOverlay from "./professional_purchasing/ProfessionalRfqPreviewOverlay.vue";
+import ProfessionalRfqHistoryOverlay from "./professional_purchasing/ProfessionalRfqHistoryOverlay.vue";
 import ProfessionalSupplierQuotationPurchaseOrderOverlay from "./professional_purchasing/ProfessionalSupplierQuotationPurchaseOrderOverlay.vue";
 import ProfessionalPurchaseOrderSubmitOverlay from "./professional_purchasing/ProfessionalPurchaseOrderSubmitOverlay.vue";
 import { installProfessionalPurchaseReturnOwnership } from "./professional_purchasing/professionalPurchaseReturnOwnership";
@@ -13,6 +14,7 @@ const COMPARE_QUOTATIONS_LABEL = "Compare Quotations";
 const ADVANCED_COMPARE_QUOTATIONS_LABEL = "Advanced: Compare Quotations in ERPNext";
 const ADVANCED_MATERIAL_REQUEST_LABEL = "Advanced: Open in ERPNext";
 const OPEN_RFQ_PREVIEW_EVENT = "retailedge-open-professional-rfq-preview";
+const OPEN_RFQ_HISTORY_EVENT = "retailedge-open-professional-rfq-history";
 const ADVANCED_RFQ_EVENT = "retailedge-advanced-prepare-rfq";
 const PREPARE_RFQ_METHOD = "retailedge.professional_sourcing.prepare_request_for_quotation_draft_advanced";
 const ACCESS_MODE = "edgesuite_only";
@@ -188,26 +190,29 @@ function installAdvancedRfqHandoff() {
 
 function consumeProfessionalPurchasingTarget() {
 	const target = window.retailedgeProfessionalPurchasingTarget;
-	if (!target || typeof target !== "object") return;
+	if (!target || typeof target !== "object") return false;
+	// The workspace itself owns New Purchase Order; do not consume it here.
+	if (!["supplier-debit-note", "purchase-invoice-ready", "rfq-capture", "supplier-quotation-purchase-order"].includes(target.action)) return false;
 	delete window.retailedgeProfessionalPurchasingTarget;
-	if (String(target.user || "") !== String(frappe.session?.user || "Guest")) return;
+	if (String(target.user || "") !== String(frappe.session?.user || "Guest")) return true;
 	if (target.action === "supplier-debit-note" && target.source_name) {
 		window.dispatchEvent(new CustomEvent(OPEN_PURCHASE_RETURN_REVIEW_EVENT, {
 			detail: { source_type: "purchase_invoice", source_name: String(target.source_name) },
 		}));
-		return;
+		return true;
 	}
 	if (target.action === "purchase-invoice-ready" && target.result?.name) {
 		window.dispatchEvent(new CustomEvent(PURCHASE_INVOICE_READY_EVENT, { detail: target.result }));
-		return;
+		return true;
 	}
 	if (target.action === "rfq-capture" && target.source_name) {
 		window.dispatchEvent(new CustomEvent(OPEN_RFQ_HISTORY_EVENT, { detail: { request_for_quotation: String(target.source_name), capture: true } }));
-		return;
+		return true;
 	}
 	if (target.action === "supplier-quotation-purchase-order" && target.source_name) {
 		window.dispatchEvent(new CustomEvent(SUPPLIER_QUOTATION_PURCHASE_ORDER_EVENT, { detail: { supplier_quotation: String(target.source_name) } }));
 	}
+	return true;
 }
 
 
@@ -225,6 +230,13 @@ function mountRetailEdgeProfessionalPurchasing(target) {
 	const overlayApp = edgeUI.createEdgeApp(ProfessionalRfqPreviewOverlay);
 	overlayApp.mount(overlayRoot);
 
+	// Lists remain full pages. Mount the existing focused RFQ capture overlay
+	// for Record Supplier Quote handoffs from the RFQ History page.
+	const historyRoot = document.createElement("div");
+	historyRoot.className = "retailedge-professional-rfq-capture-overlay-root";
+	(target.parentNode || target).appendChild(historyRoot);
+	const historyApp = edgeUI.createEdgeApp(ProfessionalRfqHistoryOverlay);
+	historyApp.mount(historyRoot);
 
 	const supplierQuotationPurchaseOrderRoot = document.createElement("div");
 	supplierQuotationPurchaseOrderRoot.className = "retailedge-supplier-quotation-purchase-order-overlay-root";
@@ -250,12 +262,10 @@ function mountRetailEdgeProfessionalPurchasing(target) {
 			cleanupReturns();
 			overlayApp.unmount?.();
 			historyApp.unmount?.();
-			supplierQuotationHistoryApp.unmount?.();
 			supplierQuotationPurchaseOrderApp.unmount?.();
 			purchaseOrderSubmitApp.unmount?.();
 			overlayRoot.remove();
 			historyRoot.remove();
-			supplierQuotationHistoryRoot.remove();
 			supplierQuotationPurchaseOrderRoot.remove();
 			purchaseOrderSubmitRoot.remove();
 			originalUnmount();
@@ -263,7 +273,6 @@ function mountRetailEdgeProfessionalPurchasing(target) {
 	}
 	app._retailedgeRfqPreviewApp = overlayApp;
 	app._retailedgeRfqHistoryApp = historyApp;
-	app._retailedgeSupplierQuotationHistoryApp = supplierQuotationHistoryApp;
 	app._retailedgeSupplierQuotationPurchaseOrderApp = supplierQuotationPurchaseOrderApp;
 	app._retailedgePurchaseOrderSubmitApp = purchaseOrderSubmitApp;
 	return app;
@@ -272,6 +281,7 @@ function mountRetailEdgeProfessionalPurchasing(target) {
 if (typeof window !== "undefined") {
 	window.RetailEdgeProfessionalPurchasing = ProfessionalPurchasing;
 	window.mountRetailEdgeProfessionalPurchasing = mountRetailEdgeProfessionalPurchasing;
+	window.retailedgeConsumeProfessionalPurchasingTarget = consumeProfessionalPurchasingTarget;
 }
 
 export { mountRetailEdgeProfessionalPurchasing };

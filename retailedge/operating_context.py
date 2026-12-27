@@ -46,6 +46,12 @@ def get_operating_context(company: str = "") -> dict[str, Any]:
 	persisted = _read_session_context()
 	cached = persisted or _read_cached_context(user=user)
 
+	shared, shared_blocker = _resolve_shared_operating_context(
+		requested_company=requested_company, user=user, cached=cached
+	)
+	if shared is not None:
+		return shared
+
 	if cached:
 		cached_company = _clean(cached.get("company"))
 		company_wide = bool(cached.get("company_wide"))
@@ -65,18 +71,63 @@ def get_operating_context(company: str = "") -> dict[str, Any]:
 		)
 		if validated.get("allowed"):
 			if not requested_company or validated.get("company") == requested_company:
-				return _build_context(
+				context = _build_context(
 					company=validated.get("company") or "",
 					branch=validated.get("branch") or "",
 					user=user,
 					source="session",
 					company_wide=bool(validated.get("company_wide")),
 				)
+				if shared_blocker:
+					context["shared_branch_blocker"] = shared_blocker
+				return context
 		else:
 			_clear_session_context()
 			_clear_cached_context(user=user)
 
-	return _resolve_fallback_context(company=requested_company, user=user)
+	context = _resolve_fallback_context(company=requested_company, user=user)
+	if shared_blocker:
+		context["shared_branch_blocker"] = shared_blocker
+	return context
+
+
+def _resolve_shared_operating_context(*, requested_company, user, cached):
+	"""Read the permission-checked Foundation selection on every new context read.
+
+	The launcher handshake remains useful, but native Desk routes and direct
+	links do not necessarily call it. Do not write session/cache state on GET,
+	do not override explicit Company scope, and do not move an open POS shift.
+	"""
+	if not user or user == "Guest" or getattr(frappe.flags, "retailedge_shared_context_read", False):
+		return None, ""
+	providers = frappe.get_hooks("processedge_branch_current_providers", default=[])
+	if not providers:
+		return None, ""
+	if len(providers) != 1:
+		frappe.throw(_("Shared branch configuration is ambiguous."), frappe.PermissionError)
+	frappe.flags.retailedge_shared_context_read = True
+	try:
+		shared = frappe.get_attr(providers[0])("retailedge", user=user)
+	finally:
+		frappe.flags.retailedge_shared_context_read = False
+	if not shared:
+		return None, ""
+	company = _clean(shared.get("company"))
+	branch = _clean(shared.get("branch"))
+	if not company or not branch or (requested_company and requested_company != company):
+		return None, ""
+	validated = _validate_context(company=company, branch=branch, user=user, throw=False)
+	if not validated.get("allowed"):
+		return None, ""
+	# Only adopt a different shared selection when the existing switch authority
+	# would permit it. Keep the native POS session usable if another app has
+	# selected a different location; the server still rejects an unsafe switch.
+	cached_pair = (_clean(cached.get("company")), _clean(cached.get("branch")))
+	if (company, branch) != cached_pair or cached.get("company_wide"):
+		blocker = _context_switch_blocker(company=company, branch=branch, user=user)
+		if blocker:
+			return None, blocker
+	return _build_context(company=company, branch=branch, user=user, source="shared_branch"), ""
 
 
 @frappe.whitelist()
@@ -101,11 +152,13 @@ def get_allowed_operating_contexts(company: str = "") -> dict[str, Any]:
 
 	branches = _allowed_branches(company=selected_company, user=user) if selected_company else []
 	can_view_all_branches = (
-		can_use_company_wide_branch_view(company=selected_company, user=user)
-		if selected_company
-		else False
+		can_use_company_wide_branch_view(company=selected_company, user=user) if selected_company else False
 	)
-	readiness = _get_scope_readiness(company=selected_company, user=user) if selected_company else get_retailedge_user_readiness(user=user)
+	readiness = (
+		_get_scope_readiness(company=selected_company, user=user)
+		if selected_company
+		else get_retailedge_user_readiness(user=user)
+	)
 	return {
 		"companies": companies,
 		"branches": branches,
@@ -130,6 +183,15 @@ def preview_operating_context(company: str, branch: str) -> dict[str, Any]:
 	return _build_context(company=company, branch=branch, user=user, source="preview")
 
 
+def _shared_branch_selection(product, **kwargs):
+	providers = frappe.get_hooks("processedge_branch_selection_providers", default=[])
+	if not providers:
+		return lambda: None
+	if len(providers) != 1:
+		frappe.throw(_("Shared branch configuration is ambiguous."), frappe.PermissionError)
+	return frappe.get_attr(providers[0])(product, **kwargs)
+
+
 @frappe.whitelist()
 def switch_operating_context(company: str, branch: str) -> dict[str, Any]:
 	"""Switch the user's operating context after server-side validation."""
@@ -149,8 +211,12 @@ def switch_operating_context(company: str, branch: str) -> dict[str, Any]:
 		user=user,
 		source="session",
 	)
+	shared_record = _shared_branch_selection(
+		"retailedge", company=validated["company"], branch=validated["branch"]
+	)
 	_write_session_context(context)
 	_write_cached_context(context, user=user)
+	shared_record()
 	return context
 
 
@@ -171,8 +237,10 @@ def switch_company_wide_context(company: str) -> dict[str, Any]:
 		source="session",
 		company_wide=True,
 	)
+	shared_record = _shared_branch_selection("retailedge", clear=True)
 	_write_session_context(context)
 	_write_cached_context(context, user=user)
+	shared_record()
 	return context
 
 
@@ -186,8 +254,10 @@ def clear_operating_context() -> dict[str, Any]:
 		branch=_clean(fallback.get("branch")),
 		user=user,
 	)
+	shared_record = _shared_branch_selection("retailedge", clear=True)
 	_clear_session_context()
 	_clear_cached_context(user=user)
+	shared_record()
 	return fallback
 
 
@@ -493,9 +563,7 @@ def _resolve_fallback_context(*, company: str, user: str) -> dict[str, Any]:
 			fallback_company = ""
 
 	assignment_anchor = (
-		_resolve_assignment_fallback(user=user, company=fallback_company)
-		if has_assignments
-		else {}
+		_resolve_assignment_fallback(user=user, company=fallback_company) if has_assignments else {}
 	)
 
 	# Branch Assignment can provide a deterministic initial operating anchor even
@@ -689,14 +757,21 @@ def _find_open_erpnext_pos_opening(*, user: str) -> dict[str, Any] | None:
 		frappe.local.message_log = previous_messages
 
 
-def _assert_switch_safe(*, company: str, branch: str, user: str) -> None:
+def _context_switch_blocker(*, company: str, branch: str, user: str) -> str:
 	for blocker in _get_switch_blockers(user=user):
 		blocker_company = _clean(blocker.get("company"))
 		blocker_branch = _clean(blocker.get("branch"))
 		if blocker_company and blocker_company != company:
-			frappe.throw(blocker["message"])
+			return blocker["message"]
 		if not blocker_branch or blocker_branch != branch:
-			frappe.throw(blocker["message"])
+			return blocker["message"]
+	return ""
+
+
+def _assert_switch_safe(*, company: str, branch: str, user: str) -> None:
+	blocker = _context_switch_blocker(company=company, branch=branch, user=user)
+	if blocker:
+		frappe.throw(blocker)
 
 
 def _allowed_companies(*, user: str) -> list[str]:
@@ -777,14 +852,16 @@ def _allowed_branches(*, company: str, user: str) -> list[str]:
 		permission_visible = []
 
 	if global_access:
-		return permission_visible
+		return _filter_company_branch_mappings(company, permission_visible)
 
 	# Once a user has Branch Assignment history, effective assignments are the
 	# RetailEdge operational authority. Legacy User Permission / Branch Profile
 	# child rows remain fallback only for users not yet migrated to assignments.
 	if has_branch_assignments(user=user):
 		assigned = set(get_assignment_branches(user=user, company=company))
-		return [branch for branch in permission_visible if branch in assigned]
+		return _filter_company_branch_mappings(
+			company, [branch for branch in permission_visible if branch in assigned]
+		)
 
 	restricted = set(get_user_allowed_branches(user=user, company=company).get("branches") or [])
 	if restricted:
@@ -796,6 +873,31 @@ def _allowed_branches(*, company: str, user: str) -> list[str]:
 	}
 	if profile_branches:
 		permission_visible = [branch for branch in permission_visible if branch in profile_branches]
+	return _filter_company_branch_mappings(company, permission_visible)
+
+
+def _filter_company_branch_mappings(company: str, permission_visible: list[str]) -> list[str]:
+	# Keep option discovery consistent with validate_operating_branch.
+	# A globally visible Branch can still belong to another Company.
+	if permission_visible:
+		mappings = frappe.get_all(
+			"RetailEdge Branch Profile",
+			filters={"branch": ["in", permission_visible], "enabled": 1},
+			fields=["branch", "company"],
+			limit_page_length=0,
+		)
+		companies_by_branch = {}
+		for row in mappings:
+			mapped_branch = _clean(row.get("branch"))
+			mapped_company = _clean(row.get("company"))
+			if mapped_branch and mapped_company:
+				companies_by_branch.setdefault(mapped_branch, set()).add(mapped_company)
+		permission_visible = [
+			branch
+			for branch in permission_visible
+			if not companies_by_branch.get(branch) or companies_by_branch[branch] == {company}
+		]
+
 	return permission_visible
 
 
