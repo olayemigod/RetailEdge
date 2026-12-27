@@ -5,7 +5,8 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, now_datetime
 
-from retailedge.stock_count_access import COUNT, can_access, can_view_valuation
+from retailedge.stock_count_access import BATCH_BASIS, COUNT, ITEM_BASIS, can_access, can_view_valuation, count_basis
+from retailedge.stock_count_batch_capture import apply_batch_capture, require_batch_capture
 from retailedge.stock_count_attachments import apply_evidence_digest
 from retailedge.stock_count_baseline import read_count_baseline
 from retailedge.stock_count_evidence import apply_draft_evidence
@@ -27,10 +28,21 @@ class RetailEdgeStockCount(Document):
 			frappe.throw(_("You do not have permission to edit this Stock Count."), frappe.PermissionError)
 		if previous and not cint(previous.get("quantity_only")):
 			frappe.throw(_("Record a new Stock Count to preserve the original evidence."))
+		basis = count_basis(self)
+		if basis not in (ITEM_BASIS, BATCH_BASIS) or (previous and count_basis(previous) != basis):
+			frappe.throw(_("The Stock Count basis cannot be changed."))
+		self.count_basis = basis
+		if basis == BATCH_BASIS:
+			require_batch_capture(self)
+		elif any(row.get("batch_no") for row in self.get("items") or []):
+			frappe.throw(_("Ordinary Stock Count does not accept batch rows."))
 		apply_evidence_digest(self, previous)
 		self.quantity_only = 1
 		self.approved_by = None
 		self.approved_on = None
+		if basis == BATCH_BASIS:
+			apply_batch_capture(self, previous)
+			return
 		same_context = previous and all(
 			str(previous.get(field)) == str(self.get(field))
 			for field in ("company", "branch", "warehouse", "as_at_date")
@@ -94,6 +106,8 @@ class RetailEdgeStockCount(Document):
 				row.counted_on = now_datetime()
 
 	def before_submit(self):
+		if count_basis(self) != ITEM_BASIS:
+			frappe.throw(_("Batch Stock Count approval is not enabled."))
 		if not can_view_valuation(frappe.session.user):
 			frappe.throw(_("You do not have permission to review stock valuation."), frappe.PermissionError)
 		snapshot = read_count_baseline(

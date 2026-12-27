@@ -6,7 +6,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, getdate, get_time, now_datetime
 
-from retailedge.stock_count_access import COUNT, can_view_valuation
+from retailedge.stock_count_access import COUNT, can_view_valuation, is_item_count
 from retailedge.stock_count_baseline import read_count_baseline
 from retailedge.stock_count_movement_guard import assert_unchanged, lock_ledger_ranges, read_ledger_guard
 from retailedge.stock_count_valuation import get_approved_valuation
@@ -33,6 +33,8 @@ def _load_count(name, *, lock=False):
 		doc = frappe.get_doc(COUNT, name, for_update=True)
 		if not frappe.has_permission(COUNT, "read", doc=doc, ignore_share_permissions=True):
 			frappe.throw(_("You do not have permission to view this Stock Count."), frappe.PermissionError)
+	if not is_item_count(doc):
+		frappe.throw(_("Batch Stock Count reconciliation is not enabled."), frappe.PermissionError)
 	assert_not_superseded(doc.name, lock=lock)
 	return doc
 

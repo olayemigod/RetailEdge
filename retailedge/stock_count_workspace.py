@@ -14,7 +14,7 @@ from retailedge.guided_entry_context import (
 	resolve_guided_company,
 )
 from retailedge.operating_context import get_operating_context
-from retailedge.stock_count_access import COUNT, COUNT_VALUATION, _scope_locations, can_access, can_view_valuation
+from retailedge.stock_count_access import COUNT, COUNT_VALUATION, ITEM_BASIS, _scope_locations, can_access, can_view_valuation, is_item_count
 from retailedge.stock_count_baseline import read_count_baseline, resolve_count_cutoff
 from retailedge.stock_count_movement_guard import assert_unchanged, read_ledger_guard
 from retailedge.stock_count_reconciliation import HANDOFF, NATIVE, posting_enabled
@@ -59,6 +59,8 @@ def _load(name, *, lock=False):
 		doc = frappe.get_doc(COUNT, name, for_update=True)
 		if not _permission("read", doc):
 			frappe.throw(_("You do not have permission to view this Stock Count."), frappe.PermissionError)
+	if not is_item_count(doc):
+		frappe.throw(_("Batch counts are not available in this workspace."), frappe.PermissionError)
 	return doc
 
 
@@ -77,7 +79,7 @@ def _assert_revision(doc, modified):
 
 def _can_approve(doc):
 	return (
-		not cint(doc.docstatus) and doc.count_status == "Ready for Review"
+		is_item_count(doc) and not cint(doc.docstatus) and doc.count_status == "Ready for Review"
 		and can_view_valuation(frappe.session.user) and _permission("submit", doc)
 		and all(
 			row.counted_by and row.counted_by != frappe.session.user
@@ -262,6 +264,8 @@ def get_register(filters=None, page: int = 1, page_size: int = 25):
 	register_query = frappe.get_list(COUNT, filters=query, fields=list(REGISTER_FIELDS),
 		order_by="as_at_date desc, name desc", limit_start=(page - 1) * page_size,
 		limit_page_length=page_size + 1, run=False)
+	count = frappe.qb.DocType(COUNT)
+	register_query = register_query.where(count.count_basis.isnull() | count.count_basis.isin(("", ITEM_BASIS)))
 	if status:
 		register_query = register_query.where(_status_condition(status))
 	rows = register_query.run(as_dict=True)
@@ -291,6 +295,8 @@ def _recount_summary(recount):
 
 
 def _detail(doc):
+	if not is_item_count(doc):
+		frappe.throw(_("Batch counts are not available in this workspace."), frappe.PermissionError)
 	reconciliation = _reconciliation(doc.name)
 	recount = get_recount(doc.name)
 	editable = not recount and not cint(doc.docstatus) and _permission("write", doc)
@@ -326,6 +332,8 @@ def get_count(name: str):
 def save_count(values, name: str = "", modified: str = ""):
 	_require_access()
 	values = _object(values)
+	if values.get("count_basis") not in (None, "", ITEM_BASIS):
+		frappe.throw(_("Batch counts are not available in this workspace."), frappe.PermissionError)
 	if name:
 		doc = _load(name, lock=True)
 		_assert_revision(doc, modified)
@@ -348,6 +356,8 @@ def save_count(values, name: str = "", modified: str = ""):
 	for source in rows:
 		if not isinstance(source, dict) or not isinstance(source.get("item_code"), str):
 			frappe.throw(_("Enter valid item details."))
+		if source.get("batch_no"):
+			frappe.throw(_("Ordinary Stock Count does not accept batch rows."))
 		if source.get("counted") in (1, "1") and source.get("physical_qty") in (None, ""):
 			frappe.throw(_("Enter a physical quantity for every counted item."))
 		item = previous.get(source.get("item_code"))

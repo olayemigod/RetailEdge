@@ -68,6 +68,15 @@ class TestStockCountWorkspace(unittest.TestCase):
 		])
 		self.assertEqual(workspace._quantity_summary(frappe._dict(items=[])), [])
 
+	def test_ordinary_workspace_rejects_explicit_batch_input(self):
+		with (
+			patch.object(workspace, "_require_access"),
+			patch.object(workspace.frappe, "new_doc") as native,
+			self.assertRaises(frappe.PermissionError),
+		):
+			workspace.save_count({"count_basis": "Batch"})
+		native.assert_not_called()
+
 	def test_workspace_uses_shared_form_and_table(self):
 		source = (Path(__file__).resolve().parents[1] / "public/js/stock_count/StockCount.vue").read_text()
 		for token in ("EdgeAppShell", "EdgeDocumentForm", "EdgeDataTable", "EdgeLinkField", "EdgeCheckbox", "EdgeInput",

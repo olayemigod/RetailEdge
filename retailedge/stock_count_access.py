@@ -20,10 +20,21 @@ from retailedge.retailedge.report.retailedge_stock_movement_history.retailedge_s
 COUNT = "RetailEdge Stock Count"
 COUNT_ITEM = "RetailEdge Stock Count Item"
 COUNT_VALUATION = "RetailEdge Stock Count Valuation"
+ITEM_BASIS = "Item"
+BATCH_BASIS = "Batch"
 ACCESS_ROLES = frozenset({"Stock User", "Stock Manager", "System Manager", "RetailEdgeAuditor"})
 # Parent list permissions do not enforce every child Link restriction. Until
 # item-restricted list/detail parity is qualified, deny those personas.
 _CHILD_RESTRICTIONS = frozenset({"Item", "Item Group", "Brand", "UOM", "User"})
+
+
+def count_basis(doc):
+	# Records created before the basis field existed are ordinary item counts.
+	return doc.get("count_basis") or ITEM_BASIS
+
+
+def is_item_count(doc):
+	return count_basis(doc) == ITEM_BASIS
 
 
 def can_access(user: str) -> bool:
@@ -102,6 +113,8 @@ def has_permission(doc, ptype=None, user=None, debug=False):
 	user = user or frappe.session.user
 	if user == "Administrator":
 		return True
+	if not is_item_count(doc):
+		return False
 	if ptype == "submit" and not can_view_valuation(user):
 		return False
 	if not can_access(user) or ptype in {"share", "delete", "cancel", "amend", "export", "print", "email"}:
@@ -144,6 +157,7 @@ def get_permission_query_conditions(user=None, doctype=None):
 	if not clauses:
 		return "1=0"
 	condition = "(" + " OR ".join(clauses) + ")"
+	condition += f" AND ({table}.`count_basis` IS NULL OR {table}.`count_basis` IN ('', 'Item'))"
 	if not can_view_valuation(user):
 		condition += f" AND {table}.`quantity_only` = 1"
 	return condition

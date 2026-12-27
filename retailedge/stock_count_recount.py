@@ -6,7 +6,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, nowdate
 
-from retailedge.stock_count_access import COUNT, can_view_valuation
+from retailedge.stock_count_access import COUNT, can_view_valuation, is_item_count
 
 RECOUNT = "RetailEdge Stock Count Recount"
 HANDOFF = "RetailEdge Stock Count Handoff"
@@ -54,7 +54,7 @@ def _native_status(name, *, lock=False):
 
 
 def can_close_count(doc, *, lock=False):
-	if not doc.get("quantity_only") or not doc.get("items") or get_recount(doc.name, lock=lock):
+	if not is_item_count(doc) or not doc.get("quantity_only") or not doc.get("items") or get_recount(doc.name, lock=lock):
 		return False
 	user = frappe.session.user
 	if not frappe.has_permission(COUNT, "read", doc=doc, ignore_share_permissions=True):

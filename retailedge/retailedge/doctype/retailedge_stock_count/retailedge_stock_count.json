@@ -4,13 +4,14 @@
  "module": "RetailEdge",
  "owner": "Administrator",
  "creation": "2026-12-26 00:00:00.000000",
- "modified": "2026-12-26 00:00:00.000000",
+ "modified": "2026-12-27 00:00:00.000000",
  "engine": "InnoDB",
  "field_order": [
   "company",
   "branch",
   "warehouse",
   "as_at_date",
+  "count_basis",
   "baseline_cutoff",
   "ledger_fingerprint",
   "later_movements",
@@ -61,6 +62,16 @@
    "reqd": 1,
    "in_list_view": 1,
    "in_standard_filter": 1
+  },
+  {
+   "fieldname": "count_basis",
+   "fieldtype": "Select",
+   "label": "Count Basis",
+   "options": "Item\nBatch",
+   "default": "Item",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
   },
   {
    "fieldname": "baseline_cutoff",

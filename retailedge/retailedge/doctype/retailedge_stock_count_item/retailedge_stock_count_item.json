@@ -4,10 +4,11 @@
  "module": "RetailEdge",
  "owner": "Administrator",
  "creation": "2026-12-26 00:00:00.000000",
- "modified": "2026-12-26 00:00:00.000000",
+ "modified": "2026-12-27 00:00:00.000000",
  "engine": "InnoDB",
  "field_order": [
   "item_code",
+  "batch_no",
   "item_name",
   "stock_uom",
   "system_qty",
@@ -26,6 +27,15 @@
    "options": "Item",
    "reqd": 1,
    "in_list_view": 1
+  },
+  {
+   "fieldname": "batch_no",
+   "fieldtype": "Link",
+   "label": "Batch",
+   "options": "Batch",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
   },
   {
    "fieldname": "item_name",
