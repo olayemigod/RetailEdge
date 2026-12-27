@@ -54,17 +54,19 @@ class TestQARuntimeSupplierStockAcceptance(IntegrationTestCase):
 		)
 
 	@classmethod
-	def _ensure_stock_entry_type(cls) -> None:
+	def _ensure_stock_entry_type(cls, purpose: str = "Material Receipt") -> None:
 		if frappe.db.get_value(
 			"Stock Entry Type",
-			{"purpose": "Material Receipt", "is_standard": 1},
+			{"purpose": purpose, "is_standard": 1},
 			"name",
 		):
 			return
-		if frappe.db.exists("Stock Entry Type", "Material Receipt"):
+		if frappe.db.exists("Stock Entry Type", purpose):
+			if frappe.db.get_value("Stock Entry Type", purpose, "purpose") != purpose:
+				frappe.throw(f"RetailEdge QA requires a standard Stock Entry Type for {purpose}.")
 			frappe.db.set_value(
 				"Stock Entry Type",
-				"Material Receipt",
+				purpose,
 				"is_standard",
 				1,
 				update_modified=False,
@@ -73,8 +75,8 @@ class TestQARuntimeSupplierStockAcceptance(IntegrationTestCase):
 		frappe.get_doc(
 			{
 				"doctype": "Stock Entry Type",
-				"name": "Material Receipt",
-				"purpose": "Material Receipt",
+				"name": purpose,
+				"purpose": purpose,
 				"is_standard": 1,
 			}
 		).insert()

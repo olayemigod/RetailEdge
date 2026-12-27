@@ -126,6 +126,10 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 		original = frappe.db.get_single_value("Stock Settings", field, cache=False)
 		try:
 			frappe.db.set_single_value("Stock Settings", field, 1, update_modified=False)
+			# make_stock_entry selects the native standard type by purpose.
+			# The common test fixture creates Material Receipt; this test
+			# also issues stock to prove that zero-net identities survive.
+			stock_fixture.TestQARuntimeSupplierStockAcceptance._ensure_stock_entry_type("Material Issue")
 			self._assert_batch_history()
 		finally:
 			frappe.db.set_single_value("Stock Settings", field, original, update_modified=False)
