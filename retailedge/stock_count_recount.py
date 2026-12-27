@@ -2,16 +2,52 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
+
 import frappe
 from frappe import _
 from frappe.utils import cint, nowdate
 
-from retailedge.stock_count_access import COUNT, can_view_valuation, is_item_count
+from retailedge.stock_count_access import BATCH_BASIS, COUNT, ITEM_BASIS, can_view_valuation, count_basis
 
 RECOUNT = "RetailEdge Stock Count Recount"
 HANDOFF = "RetailEdge Stock Count Handoff"
 NATIVE = "Stock Reconciliation"
 _SCOPE = ("company", "branch", "warehouse", "as_at_date")
+# Only the locked batch closure service may insert its private link. The
+# marker is request-local server state, never a document or RPC field.
+_BATCH_CLOSURE = ContextVar("retailedge_batch_count_closure", default=None)
+
+
+def _batch_closure_enabled():
+	from retailedge.stock_count_batch_capture import batch_capture_enabled
+
+	return frappe.session.user == "Administrator" and batch_capture_enabled()
+
+
+def _basis_allowed(doc, basis):
+	return count_basis(doc) == basis and (
+		basis == ITEM_BASIS or (basis == BATCH_BASIS and _batch_closure_enabled() and not cint(doc.docstatus))
+	)
+
+
+def _require_closure_basis(doc, basis):
+	if not _basis_allowed(doc, basis) or not frappe.has_permission(COUNT, "read", doc=doc, ignore_share_permissions=True):
+		frappe.throw(_("You cannot close this Stock Count."), frappe.PermissionError)
+
+
+def validate_new_closure(link):
+	"""Prevent direct or cross-basis native inserts involving batch evidence."""
+	original = frappe.db.get_value(COUNT, link.stock_count, "count_basis")
+	replacement = frappe.db.get_value(COUNT, link.replacement_count, "count_basis") if link.replacement_count else None
+	if BATCH_BASIS not in (original, replacement):
+		return
+	if (
+		original != BATCH_BASIS or (link.replacement_count and replacement != BATCH_BASIS)
+		or _BATCH_CLOSURE.get() != (link.stock_count, link.replacement_count or "")
+		or not _batch_closure_enabled()
+	):
+		frappe.throw(_("Close or replace a batch count through its Stock Count register."), frappe.PermissionError)
 
 
 def get_recount(name, *, lock=False):
@@ -53,13 +89,15 @@ def _native_status(name, *, lock=False):
 	return cint(status) if status is not None else -1
 
 
-def can_close_count(doc, *, lock=False):
-	if not is_item_count(doc) or not doc.get("quantity_only") or not doc.get("items") or get_recount(doc.name, lock=lock):
+def can_close_count(doc, *, lock=False, basis=ITEM_BASIS):
+	if not _basis_allowed(doc, basis) or not doc.get("quantity_only") or not doc.get("items") or get_recount(doc.name, lock=lock):
 		return False
 	user = frappe.session.user
 	if not frappe.has_permission(COUNT, "read", doc=doc, ignore_share_permissions=True):
 		return False
 	if cint(doc.docstatus) == 0:
+		if basis == BATCH_BASIS and _native_status(doc.name, lock=lock) is not None:
+			return False
 		return bool(frappe.has_permission(COUNT, "write", doc=doc, ignore_share_permissions=True))
 	if cint(doc.docstatus) != 1 or doc.count_status == "Balanced":
 		return False
@@ -68,8 +106,8 @@ def can_close_count(doc, *, lock=False):
 	return _native_status(doc.name, lock=lock) in (None, 0, 2)
 
 
-def can_start_recount(doc, *, lock=False):
-	return can_close_count(doc, lock=lock) and bool(
+def can_start_recount(doc, *, lock=False, basis=ITEM_BASIS):
+	return can_close_count(doc, lock=lock, basis=basis) and bool(
 		frappe.has_permission(COUNT, "create", ignore_share_permissions=True)
 	)
 
@@ -80,49 +118,65 @@ def _validate_reason(reason):
 	return reason.strip()
 
 
-def abandon_count(doc, reason):
+def _insert_closure(doc, reason, *, basis, replacement=None):
+	link = frappe.get_doc({
+		"doctype": RECOUNT, "stock_count": doc.name,
+		"replacement_count": replacement.name if replacement else None,
+		"reason": reason, "requested_by": frappe.session.user,
+		"requested_on": frappe.utils.now_datetime(),
+	})
+	if basis != BATCH_BASIS:
+		link.insert(ignore_permissions=True)
+		return
+	token = _BATCH_CLOSURE.set((doc.name, link.replacement_count or ""))
+	try:
+		link.insert(ignore_permissions=True)
+	finally:
+		_BATCH_CLOSURE.reset(token)
+
+
+def abandon_count(doc, reason, *, basis=ITEM_BASIS):
 	"""Retain original evidence without creating another count or posting stock."""
+	_require_closure_basis(doc, basis)
 	reason = _validate_reason(reason)
 	existing = get_recount(doc.name, lock=True)
 	if existing:
 		if existing.replacement_count:
 			frappe.throw(_("This count already has a replacement."))
 		return doc
-	if not can_close_count(doc, lock=True):
+	if not can_close_count(doc, lock=True, basis=basis):
 		frappe.throw(_("You cannot abandon this count. A posted reconciliation must be cancelled first."), frappe.PermissionError)
-	frappe.get_doc({
-		"doctype": RECOUNT, "stock_count": doc.name,
-		"reason": reason, "requested_by": frappe.session.user,
-		"requested_on": frappe.utils.now_datetime(),
-	}).insert(ignore_permissions=True)
+	_insert_closure(doc, reason, basis=basis)
 	return doc
 
 
-def create_recount(doc, reason):
+def create_recount(doc, reason, *, basis=ITEM_BASIS):
 	"""Caller holds the original parent lock and has checked its read/revision.
 
 	Native draft insertion and immutable reference creation share one transaction.
 	Any existing replacement is returned only with native read authorization.
 	"""
+	_require_closure_basis(doc, basis)
 	reason = _validate_reason(reason)
 	existing = get_recount(doc.name, lock=True)
 	if existing:
 		if not existing.replacement_count:
 			frappe.throw(_("This count was abandoned. Create a new Stock Count if needed."))
 		replacement = frappe.get_doc(COUNT, existing.replacement_count)
-		if not frappe.has_permission(COUNT, "read", doc=replacement, ignore_share_permissions=True):
+		if count_basis(replacement) != basis or not frappe.has_permission(COUNT, "read", doc=replacement, ignore_share_permissions=True):
 			frappe.throw(_("You do not have permission to view the replacement count."), frappe.PermissionError)
 		return replacement
-	if not can_start_recount(doc, lock=True):
+	if not can_start_recount(doc, lock=True, basis=basis):
 		frappe.throw(_("You cannot recount this record. A posted reconciliation must be cancelled first."), frappe.PermissionError)
+	# Rebuild all native identities at the new cutoff for the same item
+	# selection. A new lot may have appeared since the original count.
+	codes = sorted({row.item_code for row in doc.get("items")}) if basis == BATCH_BASIS else [
+		row.item_code for row in doc.get("items")
+	]
 	replacement = frappe.get_doc({
-		"doctype": COUNT, "company": doc.company, "branch": doc.branch,
+		"doctype": COUNT, "count_basis": basis, "company": doc.company, "branch": doc.branch,
 		"warehouse": doc.warehouse, "as_at_date": nowdate(),
-		"items": [{"item_code": row.item_code, "counted": 0, "physical_qty": 0} for row in doc.get("items")],
+		"items": [{"item_code": code, "counted": 0, "physical_qty": 0} for code in codes],
 	}).insert()
-	frappe.get_doc({
-		"doctype": RECOUNT, "stock_count": doc.name, "replacement_count": replacement.name,
-		"reason": reason.strip(), "requested_by": frappe.session.user,
-		"requested_on": frappe.utils.now_datetime(),
-	}).insert(ignore_permissions=True)
+	_insert_closure(doc, reason, basis=basis, replacement=replacement)
 	return replacement

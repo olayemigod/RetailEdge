@@ -31,7 +31,7 @@
 							<span>{{ draft.items_counted || 0 }} {{ isBatch ? "batches" : "items" }} counted · {{ draft.variance_items || 0 }} with differences</span></div>
 						<EdgeDocumentForm :schema="countSchema" :modelValue="draft" :readonly="!canEdit || busy" :linkSearcher="formSearch" @update:modelValue="updateHeader" />
 						<p v-if="needsBaseline">{{ isBatch ? "Save the selected items to establish the batch count sheet before recording physical quantities." : "Save the item selection to establish the system quantities before recording physical quantities." }}</p>
-						<p v-else-if="draft.later_movements">Stock moved after the count date. {{ isBatch ? "The saved quantities require review before any stock adjustment." : "Review the movements before preparing reconciliation." }}</p>
+						<p v-else-if="draft.later_movements">Stock moved after the count date. {{ isBatch ? "Start a recount to establish a new stock balance." : "Review the movements before preparing reconciliation." }}</p>
 					</section>
 					<section class="count-card">
 						<h3>{{ isBatch && draft.name ? "Batches counted" : "Items counted" }}</h3>
@@ -65,13 +65,16 @@
 						<p>Physical quantities can be saved by batch. Approval and stock reconciliation are not available for these counts.</p>
 						<div class="count-buttons"><button v-if="canUseNativeDesk" type="button" class="edge-button" :disabled="busy || dirty" @click="advancedCount">Advanced</button></div>
 					</section>
+					<section v-if="draft.name && (draft.recount || draft.can_recount || draft.can_abandon)" class="count-card">
+						<h3>{{ draft.recount ? "Count history" : "Recount or abandon" }}</h3>
+						<div v-if="draft.recount"><p>{{ draft.recount.status === "Abandoned" ? "Abandonment reason:" : "Recount reason:" }} {{ draft.recount.reason }}</p><p>Requested by {{ draft.recount.requested_by }}</p><button v-if="draft.recount.replacement_count" type="button" class="edge-button" :disabled="busy" @click="openCount(draft.recount.replacement_count)">Open Replacement Count</button></div>
+						<div v-if="draft.can_recount || draft.can_abandon"><EdgeTextarea v-model="recountReason" label="Reason for closing this count" :disabled="busy || dirty" :rows="2" /><div class="count-buttons"><button v-if="draft.can_recount" type="button" class="edge-button" :disabled="busy || dirty || !recountReason.trim()" @click="recount">Start Recount</button><button v-if="draft.can_abandon" type="button" class="edge-button" :disabled="busy || dirty || !recountReason.trim()" @click="abandon">Abandon Count</button></div></div>
+					</section>
 					<section v-if="draft.name && !isBatch" class="count-card">
 						<h3>Count sheet and approval</h3>
 						<p>{{ draft.evidence ? "Evidence: " + String(draft.evidence).split('/').pop() : "No count sheet attached." }}</p>
 						<a v-if="draft.evidence && String(draft.evidence).startsWith('/private/files/')" class="edge-button" :href="draft.evidence" target="_blank" rel="noopener noreferrer">View Count Sheet</a>
 						<p v-if="draft.approved_by">Approved by {{ draft.approved_by }} · {{ draft.approved_on }}</p>
-						<div v-if="draft.recount"><p>{{ draft.recount.status === "Abandoned" ? "Abandonment reason:" : "Recount reason:" }} {{ draft.recount.reason }}</p><p>Requested by {{ draft.recount.requested_by }}</p><button v-if="draft.recount.replacement_count" type="button" class="edge-button" :disabled="busy" @click="openCount(draft.recount.replacement_count)">Open Replacement Count</button></div>
-						<div v-if="draft.can_recount || draft.can_abandon"><EdgeTextarea v-model="recountReason" label="Reason for closing this count" :disabled="busy || dirty" :rows="2" /><div class="count-buttons"><button v-if="draft.can_recount" type="button" class="edge-button" :disabled="busy || dirty || !recountReason.trim()" @click="recount">Start Recount</button><button v-if="draft.can_abandon" type="button" class="edge-button" :disabled="busy || dirty || !recountReason.trim()" @click="abandon">Abandon Count</button></div></div>
 						<div class="count-buttons">
 							<button v-if="canEdit" type="button" class="edge-button" :disabled="busy || dirty" @click="uploadEvidence">Attach Count Sheet</button>
 							<button v-if="context.show_costs && !draft.recount && !draft.docstatus && draft.count_status === 'Ready for Review'" type="button" class="edge-button" :disabled="busy || dirty" @click="preview">Review Valuation</button>
@@ -128,7 +131,7 @@ export default {
 		canChangeSelection() { return this.canEdit && !this.hasCounts && !this.draft.is_recount && !(this.isBatch && this.draft.name); },
 		dirty() { return !!this.draft && JSON.stringify(editableData(this.draft)) !== this.saved; },
 		hasCounts() { return (this.draft?.items || []).some(row => Number(row.counted)); },
-		filterSchema() { return schema([...scopeFields(false), field("count_status", "Status", "Select", {options: this.isBatch ? ["Counting"] : this.context.statuses || []}), field("reference", "Reference")]); },
+		filterSchema() { return schema([...scopeFields(false), field("count_status", "Status", "Select", {options: this.isBatch ? this.context.batch_statuses || [] : this.context.statuses || []}), field("reference", "Reference")]); },
 		countSchema() { return schema([...scopeFields(this.hasCounts || !!this.draft?.is_recount || (this.isBatch && !!this.draft?.name)), field("notes", "Count Notes", "Small Text")]); },
 		registerColumns() {
 			const cols = [field("name","Count"),field("as_at_date","As at Date"),field("company","Company"),field("branch","Branch"),field("warehouse","Warehouse"),
@@ -225,8 +228,8 @@ export default {
 		async action(method, args = {}) { if(this.busy || this.dirty)return;this.busy=true;this.error="";
 			try{this.installDraft(await call(API+method,{name:this.draft.name,modified:this.draft.modified,...args}));}
 			catch(error){this.error=this.message(error,"Unable to complete this action.");}finally{this.busy=false;} },
-		recount(){if(this.draft.can_recount && this.recountReason.trim() && window.confirm("Preserve this count and start a new count sheet for the same items?"))return this.action("start_recount",{reason:this.recountReason.trim()});},
-		abandon(){if(this.draft.can_abandon && this.recountReason.trim() && window.confirm("Close this count without posting stock or creating a replacement? The original evidence will be preserved."))return this.action("abandon_saved_count",{reason:this.recountReason.trim()});},
+		recount(){if(this.draft.can_recount && this.recountReason.trim() && window.confirm("Preserve this count and start a new count sheet for the same items?"))return this.action(this.isBatch?"start_batch_recount":"start_recount",{reason:this.recountReason.trim()});},
+		abandon(){if(this.draft.can_abandon && this.recountReason.trim() && window.confirm("Close this count without posting stock or creating a replacement? The original evidence will be preserved."))return this.action(this.isBatch?"abandon_batch_count":"abandon_saved_count",{reason:this.recountReason.trim()});},
 		approve(){if(window.confirm("Approve this saved count and preserve its evidence?"))return this.action("approve_count");},
 		async preview(){if(this.busy||this.dirty)return;this.busy=true;this.error="";try{this.draft.valuation=await call(API+"preview_valuation",{name:this.draft.name});}catch(error){this.error=this.message(error,"Unable to review the valuation.");}finally{this.busy=false;}},
 		async prepare(){if(this.busy||this.dirty||!window.confirm("Prepare a native stock reconciliation draft from these approved differences?"))return;this.busy=true;this.error="";try{await call("retailedge.stock_count_reconciliation.create_reconciliation_draft",{stock_count:this.draft.name});this.installDraft(await call(API+"get_count",{name:this.draft.name}));}catch(error){this.error=this.message(error,"Unable to prepare reconciliation.");}finally{this.busy=false;}},

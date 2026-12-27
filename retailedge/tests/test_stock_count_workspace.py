@@ -90,6 +90,8 @@ class TestStockCountWorkspace(unittest.TestCase):
 				lambda: workspace.get_register(basis="Batch"),
 				lambda: workspace.save_batch_count({"items": []}),
 				lambda: workspace.search_options("item", count_basis="Batch"),
+				lambda: workspace.start_batch_recount("SC-NO-ACCESS", "saved", "No"),
+				lambda: workspace.abandon_batch_count("SC-NO-ACCESS", "saved", "No"),
 			):
 				with self.assertRaises(frappe.PermissionError):
 					operation()
@@ -105,5 +107,6 @@ class TestStockCountWorkspace(unittest.TestCase):
 		self.assertNotIn('type="datetime-local"', source)
 		self.assertIn("unitDifferences(row.quantity_differences", source)
 		for token in ("context.can_capture_batch", "get_batch_count", "save_batch_count", "Batch Count Register",
-			"rowKey(item)", "wasCounted(item)", "Batches with Differences", "draft.name && !isBatch"):
+			"rowKey(item)", "wasCounted(item)", "Batches with Differences", "draft.name && !isBatch",
+			"start_batch_recount", "abandon_batch_count", "Count history"):
 			self.assertIn(token, source)

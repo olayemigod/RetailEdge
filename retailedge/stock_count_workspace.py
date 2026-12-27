@@ -38,6 +38,7 @@ BASE_STATUSES = (
 NATIVE_STATUSES = {0: "Reconciliation Draft", 1: "Reconciled", 2: "Reconciliation Cancelled"}
 UNAVAILABLE_STATUS = "Reconciliation Reference Unavailable"
 STATUSES = BASE_STATUSES + tuple(NATIVE_STATUSES.values()) + (UNAVAILABLE_STATUS, "Recounted", "Abandoned")
+BATCH_STATUSES = ("Counting", "Recounted", "Abandoned")
 
 
 def _require_access():
@@ -150,6 +151,7 @@ def get_context():
 		"can_capture_batch": _batch_workspace_available(),
 		"show_costs": can_view_valuation(frappe.session.user),
 		"statuses": list(STATUSES),
+		"batch_statuses": list(BATCH_STATUSES),
 		"posting_enabled": posting_enabled(),
 	}
 
@@ -275,7 +277,7 @@ def get_register(filters=None, page: int = 1, page_size: int = 25, basis: str = 
 	if "as_at_date" in query:
 		resolve_count_cutoff(query["as_at_date"])
 	status = query.pop("count_status", None)
-	if status and status not in (("Counting",) if basis == BATCH_BASIS else STATUSES):
+	if status and status not in (BATCH_STATUSES if basis == BATCH_BASIS else STATUSES):
 		frappe.throw(_("Select a valid Stock Count status."))
 	if filters.get("reference"):
 		query["name"] = ["like", "%" + str(filters["reference"])[:100].strip() + "%"]
@@ -286,12 +288,10 @@ def get_register(filters=None, page: int = 1, page_size: int = 25, basis: str = 
 	count = frappe.qb.DocType(COUNT)
 	if basis == BATCH_BASIS:
 		register_query = register_query.where((count.count_basis == BATCH_BASIS) & (count.docstatus == 0))
-		if status:
-			register_query = register_query.where(count.count_status == status)
 	else:
 		register_query = register_query.where(count.count_basis.isnull() | count.count_basis.isin(("", ITEM_BASIS)))
-		if status:
-			register_query = register_query.where(_status_condition(status))
+	if status:
+		register_query = register_query.where(_status_condition(status))
 	rows = register_query.run(as_dict=True)
 	result = []
 	for row in rows[:page_size]:
@@ -299,8 +299,9 @@ def get_register(filters=None, page: int = 1, page_size: int = 25, basis: str = 
 		if not _permission("read", doc) or count_basis(doc) != basis:
 			continue
 		if basis == BATCH_BASIS:
+			closure = get_recount(doc.name)
 			result.append({**row, "count_basis": BATCH_BASIS, "quantity_differences": _quantity_summary(doc),
-				"action_status": row.count_status})
+				"action_status": _closure_status(closure) if closure else row.count_status})
 			continue
 		reconciliation = _reconciliation(doc.name)
 		recount = get_recount(doc.name)
@@ -313,12 +314,15 @@ def _closure_status(recount):
 	return "Recounted" if recount.replacement_count else "Abandoned"
 
 
-def _recount_summary(recount):
+def _recount_summary(recount, *, basis=ITEM_BASIS):
 	if not recount:
 		return None
 	result = {"status": _closure_status(recount), "reason": recount.reason, "requested_by": recount.requested_by, "requested_on": recount.requested_on}
 	if recount.replacement_count and _permission("read", recount.replacement_count):
-		result["replacement_count"] = recount.replacement_count
+		# Do not expose a cross-basis reference even if legacy data is malformed.
+		stored_basis = frappe.db.get_value(COUNT, recount.replacement_count, "count_basis") or ITEM_BASIS
+		if stored_basis == basis:
+			result["replacement_count"] = recount.replacement_count
 	return result
 
 
@@ -403,18 +407,23 @@ def save_count(values, name: str = "", modified: str = ""):
 
 def _batch_detail(doc):
 	# The batch workspace only discloses quantity evidence. Native valuation,
-	# approval, recount and handoff remain outside this qualified boundary.
+	# approval and handoff remain outside this qualified boundary.
 	_require_basis(BATCH_BASIS)
 	if count_basis(doc) != BATCH_BASIS or cint(doc.docstatus) or not _permission("read", doc):
 		frappe.throw(_("You do not have access to this batch count."), frappe.PermissionError)
+	closure = get_recount(doc.name)
 	doc.apply_fieldlevel_read_permissions()
 	result = {key: doc.get(key) for key in REGISTER_FIELDS + ("notes", "later_movements")}
 	result["items"] = [{key: row.get(key) for key in ROW_OUTPUTS + ("batch_no",)}
 		for row in doc.get("items") or []]
 	result.update({
-		"count_basis": BATCH_BASIS, "action_status": doc.count_status,
-		"can_edit": _permission("write", doc), "quantity_differences": _quantity_summary(doc),
-		"can_approve": False, "can_prepare_reconciliation": False, "can_recount": False, "can_abandon": False,
+		"count_basis": BATCH_BASIS,
+		"action_status": _closure_status(closure) if closure else doc.count_status,
+		"can_edit": not closure and _permission("write", doc), "quantity_differences": _quantity_summary(doc),
+		"recount": _recount_summary(closure, basis=BATCH_BASIS), "is_recount": is_replacement(doc.name),
+		"can_recount": can_start_recount(doc, basis=BATCH_BASIS),
+		"can_abandon": can_close_count(doc, basis=BATCH_BASIS),
+		"can_approve": False, "can_prepare_reconciliation": False,
 	})
 	return result
 
@@ -434,7 +443,7 @@ def save_batch_count(values, name: str = "", modified: str = ""):
 	if name:
 		doc = _load(name, lock=True, basis=BATCH_BASIS)
 		_assert_revision(doc, modified)
-		if cint(doc.docstatus) or not _permission("write", doc):
+		if get_recount(doc.name, lock=True) or cint(doc.docstatus) or not _permission("write", doc):
 			frappe.throw(_("You cannot edit this Stock Count."), frappe.PermissionError)
 	else:
 		if not _permission("create"):
@@ -541,3 +550,17 @@ def abandon_saved_count(name: str, modified: str, reason: str):
 	doc = _load(name, lock=True)
 	_assert_revision(doc, modified)
 	return _detail(abandon_count(doc, reason))
+
+
+@frappe.whitelist(methods=["POST"])
+def start_batch_recount(name: str, modified: str, reason: str):
+	doc = _load(name, lock=True, basis=BATCH_BASIS)
+	_assert_revision(doc, modified)
+	return _batch_detail(create_recount(doc, reason, basis=BATCH_BASIS))
+
+
+@frappe.whitelist(methods=["POST"])
+def abandon_batch_count(name: str, modified: str, reason: str):
+	doc = _load(name, lock=True, basis=BATCH_BASIS)
+	_assert_revision(doc, modified)
+	return _batch_detail(abandon_count(doc, reason, basis=BATCH_BASIS))

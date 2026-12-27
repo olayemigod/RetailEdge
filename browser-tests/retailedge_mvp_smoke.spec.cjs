@@ -763,13 +763,13 @@ test("unauthorized user cannot access Stock Count register directly", async ({ b
 
 // Simulate only the gated browser contract; the native integration test
 // verifies the real Administrator-only endpoints and persisted evidence.
-test("batch count presentation preserves individual lot rows without approval actions", async ({ browser }) => {
+test("batch count presentation preserves lot rows and immutable recount history without approval actions", async ({ browser }) => {
   const { context, page } = await newPersona(browser, USERS.manager);
   const batch = {
     name: "SC-QA-BATCH", count_basis: "Batch", docstatus: 0, count_status: "Counting",
     action_status: "Counting", company: "Example Company", branch: "Example Branch",
     warehouse: "Example Warehouse", as_at_date: "2026-12-26", modified: "saved",
-    can_edit: true, can_approve: false, can_recount: false, can_abandon: false,
+    can_edit: true, can_approve: false, can_recount: true, can_abandon: true,
     can_prepare_reconciliation: false, items_counted: 2, variance_items: 2, notes: "",
     items: [
       { item_code: "LOT-QA", item_name: "Batch QA Item", batch_no: "LOT-A", stock_uom: "Nos", counted: 1, system_qty: 4, physical_qty: 3, variance_qty: -1 },
@@ -777,6 +777,16 @@ test("batch count presentation preserves individual lot rows without approval ac
     ],
     quantity_differences: [{ stock_uom: "Nos", shortage_qty: 1, excess_qty: 1 }],
   };
+  const replacement = {
+    ...batch, name: "SC-QA-REPLACEMENT", is_recount: true, items_counted: 0, variance_items: 0,
+    items: batch.items.map(row => ({ ...row, counted: 0, physical_qty: 0, variance_qty: 0 })),
+    quantity_differences: [],
+  };
+  const closed = {
+    ...batch, action_status: "Recounted", can_edit: false, can_recount: false, can_abandon: false,
+    recount: { status: "Recounted", reason: "Repeat physical count", requested_by: "Administrator", replacement_count: replacement.name },
+  };
+  let recounted = false;
   try {
     await page.route("**/api/method/retailedge.stock_count_workspace.get_context*", async (route) => {
       const response = await route.fetch();
@@ -787,10 +797,17 @@ test("batch count presentation preserves individual lot rows without approval ac
     await page.route("**/api/method/retailedge.stock_count_workspace.get_register*", async (route) => {
       const request = route.request();
       const isBatch = (request.postData() || "").includes("Batch") || request.url().includes("basis=Batch");
-      await route.fulfill({ json: { message: { rows: isBatch ? [batch] : [], page: 1, has_next: false, has_previous: false } } });
+      await route.fulfill({ json: { message: { rows: isBatch ? (recounted ? [closed, replacement] : [batch]) : [], page: 1, has_next: false, has_previous: false } } });
     });
-    await page.route("**/api/method/retailedge.stock_count_workspace.get_batch_count*", (route) =>
-      route.fulfill({ json: { message: batch } }));
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_batch_count*", (route) => {
+      const request = route.request();
+      const isReplacement = (request.postData() || "").includes(replacement.name) || request.url().includes(replacement.name);
+      return route.fulfill({ json: { message: isReplacement ? replacement : recounted ? closed : batch } });
+    });
+    await page.route("**/api/method/retailedge.stock_count_workspace.start_batch_recount*", (route) => {
+      recounted = true;
+      return route.fulfill({ json: { message: replacement } });
+    });
     await openProductPage(page, "stock-count", "Stock Count Register", "Stock Count");
     await page.getByRole("button", { name: "Batch Counts", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Batch Count Register", exact: true })).toBeVisible();
@@ -800,9 +817,25 @@ test("batch count presentation preserves individual lot rows without approval ac
     await expect(page.getByText("LOT-A", { exact: true })).toBeVisible();
     await expect(page.getByText("LOT-B", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Save Draft", exact: true })).toBeVisible();
-    for (const label of ["Remove", "Approve Count", "Review Valuation", "Prepare Reconciliation", "Start Recount", "Abandon Count"]) {
+    for (const label of ["Remove", "Approve Count", "Review Valuation", "Prepare Reconciliation"]) {
       await expect(page.getByRole("button", { name: label, exact: true })).toHaveCount(0);
     }
+    const start = page.getByRole("button", { name: "Start Recount", exact: true });
+    await expect(start).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Abandon Count", exact: true })).toBeDisabled();
+    await page.locator(".count-card").filter({ has: page.getByRole("heading", { name: "Recount or abandon", exact: true }) }).locator("textarea").fill("Repeat physical count");
+    await expect(start).toBeEnabled();
+    page.once("dialog", dialog => dialog.accept());
+    await start.click();
+    await expect(page.getByRole("heading", { name: replacement.name, exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Back to Register", exact: true }).click();
+    await page.getByText(batch.name, { exact: true }).click();
+    await expect(page.getByRole("heading", { name: batch.name, exact: true })).toBeVisible();
+    await expect(page.getByText("Recount reason: Repeat physical count", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Save Draft", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Start Recount", exact: true })).toHaveCount(0);
+    await page.getByRole("button", { name: "Open Replacement Count", exact: true }).click();
+    await expect(page.getByRole("heading", { name: replacement.name, exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Back to Register", exact: true }).click();
     await page.getByRole("button", { name: "Item Counts", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Stock Count Register", exact: true })).toBeVisible();

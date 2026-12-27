@@ -6,17 +6,28 @@ from frappe.model.document import Document
 from frappe.utils import cint, now_datetime
 
 from retailedge.stock_count_access import BATCH_BASIS, COUNT, ITEM_BASIS, can_access, can_view_valuation, count_basis
-from retailedge.stock_count_batch_capture import apply_batch_capture, require_batch_capture
+from retailedge.stock_count_batch_capture import apply_batch_capture, batch_capture_enabled, require_batch_capture
 from retailedge.stock_count_attachments import apply_evidence_digest
 from retailedge.stock_count_baseline import read_count_baseline
 from retailedge.stock_count_evidence import apply_draft_evidence
 from retailedge.stock_count_movement_guard import assert_unchanged, read_ledger_guard
 from retailedge.stock_count_review import approve_saved_count
-from retailedge.stock_count_recount import assert_not_superseded, validate_replacement_scope
+from retailedge.stock_count_recount import assert_not_superseded, get_recount, validate_replacement_scope
 from retailedge.stock_count_valuation import COUNT_VALUATION, calculate_valuation, persist_approved_valuation
 
 
 class RetailEdgeStockCount(Document):
+	def onload(self):
+		if count_basis(self) == BATCH_BASIS:
+			closure = get_recount(self.name)
+			self.set_onload("batch_count_editable", bool(
+				frappe.session.user == "Administrator" and batch_capture_enabled()
+				and not closure and not cint(self.docstatus)
+				and frappe.has_permission(COUNT, "write", doc=self, ignore_share_permissions=True)
+			))
+			self.set_onload("batch_closure_status",
+				("Recounted" if closure.replacement_count else "Abandoned") if closure else "")
+
 	def validate(self):
 		previous = self.get_doc_before_save()
 		if previous:

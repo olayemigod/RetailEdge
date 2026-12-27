@@ -256,7 +256,8 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 				self.assertNotIn("ledger_fingerprint", detail)
 				self.assertNotIn("valuation", detail)
 				self.assertFalse(detail["can_prepare_reconciliation"])
-				self.assertFalse(detail["can_recount"])
+				self.assertTrue(detail["can_recount"])
+				self.assertTrue(detail["can_abandon"])
 				values_copy = {**values, "notes": "Saved via workspace",
 					"items": [{**row, "name": "spoofed", "system_qty": 999, "counted_by": self.reviewer}
 						for row in detail["items"]]}
@@ -278,6 +279,15 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 					service.create_reconciliation_draft(sheet.name)
 				self.assertFalse(recount.can_start_recount(sheet))
 				self.assertFalse(recount.can_close_count(sheet))
+				self.assertTrue(recount.can_start_recount(sheet, basis="Batch"))
+				self.assertTrue(recount.can_close_count(sheet, basis="Batch"))
+				# Administrator still cannot create a native batch closure directly.
+				with self.assertRaises(frappe.PermissionError):
+					frappe.get_doc({"doctype": recount.RECOUNT, "stock_count": sheet.name,
+						"reason": "Bypass", "requested_by": "Administrator", "requested_on": frappe.utils.now_datetime(),
+					}).insert()
+				with self.assertRaises(frappe.PermissionError):
+					workspace.start_recount(sheet.name, str(sheet.modified), "Wrong register")
 				self.assertFalse(frappe.db.exists(COUNT_VALUATION, {"stock_count": sheet.name}))
 				self.assertFalse(frappe.db.exists(service.HANDOFF, {"stock_count": sheet.name}))
 				with self.assertRaises(frappe.ValidationError):
@@ -301,6 +311,8 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 						lambda: workspace.get_register(basis="Batch"),
 						lambda: workspace.save_batch_count(values_copy, sheet.name, str(sheet.modified)),
 						lambda: workspace.search_options("item", company=COMPANY, branch=self.branch, count_basis="Batch"),
+						lambda: workspace.start_batch_recount(sheet.name, str(sheet.modified), "Denied"),
+						lambda: workspace.abandon_batch_count(sheet.name, str(sheet.modified), "Denied"),
 					):
 						with self.assertRaises(frappe.PermissionError):
 							operation()
@@ -311,6 +323,10 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 					frappe.get_doc(COUNT, sheet.name).save()
 				with self.assertRaises(frappe.PermissionError):
 					workspace.get_batch_count(sheet.name)
+				with self.assertRaises(frappe.PermissionError):
+					workspace.start_batch_recount(sheet.name, str(sheet.modified), "Gate off")
+				with self.assertRaises(frappe.PermissionError):
+					workspace.abandon_batch_count(sheet.name, str(sheet.modified), "Gate off")
 			# Actual intervening stock entry invalidates the saved candidate
 			# even though the original frozen native quantities still match.
 			make_stock_entry(item_code=item, to_warehouse=self.warehouse, qty=1, rate=100,
@@ -327,6 +343,71 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 					**{key: scope[key] for key in ("company", "branch", "warehouse", "as_at_date")},
 					"items": [{"item_code": item, "counted": 1, "physical_qty": 4}],
 				})
+			# Recount at a fresh cutoff includes new identities and does not copy
+			# the physical quantities, original row names or provenance.
+			new_lot = frappe.get_doc({"doctype": "Batch", "batch_id": f"COUNT-{uuid4().hex[:12]}", "item": item}).insert().name
+			make_stock_entry(item_code=item, to_warehouse=self.warehouse, qty=2, rate=100,
+				company=COMPANY, batch_no=new_lot)
+			with patch("retailedge.stock_count_batch_capture.batch_capture_enabled", return_value=True):
+				original = workspace.get_batch_count(sheet.name)
+				with self.assertRaises(frappe.TimestampMismatchError):
+					workspace.start_batch_recount(sheet.name, "stale", "Refresh balance")
+				with self.assertRaises(frappe.ValidationError):
+					workspace.start_batch_recount(sheet.name, str(original["modified"]), "")
+				replacement = workspace.start_batch_recount(sheet.name, str(original["modified"]), "Stock moved")
+				self.assertNotEqual(replacement["name"], sheet.name)
+				self.assertTrue(replacement["is_recount"])
+				self.assertTrue(replacement["can_edit"])
+				self.assertEqual(replacement["count_basis"], "Batch")
+				self.assertEqual({r["batch_no"]: r["system_qty"] for r in replacement["items"]},
+					{first: 4, second: 0, later: 3, new_lot: 2})
+				self.assertTrue(all(not r["counted"] and not r["counted_by"] for r in replacement["items"]))
+				self.assertEqual(workspace.start_batch_recount(sheet.name, str(original["modified"]), "Retry")["name"], replacement["name"])
+				self.assertEqual(frappe.db.count(recount.RECOUNT, {"stock_count": sheet.name}), 1)
+				old = workspace.get_batch_count(sheet.name)
+				self.assertEqual(old["action_status"], "Recounted")
+				self.assertEqual(old["recount"]["replacement_count"], replacement["name"])
+				self.assertEqual(old["recount"]["reason"], "Stock moved")
+				self.assertFalse(old["can_edit"])
+				self.assertFalse(old["can_recount"])
+				self.assertFalse(old["can_abandon"])
+				self.assertEqual({r["batch_no"]: r["physical_qty"] for r in old["items"]}, quantities)
+				self.assertEqual({r.batch_no: r.name for r in frappe.get_doc(COUNT, sheet.name).items}, identities)
+				self.assertEqual({r.name: r.counted_on for r in frappe.get_doc(COUNT, sheet.name).items}, provenance)
+				self.assertEqual(workspace.get_register({"reference": sheet.name, "count_status": "Counting"}, basis="Batch")["rows"], [])
+				closed_rows = workspace.get_register({"reference": sheet.name, "count_status": "Recounted"}, basis="Batch", page_size=1)
+				self.assertEqual([r["name"] for r in closed_rows["rows"]], [sheet.name])
+				self.assertEqual(closed_rows["rows"][0]["action_status"], "Recounted")
+				with self.assertRaises(frappe.PermissionError):
+					workspace.save_batch_count(values_copy, sheet.name, str(old["modified"]))
+				with self.assertRaises(frappe.ValidationError):
+					frappe.get_doc(COUNT, sheet.name).save()
+				with self.assertRaises(frappe.ValidationError):
+					workspace.abandon_batch_count(sheet.name, str(old["modified"]), "Already replaced")
+				# Native Advanced onload uses the same closed-state evidence.
+				from frappe.desk.form.load import run_onload
+				native = frappe.get_doc(COUNT, sheet.name)
+				run_onload(native)
+				self.assertFalse(native.get_onload("batch_count_editable"))
+				self.assertEqual(native.get_onload("batch_closure_status"), "Recounted")
+				name, modified = replacement["name"], str(replacement["modified"])
+				native = frappe.get_doc(COUNT, name)
+				native.as_at_date = frappe.utils.add_days(nowdate(), -1)
+				with self.assertRaises(frappe.ValidationError):
+					native.save()
+				closed = workspace.abandon_batch_count(name, modified, "Count stopped")
+				self.assertEqual(closed["action_status"], "Abandoned")
+				self.assertFalse(closed["can_edit"])
+				self.assertNotIn("replacement_count", closed["recount"])
+				self.assertEqual(workspace.abandon_batch_count(name, modified, "Retry")["recount"]["reason"], "Count stopped")
+				self.assertEqual([r["name"] for r in workspace.get_register(
+					{"reference": name, "count_status": "Abandoned"}, basis="Batch")["rows"]], [name])
+				with self.assertRaises(frappe.ValidationError):
+					workspace.start_batch_recount(name, modified, "Already closed")
+				for count_name in (sheet.name, name):
+					self.assertFalse(frappe.db.exists(COUNT_VALUATION, {"stock_count": count_name}))
+					self.assertFalse(frappe.db.exists(service.HANDOFF, {"stock_count": count_name}))
+				self.assertEqual(get_stock_balance(item, self.warehouse), 9)
 			disabled = frappe.get_doc("Batch", second)
 			disabled.disabled = 1
 			disabled.save()
