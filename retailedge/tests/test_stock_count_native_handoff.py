@@ -138,6 +138,7 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 		from datetime import datetime
 
 		from retailedge.stock_count_batch_baseline import read_batch_count_baseline
+		from retailedge.stock_count_batch_evidence import prepare_batch_draft_evidence
 
 		item = frappe.get_doc({
 			"doctype": "Item", "item_code": f"COUNT-BATCH-{uuid4().hex[:10]}",
@@ -177,6 +178,27 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 			self.assertEqual(current["system_qty"], 6)
 			self.assertEqual({r["batch_no"]: r["system_qty"] for r in current["batches"]},
 				{first: 4, second: 0, later: 2})
+			initial = prepare_batch_draft_evidence(**scope)
+			self.assertFalse(initial["complete"])
+			self.assertEqual(initial["batches_counted"], 0)
+			physical = [
+				{"item_code": item, "batch_no": batch, "counted": 1, "physical_qty": qty}
+				for batch, qty in ((first, 3), (second, 0), (later, 3))
+			]
+			captured = prepare_batch_draft_evidence(**scope, rows=physical, previous=initial)
+			self.assertTrue(captured["complete"])
+			self.assertEqual(captured["batches_counted"], 3)
+			self.assertEqual(captured["batches_with_differences"], 2)
+			self.assertEqual(captured["quantity_differences"],
+				[{"stock_uom": "Nos", "shortage_qty": 1, "excess_qty": 1}])
+			self.assertEqual({r["batch_no"]: r["variance_qty"] for r in captured["items"]},
+				{first: -1, second: 0, later: 1})
+			# Actual intervening stock entry invalidates the saved candidate
+			# even though the original frozen native quantities still match.
+			make_stock_entry(item_code=item, to_warehouse=self.warehouse, qty=1, rate=100,
+				company=COMPANY, batch_no=later)
+			with self.assertRaises(frappe.ValidationError):
+				prepare_batch_draft_evidence(**scope, rows=physical, previous=captured)
 			with self.assertRaises(frappe.ValidationError):
 				workspace.save_count({
 					**{key: scope[key] for key in ("company", "branch", "warehouse", "as_at_date")},

@@ -28,6 +28,26 @@ def _precision(doc, fieldname, fallback):
 	return precision(fieldname) if callable(precision) else fallback
 
 
+def resolve_physical_count(counted, raw_qty, stock_uom, precision=9):
+	"""Shared quantity semantics for item-level and identity-level evidence."""
+	if counted not in (0, 1, None, "0", "1"):
+		frappe.throw(_("Select whether the item has been counted."))
+	counted = counted in (1, "1")
+	if raw_qty in (None, "") and not counted:
+		raw_qty = 0
+	qty = _decimal(raw_qty)
+	if qty < 0:
+		frappe.throw(_("Physical quantity cannot be negative."))
+	if not counted and qty:
+		frappe.throw(_("Mark the item as counted before entering a quantity."))
+	if qty != Decimal(str(flt(qty, precision))):
+		frappe.throw(_("Physical quantity exceeds the supported precision."))
+	whole = frappe.db.get_value("UOM", stock_uom, "must_be_whole_number")
+	if whole and qty != qty.to_integral_value():
+		frappe.throw(_("Physical quantity must be a whole number for {0}.").format(stock_uom))
+	return int(counted), flt(qty, precision)
+
+
 def apply_draft_evidence(doc, *, snapshot=None):
 	"""Refresh a draft preview at the server cutoff, never trust derived fields.
 
@@ -46,25 +66,11 @@ def apply_draft_evidence(doc, *, snapshot=None):
 	counted_items = variance_items = 0
 	for row in rows:
 		source = sources[row.item_code]
-		if row.get("counted") not in (0, 1, None, "0", "1"):
-			frappe.throw(_("Select whether the item has been counted."))
-		counted = row.get("counted") in (1, "1")
-		raw_qty = row.get("physical_qty")
-		if raw_qty in (None, "") and not counted:
-			raw_qty = 0
-		qty = _decimal(raw_qty)
-		if qty < 0:
-			frappe.throw(_("Physical quantity cannot be negative."))
-		if not counted and qty:
-			frappe.throw(_("Mark the item as counted before entering a quantity."))
 		precision = _precision(row, "physical_qty", 9)
-		if qty != Decimal(str(flt(qty, precision))):
-			frappe.throw(_("Physical quantity exceeds the supported precision."))
-		whole = frappe.db.get_value("UOM", source["stock_uom"], "must_be_whole_number")
-		if whole and qty != qty.to_integral_value():
-			frappe.throw(_("Physical quantity must be a whole number for {0}.").format(source["stock_uom"]))
-		row.counted = int(counted)
-		row.physical_qty = flt(qty, precision)
+		row.counted, row.physical_qty = resolve_physical_count(
+			row.get("counted"), row.get("physical_qty"), source["stock_uom"], precision,
+		)
+		counted = bool(row.counted)
 		row.item_name = source["item_name"]
 		row.stock_uom = source["stock_uom"]
 		row.system_qty = flt(source["system_qty"], precision)
