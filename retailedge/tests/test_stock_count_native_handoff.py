@@ -9,6 +9,8 @@ from uuid import uuid4
 
 import frappe
 from erpnext.stock.doctype.stock_entry.stock_entry_utils import make_stock_entry
+from frappe.core.doctype.file.file import File
+from frappe.core.doctype.file.utils import find_file_by_url
 from frappe.tests import IntegrationTestCase
 from frappe.utils import nowdate
 from erpnext.stock.utils import get_stock_balance
@@ -344,13 +346,106 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 					path.write_bytes(content)
 
 
+	def test_count_file_access_follows_parent_not_uploader(self):
+		with patch("retailedge.guided_entry_context.get_operating_context", return_value={"company": COMPANY}):
+			sheet = workspace.save_count({
+				"company": COMPANY, "branch": self.branch, "warehouse": self.warehouse,
+				"as_at_date": nowdate(), "items": [{"item_code": self.item, "counted": 1, "physical_qty": 2}],
+			})
+			frappe.set_user(self.reviewer)
+			content = f"Count sheet {uuid4().hex}".encode()
+			file = frappe.get_doc({
+				"doctype": "File", "file_name": f"count-{uuid4().hex}.txt",
+				"content": content, "is_private": 1, "attached_to_doctype": COUNT,
+				"attached_to_name": sheet["name"], "attached_to_field": "evidence",
+			}).insert()
+			self.assertEqual(file.owner, self.reviewer)
+			file = frappe.get_doc("File", file.name)
+			sheet = workspace.get_count(sheet["name"])
+			workspace.attach_evidence(sheet["name"], str(sheet["modified"]), file.file_url)
+			self.assertTrue(frappe.has_permission("File", "read", doc=file, ignore_share_permissions=True))
+			self.assertEqual(find_file_by_url(file.file_url, name=file.name).name, file.name)
+			self.assertEqual(find_file_by_url(file.file_url).get_content(encodings=[]), content)
+			self.assertTrue(File.zip_files([file.name]))
+			# Count evidence is discoverable via the parent, never File Manager.
+			self.assertFalse(frappe.get_list("File", filters={"name": file.name}, pluck="name"))
+			with patch.object(File, "make_thumbnail") as make_image:
+				self.assertIsNone(file.make_thumbnail())
+				make_image.assert_not_called()
+			# Same actual user and File owner after loss of branch eligibility.
+			# Pin only scope resolution, exercising the unmodified native File,
+			# parent and private URL permission entry points.
+			with patch("retailedge.stock_count_access._scope_locations", return_value={}):
+				self.assertFalse(frappe.has_permission(COUNT, "read", doc=sheet["name"], ignore_share_permissions=True))
+				self.assertFalse(frappe.has_permission("File", "read", doc=file, ignore_share_permissions=True))
+				self.assertFalse(find_file_by_url(file.file_url, name=file.name))
+				self.assertFalse(find_file_by_url(file.file_url))
+				with self.assertRaises(frappe.PermissionError):
+					file.get_content(encodings=[])
+				with self.assertRaises(frappe.PermissionError):
+					File.zip_files([file.name])
+				self.assertFalse(frappe.get_list("File", filters={"name": file.name}, pluck="name"))
+			# Unrelated File permissions retain native behavior.
+			normal_content = f"Ordinary attachment {uuid4().hex}".encode()
+			normal = frappe.get_doc({
+				"doctype": "File", "file_name": f"ordinary-{uuid4().hex}.txt",
+				"content": normal_content, "is_private": 1,
+			}).insert()
+			self.assertEqual(find_file_by_url(normal.file_url).get_content(encodings=[]), normal_content)
+			self.assertTrue(frappe.get_list("File", filters={"name": normal.name}, pluck="name"))
+			frappe.set_user("Administrator")
+			with self.assertRaises(frappe.ValidationError):
+				frappe.get_doc({
+					"doctype": "DocShare", "share_doctype": "File",
+					"share_name": file.name, "user": self.reviewer, "read": 1,
+				}).insert(ignore_permissions=True)
+			with self.assertRaises(frappe.ValidationError):
+				frappe.get_doc({
+					"doctype": "File", "file_name": f"public-{uuid4().hex}.txt",
+					"content": b"Public evidence is not allowed", "is_private": 0,
+					"attached_to_doctype": COUNT, "attached_to_name": sheet["name"],
+				}).insert()
+			with self.assertRaises(frappe.ValidationError):
+				file.create_attachment_copy("User", self.reviewer)
+			with self.assertRaises(frappe.ValidationError):
+				frappe.get_doc({
+					"doctype": "File", "file_name": f"duplicate-{uuid4().hex}.txt",
+					"content": content, "is_private": 1,
+				}).insert()
+			self.assertEqual(Path(file.get_full_path()).read_bytes(), content)
+			# Reproduce a pre-existing ambiguous URL via metadata only. The
+			# disposable fixture never writes or alters the protected blob.
+			alias = frappe.get_doc({
+				"doctype": "File", "name": uuid4().hex, "file_name": file.file_name,
+				"file_url": file.file_url, "content_hash": file.content_hash,
+				"is_private": 1, "owner": self.reviewer,
+			})
+			alias.db_insert()
+			try:
+				frappe.set_user(self.reviewer)
+				self.assertFalse(find_file_by_url(file.file_url))
+				self.assertFalse(find_file_by_url(file.file_url, name=alias.name))
+				with self.assertRaises(frappe.PermissionError):
+					alias.get_content(encodings=[])
+				self.assertFalse(frappe.get_list("File", filters={"name": alias.name}, pluck="name"))
+			finally:
+				frappe.set_user("Administrator")
+				frappe.db.delete("File", {"name": alias.name})
+			self.assertEqual(find_file_by_url(file.file_url).get_content(encodings=[]), content)
+
 	def test_abandonment_preserves_original_without_creating_replacement(self):
 		with patch("retailedge.guided_entry_context.get_operating_context", return_value={"company": COMPANY}):
 			values = {
 				"company": COMPANY, "branch": self.branch, "warehouse": self.warehouse,
 				"as_at_date": nowdate(), "items": [{"item_code": self.item, "counted": 1, "physical_qty": 2}],
 			}
-			closed_names = set()
+			# The integration class shares a branch across tests. Derive the
+			# complete prior closure population independently of the register.
+			prior_names = frappe.get_all(COUNT, filters={"company": COMPANY, "branch": self.branch}, pluck="name")
+			closed_names = {
+				name for name in prior_names
+				if (closure := recount.get_recount(name)) and not closure.replacement_count
+			}
 			for _ in range(2):
 				original = workspace.save_count(values)
 				name, modified = original["name"], str(original["modified"])
@@ -373,13 +468,19 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 					workspace.save_count(values, name=name, modified=modified)
 				self.assertFalse(frappe.db.exists(service.HANDOFF, {"stock_count": name}))
 			# A newer open count must not consume a page of closed results.
-			workspace.save_count(values)
+			opened = workspace.save_count(values)
 			filters = {"company": COMPANY, "branch": self.branch, "count_status": "Abandoned"}
-			first = workspace.get_register(filters, page=1, page_size=1)
-			second = workspace.get_register(filters, page=2, page_size=1)
-			self.assertTrue(first["has_next"])
-			self.assertFalse(second["has_next"])
-			self.assertEqual({first["rows"][0]["name"], second["rows"][0]["name"]}, closed_names)
+			actual = []
+			for page in range(1, len(closed_names) + 1):
+				result = workspace.get_register(filters, page=page, page_size=1)
+				self.assertEqual(len(result["rows"]), 1)
+				self.assertEqual(result["rows"][0]["action_status"], "Abandoned")
+				self.assertEqual(result["has_next"], page < len(closed_names))
+				actual.append(result["rows"][0]["name"])
+			self.assertEqual(len(actual), len(set(actual)))
+			self.assertEqual(set(actual), closed_names)
+			self.assertNotIn(opened["name"], actual)
+			self.assertEqual(workspace.get_register(filters, page=len(closed_names) + 1, page_size=1)["rows"], [])
 			self.assertEqual(get_stock_balance(self.item, self.warehouse), 5)
 
 	def test_abandoned_approved_count_cannot_post_existing_reconciliation(self):

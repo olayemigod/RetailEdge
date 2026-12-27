@@ -59,6 +59,7 @@
 					<section v-if="draft.name" class="count-card">
 						<h3>Count sheet and approval</h3>
 						<p>{{ draft.evidence ? "Evidence: " + String(draft.evidence).split('/').pop() : "No count sheet attached." }}</p>
+						<a v-if="draft.evidence && String(draft.evidence).startsWith('/private/files/')" class="edge-button" :href="draft.evidence" target="_blank" rel="noopener noreferrer">View Count Sheet</a>
 						<p v-if="draft.approved_by">Approved by {{ draft.approved_by }} · {{ draft.approved_on }}</p>
 						<div v-if="draft.recount"><p>{{ draft.recount.status === "Abandoned" ? "Abandonment reason:" : "Recount reason:" }} {{ draft.recount.reason }}</p><p>Requested by {{ draft.recount.requested_by }}</p><button v-if="draft.recount.replacement_count" type="button" class="edge-button" :disabled="busy" @click="openCount(draft.recount.replacement_count)">Open Replacement Count</button></div>
 						<div v-if="draft.can_recount || draft.can_abandon"><EdgeTextarea v-model="recountReason" label="Reason for closing this count" :disabled="busy || dirty" :rows="2" /><div class="count-buttons"><button v-if="draft.can_recount" type="button" class="edge-button" :disabled="busy || dirty || !recountReason.trim()" @click="recount">Start Recount</button><button v-if="draft.can_abandon" type="button" class="edge-button" :disabled="busy || dirty || !recountReason.trim()" @click="abandon">Abandon Count</button></div></div>
