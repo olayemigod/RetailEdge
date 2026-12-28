@@ -142,6 +142,13 @@ def can_review_batch_counts(user):
 		return False
 	if not frappe.has_permission(COUNT, "submit", user=user, ignore_share_permissions=True):
 		return False
+	bundle_meta = frappe.get_meta("Serial and Batch Bundle")
+	entries = bundle_meta.get_field("entries")
+	if not (
+		entries and entries.fieldtype == "Table" and entries.options == "Serial and Batch Entry"
+		and cint(entries.permlevel) in bundle_meta.get_permlevel_access("read", user=user)
+	):
+		return False
 	return (
 		{"valuation_rate", "stock_value_difference"}.issubset(
 			get_permitted_fields("Stock Ledger Entry", user=user, permission_type="read")
@@ -181,7 +188,8 @@ def can_submit_batch_count(doc):
 	if not can_review_batch_counts(frappe.session.user) or cint(doc.docstatus):
 		return False
 	with batch_review_context(doc.name):
-		return bool(frappe.has_permission(COUNT, "submit", doc=doc, ignore_share_permissions=True))
+		return all(frappe.has_permission(COUNT, action, doc=doc, ignore_share_permissions=True)
+			for action in ("write", "submit"))
 
 
 def readable_batch_names(user, scope_condition):

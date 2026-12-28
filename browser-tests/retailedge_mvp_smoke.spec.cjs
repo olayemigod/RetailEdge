@@ -888,3 +888,67 @@ test("batch count read-only persona can open evidence without creating or editin
     await context.close().catch(() => {});
   }
 });
+
+
+// Simulated qualified review contract; native fixture exercises actual ERPNext
+// valuation, independent submit, selected-lot draft and posting denial.
+test("batch review displays separate costs and uses batch approval and native draft actions", async ({ browser }) => {
+  const { context, page } = await newPersona(browser, USERS.manager);
+  const valuation = { currency: "NGN", cost_available: true, shortage_value: 100, excess_value: 160, net_variance_value: 60 };
+  const count = {
+    name: "SC-QA-REVIEW", count_basis: "Batch", docstatus: 0, count_status: "Ready for Review",
+    action_status: "Ready for Review", company: "Example Company", branch: "Example Branch",
+    warehouse: "Example Warehouse", as_at_date: "2026-12-26", modified: "saved",
+    can_edit: false, can_approve: true, can_recount: false, can_abandon: false,
+    can_prepare_reconciliation: false, items_counted: 2, variance_items: 2,
+    items: [
+      { item_code: "LOT-COST", item_name: "Costed Item", batch_no: "LOT-COST-A", stock_uom: "Nos", counted: 1, system_qty: 4, physical_qty: 3, variance_qty: -1 },
+      { item_code: "LOT-COST", item_name: "Costed Item", batch_no: "LOT-COST-B", stock_uom: "Nos", counted: 1, system_qty: 2, physical_qty: 3, variance_qty: 1 },
+    ],
+  };
+  const approved = { ...count, docstatus: 1, count_status: "Awaiting Reconciliation", action_status: "Awaiting Reconciliation",
+    can_approve: false, can_prepare_reconciliation: true, approved_by: "Reviewer", valuation };
+  const prepared = { ...approved, action_status: "Reconciliation Draft", can_prepare_reconciliation: false,
+    reconciliation: { name: "SR-QA-BATCH", status: "Reconciliation Draft", docstatus: 0 } };
+  let current = count;
+  try {
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_context*", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      Object.assign(json.message, { can_view_batch: true, can_capture_batch: false, show_batch_costs: true });
+      await route.fulfill({ response, json });
+    });
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_register*", route => {
+      const req = route.request();
+      const batch = (req.postData() || "").includes("Batch") || req.url().includes("basis=Batch");
+      return route.fulfill({ json: { message: { rows: batch ? [current] : [], page: 1, has_next: false, has_previous: false } } });
+    });
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_batch_count*", route => route.fulfill({ json: { message: current } }));
+    await page.route("**/api/method/retailedge.stock_count_workspace.preview_batch_valuation*", route => route.fulfill({ json: { message: valuation } }));
+    await page.route("**/api/method/retailedge.stock_count_workspace.approve_batch_count*", route => {
+      current = approved;
+      return route.fulfill({ json: { message: current } });
+    });
+    await page.route("**/api/method/retailedge.stock_count_reconciliation.create_reconciliation_draft*", route => {
+      current = prepared;
+      return route.fulfill({ json: { message: { name: "SR-QA-BATCH", docstatus: 0 } } });
+    });
+    await openProductPage(page, "stock-count", "Stock Count Register", "Stock Count");
+    await page.getByRole("button", { name: "Batch Counts", exact: true }).click();
+    await page.getByText(count.name, { exact: true }).click();
+    await page.getByRole("button", { name: "Review Valuation", exact: true }).click();
+    await expect(page.getByText("Shortage value", { exact: true })).toBeVisible();
+    await expect(page.getByText("Excess value", { exact: true })).toBeVisible();
+    await expect(page.getByText("Net variance value", { exact: true })).toBeVisible();
+    page.once("dialog", dialog => dialog.accept());
+    await page.getByRole("button", { name: "Approve Count", exact: true }).click();
+    await expect(page.getByText(/Approved by Reviewer/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Approve Count", exact: true })).toHaveCount(0);
+    page.once("dialog", dialog => dialog.accept());
+    await page.getByRole("button", { name: "Prepare Reconciliation", exact: true }).click();
+    await expect(page.getByText("This adjustment is awaiting stock posting authorization.", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Prepare Reconciliation", exact: true })).toHaveCount(0);
+  } finally {
+    await context.close().catch(() => {});
+  }
+});

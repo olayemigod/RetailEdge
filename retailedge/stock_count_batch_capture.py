@@ -100,9 +100,8 @@ def apply_batch_capture(doc, previous):
 	doc.ledger_fingerprint = evidence["ledger_fingerprint"]
 	doc.later_movements = int(evidence["later_movements"])
 	doc.currency = frappe.db.get_value("Company", doc.company, "default_currency")
-	# These are batch-row counts in the isolated development record.
-	# Stay in Counting even if every batch has been physically counted:
-	# per-batch monetary evidence and posting are not qualified.
+	# Count identities, not distinct items. Complete sheets become reviewable
+	# only when the independent batch-review qualification gate is enabled.
 	doc.items_counted = evidence["batches_counted"]
 	doc.variance_items = evidence["batches_with_differences"]
 	from retailedge.stock_count_batch_access import batch_review_enabled

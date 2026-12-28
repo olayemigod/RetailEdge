@@ -710,12 +710,16 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 				"item_name": "Batch Valuation QA Item", "item_group": ITEM_GROUP,
 				"stock_uom": "Nos", "is_stock_item": 1, "has_batch_no": 1,
 			}).insert().name
-			first, second = [frappe.get_doc({"doctype": "Batch", "batch_id": f"COUNT-{uuid4().hex[:12]}",
-				"item": item}).insert().name for _ in range(2)]
+			first, second, empty = [frappe.get_doc({"doctype": "Batch", "batch_id": f"COUNT-{uuid4().hex[:12]}",
+				"item": item}).insert().name for _ in range(3)]
 			day = nowdate()
-			for batch, qty, rate, time in ((first, 4, 100, "00:00:01"), (second, 2, 160, "00:00:02")):
+			for batch, qty, rate, time in ((first, 4, 100, "00:00:01"), (second, 2, 160, "00:00:02"),
+				(empty, 1, 80, "00:00:03")):
 				make_stock_entry(item_code=item, to_warehouse=self.warehouse, qty=qty, rate=rate,
 					company=COMPANY, batch_no=batch, posting_date=day, posting_time=time)
+			stock_fixture.TestQARuntimeSupplierStockAcceptance._ensure_stock_entry_type("Material Issue")
+			make_stock_entry(item_code=item, from_warehouse=self.warehouse, qty=1, company=COMPANY,
+				batch_no=empty, posting_date=day, posting_time="00:00:04")
 			with (
 				patch("retailedge.guided_entry_context.get_operating_context", return_value={"company": COMPANY}),
 				patch("retailedge.stock_count_batch_capture.batch_capture_enabled", return_value=True),
@@ -732,8 +736,10 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 							"reason": "Counted physical quantity"} for row in initial["items"]
 					]}
 					return workspace.save_batch_count(values, initial["name"], str(initial["modified"]))
-				sheet = capture({first: 3, second: 3})
-				balanced = capture({first: 4, second: 2})
+				sheet = capture({first: 3, second: 3, empty: 0})
+				balanced = capture({first: 4, second: 2, empty: 0})
+				unvalued = capture({first: 4, second: 2, empty: 1})
+				zero = capture({first: 0, second: 2, empty: 0})
 				name, modified = sheet["name"], str(sheet["modified"])
 				self.assertEqual(sheet["count_status"], "Ready for Review")
 				self.assertFalse(sheet["can_approve"])
@@ -746,7 +752,7 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 				preview = workspace.preview_batch_valuation(name)
 				self.assertTrue(preview["cost_available"])
 				self.assertEqual({row["batch_no"]: row["valuation_rate"] for row in preview["items"]},
-					{first: 100, second: 160})
+					{first: 100, second: 160, empty: None})
 				self.assertEqual(preview["shortage_value"], 100)
 				self.assertEqual(preview["excess_value"], 160)
 				self.assertEqual(preview["net_variance_value"], 60)
@@ -781,6 +787,20 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 				with self.assertRaises(frappe.ValidationError):
 					service.create_reconciliation_draft(balanced["name"])
 				self.assertFalse(frappe.db.exists(service.HANDOFF, {"stock_count": balanced["name"]}))
+				unavailable = workspace.preview_batch_valuation(unvalued["name"])
+				self.assertFalse(unavailable["cost_available"])
+				self.assertIsNone(unavailable["net_variance_value"])
+				unvalued = workspace.approve_batch_count(unvalued["name"], str(unvalued["modified"]))
+				self.assertEqual(unvalued["count_status"], "Valuation Review Required")
+				with self.assertRaises(frappe.ValidationError):
+					service.create_reconciliation_draft(unvalued["name"])
+				zero = workspace.approve_batch_count(zero["name"], str(zero["modified"]))
+				self.assertEqual(zero["valuation"]["net_variance_value"], -400)
+				zero_result = service.create_reconciliation_draft(zero["name"])
+				zero_draft = frappe.get_doc(service.NATIVE, zero_result["name"])
+				self.assertEqual([(row.batch_no, row.qty, row.current_qty) for row in zero_draft.items],
+					[(first, 0, 4)])
+				self.assertEqual(zero_draft.difference_amount, -400)
 				with patch.object(batch_handoff, "batch_handoff_enabled", return_value=False):
 					with self.assertRaises(frappe.PermissionError):
 						service.create_reconciliation_draft(name)
@@ -793,6 +813,10 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 					{first: (4, 3, 100), second: (2, 3, 160)})
 				self.assertEqual(draft.difference_amount, 60)
 				self.assertEqual(workspace.get_batch_count(name)["action_status"], "Reconciliation Draft")
+				tampered = frappe.get_doc(service.NATIVE, draft.name)
+				tampered.items[0].valuation_rate += 1
+				with self.assertRaises(frappe.ValidationError):
+					tampered.save()
 				with patch.object(service, "posting_enabled", return_value=True):
 					with self.assertRaises(frappe.ValidationError):
 						draft.submit()

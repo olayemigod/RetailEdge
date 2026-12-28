@@ -32,9 +32,9 @@ def read_frozen_batch_snapshot(doc):
 def _native_batch_rate(doc, row, cutoff, quantity):
 	# Native ERPNext can intentionally use item-level valuation for some
 	# batches. Do not represent that as a verified lot-specific cost.
-	if not quantity or not frappe.db.get_value("Batch", row.batch_no, "use_batchwise_valuation"):
+	if not quantity or not cint(frappe.db.get_value("Batch", row.batch_no, "use_batchwise_valuation")):
 		return None
-	if frappe.get_single_value("Stock Settings", "do_not_use_batchwise_valuation"):
+	if cint(frappe.get_single_value("Stock Settings", "do_not_use_batchwise_valuation")):
 		return None
 	sle = frappe._dict(
 		item_code=row.item_code, warehouse=doc.warehouse, company=doc.company,
@@ -55,7 +55,7 @@ def _native_batch_rate(doc, row, cutoff, quantity):
 		return None
 	# Use the native reconciliation rate precision, so the approved cost
 	# and the later native target use exactly the same monetary basis.
-	precision = frappe.get_precision("Stock Reconciliation Item", "valuation_rate")
+	precision = frappe.get_precision("Stock Reconciliation Item", "valuation_rate", currency=doc.currency)
 	return flt(rate, precision) or None
 
 

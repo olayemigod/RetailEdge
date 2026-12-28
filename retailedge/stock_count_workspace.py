@@ -121,7 +121,7 @@ def _can_approve(doc):
 	)
 
 
-def _reconciliation(name):
+def _reconciliation(name, *, basis=ITEM_BASIS):
 	"""Only called after permission to read the exact parent has been checked."""
 	reference = frappe.db.get_value(HANDOFF, {"stock_count": name}, "stock_reconciliation")
 	if not reference:
@@ -130,8 +130,10 @@ def _reconciliation(name):
 	if status is None:
 		return {"status": UNAVAILABLE_STATUS}
 	result = {"status": NATIVE_STATUSES.get(cint(status), UNAVAILABLE_STATUS)}
-	if can_view_valuation(frappe.session.user) and frappe.has_permission(
-		NATIVE, "read", doc=reference, ignore_share_permissions=True,
+	if (
+		can_view_valuation(frappe.session.user)
+		and (basis != BATCH_BASIS or can_review_batch_counts(frappe.session.user))
+		and frappe.has_permission(NATIVE, "read", doc=reference, ignore_share_permissions=True)
 	):
 		result["name"] = reference
 		result["docstatus"] = cint(status)
@@ -322,7 +324,7 @@ def get_register(filters=None, page: int = 1, page_size: int = 25, basis: str = 
 			continue
 		if basis == BATCH_BASIS:
 			closure = get_recount(doc.name)
-			reconciliation = _reconciliation(doc.name)
+			reconciliation = _reconciliation(doc.name, basis=BATCH_BASIS)
 			result.append({**row, **_valuation_summary(doc), "count_basis": BATCH_BASIS, "quantity_differences": _quantity_summary(doc),
 				"action_status": _closure_status(closure) if closure else reconciliation["status"] if reconciliation else row.count_status})
 			continue
@@ -433,7 +435,7 @@ def _batch_detail(doc):
 	if count_basis(doc) != BATCH_BASIS or cint(doc.docstatus) not in (0, 1) or not _permission("read", doc):
 		frappe.throw(_("You do not have access to this batch count."), frappe.PermissionError)
 	closure = get_recount(doc.name)
-	reconciliation = _reconciliation(doc.name)
+	reconciliation = _reconciliation(doc.name, basis=BATCH_BASIS)
 	show_costs = can_review_batch_counts(frappe.session.user)
 	valuation = get_approved_valuation(doc.name) if cint(doc.docstatus) == 1 and show_costs else None
 	can_approve = not closure and _can_approve(doc)
