@@ -50,8 +50,19 @@ def _permission(ptype, doc=None):
 	return bool(frappe.has_permission(COUNT, ptype, doc=doc, ignore_share_permissions=True))
 
 
-def _batch_workspace_available():
+def _batch_capture_available():
 	return frappe.session.user == "Administrator" and stock_count_batch_capture.batch_capture_enabled()
+
+
+def _batch_workspace_available():
+	from retailedge.stock_count_batch_access import can_read_batch_counts
+
+	return can_read_batch_counts(frappe.session.user)
+
+
+def _require_batch_write():
+	if not _batch_capture_available():
+		frappe.throw(_("You cannot change this batch count."), frappe.PermissionError)
 
 
 def _require_basis(basis):
@@ -148,7 +159,8 @@ def get_context():
 		"branch": context.get("branch") or "",
 		"as_at_date": nowdate(),
 		"can_create": _permission("create"),
-		"can_capture_batch": _batch_workspace_available(),
+		"can_view_batch": _batch_workspace_available(),
+		"can_capture_batch": _batch_capture_available(),
 		"show_costs": can_view_valuation(frappe.session.user),
 		"statuses": list(STATUSES),
 		"batch_statuses": list(BATCH_STATUSES),
@@ -161,6 +173,8 @@ def search_options(kind: str, txt: str = "", company: str = "", branch: str = ""
 	count_basis: str = ITEM_BASIS):
 	_require_access()
 	_require_basis(count_basis)
+	if count_basis == BATCH_BASIS and not cint(register):
+		_require_batch_write()
 	txt = str(txt or "").strip()[:100]
 	if kind == "company":
 		doctype, filters = "Company", {}
@@ -437,6 +451,7 @@ def get_batch_count(name: str):
 def save_batch_count(values, name: str = "", modified: str = ""):
 	_require_access()
 	_require_basis(BATCH_BASIS)
+	_require_batch_write()
 	values = _object(values)
 	if values.get("count_basis") not in (None, BATCH_BASIS):
 		frappe.throw(_("The Stock Count basis cannot be changed."))
@@ -554,6 +569,9 @@ def abandon_saved_count(name: str, modified: str, reason: str):
 
 @frappe.whitelist(methods=["POST"])
 def start_batch_recount(name: str, modified: str, reason: str):
+	_require_access()
+	_require_basis(BATCH_BASIS)
+	_require_batch_write()
 	doc = _load(name, lock=True, basis=BATCH_BASIS)
 	_assert_revision(doc, modified)
 	return _batch_detail(create_recount(doc, reason, basis=BATCH_BASIS))
@@ -561,6 +579,9 @@ def start_batch_recount(name: str, modified: str, reason: str):
 
 @frappe.whitelist(methods=["POST"])
 def abandon_batch_count(name: str, modified: str, reason: str):
+	_require_access()
+	_require_basis(BATCH_BASIS)
+	_require_batch_write()
 	doc = _load(name, lock=True, basis=BATCH_BASIS)
 	_assert_revision(doc, modified)
 	return _batch_detail(abandon_count(doc, reason, basis=BATCH_BASIS))

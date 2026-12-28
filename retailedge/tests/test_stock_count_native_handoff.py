@@ -64,6 +64,8 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 		}).insert()
 		cls.reviewer = f"stock-count-reviewer-{suffix}@example.invalid"
 		_ensure_permission_user(cls.reviewer, "Stock Count Reviewer", ("System Manager", "Stock User", "Stock Manager"))
+		cls.batch_reader = f"stock-count-batch-reader-{suffix}@example.invalid"
+		_ensure_permission_user(cls.batch_reader, "Stock Count Batch Reader", ("System Manager", "Stock User", "Item Manager"))
 
 	@classmethod
 	def tearDownClass(cls):
@@ -365,6 +367,7 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 							operation()
 				finally:
 					frappe.set_user("Administrator")
+				self._assert_operational_batch_read(sheet, quantities, values_copy)
 			with patch("retailedge.stock_count_batch_capture.batch_capture_enabled", return_value=False):
 				with self.assertRaises(frappe.PermissionError):
 					frappe.get_doc(COUNT, sheet.name).save()
@@ -460,6 +463,75 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 			disabled.save()
 			with self.assertRaises(frappe.ValidationError):
 				read_batch_count_baseline(**scope)
+
+	def _assert_operational_batch_read(self, sheet, quantities, values):
+		from frappe.client import get as native_get
+		from frappe.desk.form.load import run_onload
+		from retailedge import stock_count_batch_access as batch_access
+
+		with patch.object(batch_access, "batch_read_enabled", return_value=True):
+			frappe.set_user(self.batch_reader)
+			try:
+				self.assertTrue(batch_access.can_read_batch_counts(self.batch_reader))
+				context = workspace.get_context()
+				self.assertTrue(context["can_view_batch"])
+				self.assertFalse(context["can_capture_batch"])
+				detail = workspace.get_batch_count(sheet.name)
+				self.assertEqual({row["batch_no"]: row["physical_qty"] for row in detail["items"]}, quantities)
+				for action in ("can_edit", "can_recount", "can_abandon", "can_approve", "can_prepare_reconciliation"):
+					self.assertFalse(detail[action], action)
+				self.assertNotIn("valuation", detail)
+				self.assertNotIn("ledger_fingerprint", detail)
+				self.assertEqual([r["name"] for r in workspace.get_register(
+					{"reference": sheet.name}, basis="Batch", page_size=1)["rows"]], [sheet.name])
+				self.assertEqual(frappe.get_list(COUNT, filters={"name": sheet.name}, pluck="name"), [sheet.name])
+				self.assertEqual(workspace.get_register({"reference": sheet.name})["rows"], [])
+				native = native_get(COUNT, sheet.name)
+				self.assertEqual(len(native["items"]), len(quantities))
+				self.assertNotIn("ledger_fingerprint", native)
+				self.assertNotIn("evidence_sha256", native)
+				doc = frappe.get_doc(COUNT, sheet.name)
+				run_onload(doc)
+				self.assertFalse(doc.get_onload("batch_count_editable"))
+				for action in ("write", "submit", "cancel", "delete", "share", "print", "export"):
+					self.assertFalse(frappe.has_permission(COUNT, action, doc=doc, ignore_share_permissions=True), action)
+				for action in (
+					lambda: workspace.save_batch_count(values, sheet.name, str(sheet.modified)),
+					lambda: workspace.save_batch_count(values),
+					lambda: workspace.start_batch_recount(sheet.name, str(sheet.modified), "Denied"),
+					lambda: workspace.abandon_batch_count(sheet.name, str(sheet.modified), "Denied"),
+					lambda: workspace.search_options("item", company=COMPANY, branch=self.branch, count_basis="Batch"),
+					lambda: frappe.get_doc(COUNT, sheet.name).save(),
+					lambda: frappe.get_doc(COUNT, sheet.name).submit(),
+				):
+					with self.assertRaises(frappe.PermissionError):
+						action()
+				for scope_patch in (
+					patch("retailedge.stock_count_access._scope_locations", return_value={}),
+					patch.object(batch_access, "get_user_permissions", return_value={"Batch": [{"doc": "Restricted"}]}),
+					patch.object(batch_access, "batch_read_enabled", return_value=False),
+				):
+					with scope_patch:
+						self.assertFalse(frappe.has_permission(COUNT, "read", doc=doc, ignore_share_permissions=True))
+						self.assertEqual(frappe.get_list(COUNT, filters={"name": sheet.name}, fields=["name"]), [])
+						with self.assertRaises(frappe.PermissionError):
+							workspace.get_batch_count(sheet.name)
+			finally:
+				frappe.set_user("Administrator")
+			# Recreate a pre-hardening Version on the disposable fixture only.
+			version = frappe.get_doc({"doctype": "Version", "ref_doctype": COUNT,
+				"docname": sheet.name, "data": '{"changed":[["notes","old","new"]]}'}).insert()
+			frappe.db.set_value("Version", version.name, "data",
+				'{"changed":[["ledger_fingerprint","old-private","new-private"]]}')
+			try:
+				frappe.set_user(self.batch_reader)
+				self.assertFalse(frappe.has_permission(COUNT, "read", doc=sheet.name, ignore_share_permissions=True))
+				self.assertEqual(frappe.get_list(COUNT, filters={"name": sheet.name}, fields=["name"]), [])
+				with self.assertRaises(frappe.PermissionError):
+					native_get(COUNT, sheet.name)
+			finally:
+				frappe.set_user("Administrator")
+				frappe.db.delete("Version", {"name": version.name})
 
 	def test_balanced_count_retains_valuation_and_no_reconciliation(self):
 		count = self._count_and_approve(5)

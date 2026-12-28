@@ -113,6 +113,16 @@ def has_permission(doc, ptype=None, user=None, debug=False):
 	user = user or frappe.session.user
 	if user == "Administrator":
 		return True
+	if count_basis(doc) == BATCH_BASIS:
+		from retailedge.stock_count_batch_access import can_read_batch_counts, readable_batch_names
+
+		if ptype not in (None, "read", "select") or not can_read_batch_counts(user):
+			return False
+		if not doc.get("name") or not doc.get("company") or not doc.get("branch") or not doc.get("warehouse"):
+			return False
+		if doc.warehouse not in _scope_locations(doc.company, user).get(doc.branch, set()):
+			return False
+		return bool(readable_batch_names(user, f"`tab{COUNT}`.`name` = {frappe.db.escape(doc.name)}"))
 	if not is_item_count(doc):
 		return False
 	if ptype == "submit" and not can_view_valuation(user):
@@ -156,11 +166,18 @@ def get_permission_query_conditions(user=None, doctype=None):
 			)
 	if not clauses:
 		return "1=0"
-	condition = "(" + " OR ".join(clauses) + ")"
-	condition += f" AND ({table}.`count_basis` IS NULL OR {table}.`count_basis` IN ('', 'Item'))"
+	scope = "(" + " OR ".join(clauses) + ")"
+	ordinary = f"({table}.`count_basis` IS NULL OR {table}.`count_basis` IN ('', 'Item'))"
 	if not can_view_valuation(user):
-		condition += f" AND {table}.`quantity_only` = 1"
-	return condition
+		ordinary += f" AND {table}.`quantity_only` = 1"
+	from retailedge.stock_count_batch_access import can_read_batch_counts, readable_batch_names
+
+	if can_read_batch_counts(user):
+		names = readable_batch_names(user, scope)
+		if names:
+			selected = ", ".join(frappe.db.escape(name) for name in names)
+			ordinary = f"({ordinary}) OR ({table}.`count_basis` = 'Batch' AND {table}.`name` IN ({selected}))"
+	return f"{scope} AND ({ordinary})"
 
 
 def get_child_permission_query_conditions(user=None, doctype=None):

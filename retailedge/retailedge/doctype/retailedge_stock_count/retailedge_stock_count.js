@@ -13,6 +13,7 @@ frappe.ui.form.on("RetailEdge Stock Count", {
 		frm.set_df_property("items", "cannot_add_rows", 1);
 		frm.set_df_property("items", "cannot_delete_rows", 1);
 		if (!frm.doc.__onload?.batch_count_editable) {
+			frm.perm = frm.perm.map(permission => ({...permission, write: 0, create: 0, delete: 0, share: 0, print: 0, export: 0, email: 0}));
 			frm.set_read_only();
 			frm.disable_save();
 			if (frm.doc.__onload?.batch_closure_status) {

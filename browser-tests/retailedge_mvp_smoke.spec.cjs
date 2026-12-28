@@ -791,6 +791,7 @@ test("batch count presentation preserves lot rows and immutable recount history 
     await page.route("**/api/method/retailedge.stock_count_workspace.get_context*", async (route) => {
       const response = await route.fetch();
       const json = await response.json();
+      json.message.can_view_batch = true;
       json.message.can_capture_batch = true;
       await route.fulfill({ response, json });
     });
@@ -839,6 +840,50 @@ test("batch count presentation preserves lot rows and immutable recount history 
     await page.getByRole("button", { name: "Back to Register", exact: true }).click();
     await page.getByRole("button", { name: "Item Counts", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Stock Count Register", exact: true })).toBeVisible();
+  } finally {
+    await context.close().catch(() => {});
+  }
+});
+
+
+// Presentation contract only; the native integration fixture exercises actual read permissions.
+test("batch count read-only persona can open evidence without creating or editing counts", async ({ browser }) => {
+  const { context, page } = await newPersona(browser, USERS.manager);
+  const count = {
+    name: "SC-QA-READ-ONLY", count_basis: "Batch", docstatus: 0, count_status: "Counting",
+    action_status: "Counting", company: "Example Company", branch: "Example Branch",
+    warehouse: "Example Warehouse", as_at_date: "2026-12-26", modified: "saved",
+    can_edit: false, can_approve: false, can_recount: false, can_abandon: false,
+    can_prepare_reconciliation: false, items_counted: 1, variance_items: 1,
+    items: [{ item_code: "LOT-READ", item_name: "Batch Evidence Item", batch_no: "LOT-READ-A", stock_uom: "Nos", counted: 1, system_qty: 4, physical_qty: 3, variance_qty: -1 }],
+  };
+  try {
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_context*", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      Object.assign(json.message, { can_view_batch: true, can_capture_batch: false, can_create: true });
+      await route.fulfill({ response, json });
+    });
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_register*", route => {
+      const request = route.request();
+      const batch = (request.postData() || "").includes("Batch") || request.url().includes("basis=Batch");
+      return route.fulfill({ json: { message: { rows: batch ? [count] : [], page: 1, has_next: false, has_previous: false } } });
+    });
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_batch_count*", route => route.fulfill({ json: { message: count } }));
+    await openProductPage(page, "stock-count", "Stock Count Register", "Stock Count");
+    await expect(page.getByRole("button", { name: "New Stock Count", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Batch Counts", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Batch Count Register", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "New Batch Count", exact: true })).toHaveCount(0);
+    await page.getByText(count.name, { exact: true }).click();
+    await expect(page.getByText("LOT-READ-A", { exact: true })).toBeVisible();
+    await expect(page.getByText(/This batch count is read-only/)).toBeVisible();
+    for (const label of ["Save Draft", "Start Recount", "Abandon Count", "Approve Count", "Review Valuation", "Prepare Reconciliation"]) {
+      await expect(page.getByRole("button", { name: label, exact: true })).toHaveCount(0);
+    }
+    await page.getByRole("button", { name: "Back to Register", exact: true }).click();
+    await page.getByRole("button", { name: "Item Counts", exact: true }).click();
+    await expect(page.getByRole("button", { name: "New Stock Count", exact: true })).toBeVisible();
   } finally {
     await context.close().catch(() => {});
   }

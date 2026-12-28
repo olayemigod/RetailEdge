@@ -8,10 +8,10 @@
 			<template v-else>
 				<header class="count-actions">
 					<div><h2>{{ draft ? (draft.name || (isBatch ? "New Batch Count" : "New Stock Count")) : (isBatch ? "Batch Count Register" : "Stock Count Register") }}</h2>
-						<p>{{ draft ? "Record physical quantities against the saved stock balance." : "Review physical counts, differences and reconciliation status." }}</p></div>
+						<p>{{ draft ? (canEdit ? "Record physical quantities against the saved stock balance." : "Review saved physical quantities and differences.") : "Review physical counts, differences and reconciliation status." }}</p></div>
 					<div v-if="!draft" class="count-buttons">
-						<button v-if="context.can_capture_batch" type="button" class="edge-button" :disabled="busy" @click="switchBasis">{{ isBatch ? "Item Counts" : "Batch Counts" }}</button>
-						<button v-if="context.can_create" type="button" class="edge-button edge-button--primary" :disabled="busy" @click="newCount">{{ isBatch ? "New Batch Count" : "New Stock Count" }}</button>
+						<button v-if="context.can_view_batch" type="button" class="edge-button" :disabled="busy" @click="switchBasis">{{ isBatch ? "Item Counts" : "Batch Counts" }}</button>
+						<button v-if="canCreate" type="button" class="edge-button edge-button--primary" :disabled="busy" @click="newCount">{{ isBatch ? "New Batch Count" : "New Stock Count" }}</button>
 					</div>
 					<button v-if="draft" type="button" class="edge-button" :disabled="busy" @click="returnToRegister">Back to Register</button>
 				</header>
@@ -20,7 +20,7 @@
 					<EdgeDocumentForm :schema="filterSchema"  :modelValue="filters" :linkSearcher="filterSearch" @update:modelValue="updateFilters" />
 					<div class="count-actions"><button type="button" class="edge-button edge-button--primary" :disabled="busy" @click="loadRegister(1)">Apply Filters</button></div>
 					<EdgeLoadingState v-if="busy" message="Loading counts…" />
-					<EdgeDataTable v-else :columns="registerColumns" :rows="registerRows" emptyTitle="No counts found" emptyDescription="Create a count or change the selected filters." @row-click="row => openCount(row.name)" />
+					<EdgeDataTable v-else :columns="registerColumns" :rows="registerRows" emptyTitle="No counts found"  :emptyDescription="canCreate ? 'Create a count or change the selected filters.' : 'Change the selected filters to find a count.'" @row-click="row => openCount(row.name)" />
 					<div class="count-actions"><span>Page {{ register.page || 1 }}</span>
 						<div class="count-buttons"><button type="button" class="edge-button" :disabled="busy || !register.has_previous" @click="loadRegister(register.page - 1)">Previous</button>
 						<button type="button" class="edge-button" :disabled="busy || !register.has_next" @click="loadRegister(register.page + 1)">Next</button></div></div>
@@ -31,7 +31,7 @@
 							<span>{{ draft.items_counted || 0 }} {{ isBatch ? "batches" : "items" }} counted · {{ draft.variance_items || 0 }} with differences</span></div>
 						<EdgeDocumentForm :schema="countSchema" :modelValue="draft" :readonly="!canEdit || busy" :linkSearcher="formSearch" @update:modelValue="updateHeader" />
 						<p v-if="needsBaseline">{{ isBatch ? "Save the selected items to establish the batch count sheet before recording physical quantities." : "Save the item selection to establish the system quantities before recording physical quantities." }}</p>
-						<p v-else-if="draft.later_movements">Stock moved after the count date. {{ isBatch ? "Start a recount to establish a new stock balance." : "Review the movements before preparing reconciliation." }}</p>
+						<p v-else-if="draft.later_movements">Stock moved after the count date. {{ isBatch ? (draft.can_recount ? "Start a recount to establish a new stock balance." : "The original count balance is retained.") : "Review the movements before preparing reconciliation." }}</p>
 					</section>
 					<section class="count-card">
 						<h3>{{ isBatch && draft.name ? "Batches counted" : "Items counted" }}</h3>
@@ -62,7 +62,7 @@
 					</section>
 					<section v-if="draft.name && isBatch" class="count-card">
 						<h3>Batch count evidence</h3>
-						<p>Physical quantities can be saved by batch. Approval and stock reconciliation are not available for these counts.</p>
+						<p>{{ canEdit ? "Record physical quantities for each batch." : "This batch count is read-only." }} Approval and stock reconciliation are not available for these counts.</p>
 						<div class="count-buttons"><button v-if="canUseNativeDesk" type="button" class="edge-button" :disabled="busy || dirty" @click="advancedCount">Advanced</button></div>
 					</section>
 					<section v-if="draft.name && (draft.recount || draft.can_recount || draft.can_abandon)" class="count-card">
@@ -127,7 +127,8 @@ export default {
 	},
 	computed: {
 		isBatch() { return (this.draft?.count_basis || this.basis) === "Batch"; },
-		canEdit() { return !!this.draft && (!this.isBatch || this.context.can_capture_batch) && (!this.draft.name ? this.context.can_create : this.draft.can_edit); },
+		canCreate() { return !!this.context.can_create && (!this.isBatch || !!this.context.can_capture_batch); },
+		canEdit() { return !!this.draft && (!this.isBatch || this.context.can_capture_batch) && (!this.draft.name ? this.canCreate : this.draft.can_edit); },
 		canChangeSelection() { return this.canEdit && !this.hasCounts && !this.draft.is_recount && !(this.isBatch && this.draft.name); },
 		dirty() { return !!this.draft && JSON.stringify(editableData(this.draft)) !== this.saved; },
 		hasCounts() { return (this.draft?.items || []).some(row => Number(row.counted)); },
@@ -204,11 +205,11 @@ export default {
 		},
 		installDraft(doc) { this.draft=clone(doc);this.saved=JSON.stringify(editableData(this.draft));this.needsBaseline=!doc.name;this.selectedItem="";this.recountReason=""; },
 		switchBasis() {
-			if(this.busy || this.draft || !this.context.can_capture_batch)return;
+			if(this.busy || this.draft || !this.context.can_view_batch)return;
 			this.basis=this.isBatch?"Item":"Batch";this.filters={...this.filters,count_status:"",reference:""};
 			this.register={rows:[],page:1};return this.loadRegister(1);
 		},
-		newCount() { this.error="";this.installDraft({count_basis:this.basis,company:this.context.company,branch:this.context.branch,warehouse:"",as_at_date:this.context.as_at_date,notes:"",items:[],docstatus:0,can_edit:true}); },
+		newCount() { if(!this.canCreate || this.busy)return;this.error="";this.installDraft({count_basis:this.basis,company:this.context.company,branch:this.context.branch,warehouse:"",as_at_date:this.context.as_at_date,notes:"",items:[],docstatus:0,can_edit:true}); },
 		async openCount(name) {
 			if(this.busy)return;this.busy=true;this.error="";
 			try {this.installDraft(await call(API+(this.isBatch?"get_batch_count":"get_count"),{name}));} catch(error){this.error=this.message(error,"Unable to open the count.");}
