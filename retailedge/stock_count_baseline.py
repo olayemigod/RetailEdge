@@ -86,7 +86,7 @@ def _prepare_scope(company, branch, warehouse, as_at_date, item_codes, frozen_cu
 	return company, branch, warehouse, cutoff, codes, ledger_fields
 
 
-def _read_items(codes, *, batch_only=False):
+def _read_items(codes, *, batch_only=False, serial_only=False):
 	# Validate every selected identity before fetching any native balances.
 	user = frappe.session.user
 	item_fields = set(get_permitted_fields("Item", user=user, permission_type="read"))
@@ -104,6 +104,9 @@ def _read_items(codes, *, batch_only=False):
 		if batch_only:
 			if not cint(item.get("has_batch_no")) or cint(item.get("has_serial_no")):
 				frappe.throw(_("Item {0} is not a batch-only stock item.").format(code))
+		elif serial_only:
+			if not cint(item.get("has_serial_no")):
+				frappe.throw(_("Item {0} does not require a serial count.").format(code))
 		elif cint(item.get("has_batch_no")) or cint(item.get("has_serial_no")):
 			frappe.throw(_("Item {0} requires a serial or batch count.").format(code))
 		items.append({"item_code": code, "item_name": item.get("item_name") or code, "stock_uom": item["stock_uom"]})
