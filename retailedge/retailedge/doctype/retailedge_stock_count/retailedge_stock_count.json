@@ -4,7 +4,7 @@
  "module": "RetailEdge",
  "owner": "Administrator",
  "creation": "2026-12-26 00:00:00.000000",
- "modified": "2026-12-27 19:00:00.000000",
+ "modified": "2026-12-28 10:30:00.000000",
  "engine": "InnoDB",
  "field_order": [
   "company",
@@ -201,26 +201,6 @@
   },
   {
    "role": "RetailEdgeAuditor",
-   "read": 1
-  },
-  {
-   "role": "Stock User",
-   "permlevel": 1,
-   "read": 1
-  },
-  {
-   "role": "Stock Manager",
-   "permlevel": 1,
-   "read": 1
-  },
-  {
-   "role": "System Manager",
-   "permlevel": 1,
-   "read": 1
-  },
-  {
-   "role": "RetailEdgeAuditor",
-   "permlevel": 1,
    "read": 1
   }
  ],

@@ -170,6 +170,11 @@ def get_child_permission_query_conditions(user=None, doctype=None):
 
 
 def reject_count_share(doc, method=None):
+	if doc.get("share_doctype") == "Version" and doc.get("share_name"):
+		from retailedge.stock_count_versions import COUNT_VERSION_TYPES
+
+		if frappe.db.get_value("Version", doc.share_name, "ref_doctype") in COUNT_VERSION_TYPES:
+			frappe.throw(_("Stock Count history cannot be shared separately from its Stock Count."))
 	if doc.get("share_doctype") == "File" and doc.get("share_name"):
 		from retailedge.stock_count_attachments import is_count_file
 
