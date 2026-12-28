@@ -60,3 +60,21 @@ class TestBatchReadAccess(unittest.TestCase):
 			self.assertIn("JSON_VALID", query.call_args.args[0])
 			self.assertIn("ledger_fingerprint", query.call_args.args[0])
 			self.assertEqual(sum(call.kwargs["doc"] == "B1" for call in native.call_args_list), 1)
+
+
+	def test_capture_context_is_exact_and_resets_on_exception(self):
+		user = "batch-reader@example.invalid"
+		doc = frappe._dict(name="SC-1", is_new=lambda: False)
+		with (
+			patch.dict(frappe.local.session, {"user": user}),
+			patch.object(access, "can_capture_batch_counts", return_value=True),
+		):
+			self.assertFalse(access.capture_context_matches(doc, user, "write"))
+			with self.assertRaises(RuntimeError):
+				with access.batch_capture_context("SC-1"):
+					self.assertTrue(access.capture_context_matches(doc, user, "write"))
+					self.assertFalse(access.capture_context_matches(doc, "other@example.invalid", "write"))
+					self.assertFalse(access.capture_context_matches(frappe._dict(name="SC-2"), user, "write"))
+					self.assertFalse(access.capture_context_matches(doc, user, "submit"))
+					raise RuntimeError("fixture")
+			self.assertFalse(access.capture_context_matches(doc, user, "write"))

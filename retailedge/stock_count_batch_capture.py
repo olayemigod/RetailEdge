@@ -1,7 +1,4 @@
-"""Default-off, administrator-only persistence of batch quantity evidence.
-
-No ordinary workspace, approval, valuation, recount or stock posting is enabled.
-"""
+"""Native batch quantity evidence persistence; no approval or stock posting."""
 
 from __future__ import annotations
 
@@ -21,8 +18,22 @@ def batch_capture_enabled():
 
 
 def require_batch_capture(doc):
-	if frappe.session.user != "Administrator" or not batch_capture_enabled():
+	from retailedge.stock_count_access import COUNT
+	from retailedge.stock_count_batch_access import capture_context_matches
+
+	user = frappe.session.user
+	if not batch_capture_enabled():
 		frappe.throw(_("Batch Stock Count capture is not enabled for this user."), frappe.PermissionError)
+	if user != "Administrator":
+		ptype = "create" if doc.is_new() else "write"
+		if (
+			not capture_context_matches(doc, user, ptype)
+			or not frappe.has_permission(COUNT, ptype, doc=doc, ignore_share_permissions=True)
+		):
+			frappe.throw(_("Record batch quantities through the Stock Count workspace."), frappe.PermissionError)
+		previous = doc.get_doc_before_save()
+		if (doc.get("evidence") or "") != ((previous.get("evidence") if previous else None) or ""):
+			frappe.throw(_("The attached count sheet cannot be changed here."), frappe.PermissionError)
 	if cint(doc.docstatus):
 		frappe.throw(_("Batch Stock Count approval is not enabled."))
 

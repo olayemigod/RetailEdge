@@ -368,6 +368,7 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 				finally:
 					frappe.set_user("Administrator")
 				self._assert_operational_batch_read(sheet, quantities, values_copy)
+				self._assert_operational_batch_capture(sheet, values_copy)
 			with patch("retailedge.stock_count_batch_capture.batch_capture_enabled", return_value=False):
 				with self.assertRaises(frappe.PermissionError):
 					frappe.get_doc(COUNT, sheet.name).save()
@@ -533,6 +534,84 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 			finally:
 				frappe.set_user("Administrator")
 				frappe.db.delete("Version", {"name": version.name})
+
+
+	def _assert_operational_batch_capture(self, original, values):
+		from frappe.client import get as native_get, insert as native_insert, save as native_save, set_value
+		from frappe.desk.form.load import run_onload
+		from retailedge import stock_count_batch_access as batch_access
+
+		item = original.items[0].item_code
+		initial = {key: values[key] for key in ("company", "branch", "warehouse", "as_at_date")}
+		initial.update({"count_basis": "Batch", "items": [{"item_code": item}]})
+		with (
+			patch.object(batch_access, "batch_read_enabled", return_value=True),
+			patch.object(batch_access, "batch_write_enabled", return_value=True),
+			patch("retailedge.stock_count_access.should_hide_cost_price", return_value=True),
+		):
+			frappe.set_user(self.batch_reader)
+			try:
+				self.assertTrue(batch_access.can_capture_batch_counts(self.batch_reader))
+				self.assertTrue(workspace.get_context()["can_capture_batch"])
+				self.assertIn(item, [row["value"] for row in workspace.search_options(
+					"item", txt=item, company=COMPANY, branch=self.branch, count_basis="Batch")])
+				with self.assertRaises(frappe.PermissionError):
+					native_insert({"doctype": COUNT, **initial})
+				sheet = workspace.save_batch_count(initial)
+				self.assertTrue(sheet["can_edit"])
+				self.assertFalse(sheet["can_approve"])
+				self.assertFalse(sheet["can_recount"])
+				self.assertFalse(sheet["can_abandon"])
+				self.assertEqual(sheet["items_counted"], 0)
+				self.assertEqual({row["batch_no"] for row in sheet["items"]}, {row.batch_no for row in original.items})
+				name, modified = sheet["name"], str(sheet["modified"])
+				physical = {**initial, "items": [
+					{**row, "counted": 1, "physical_qty": 0, "reason": "QA zero count",
+						"system_qty": 999, "counted_by": "Administrator"}
+					for row in sheet["items"]
+				]}
+				with self.assertRaises(frappe.TimestampMismatchError):
+					workspace.save_batch_count(physical, name, "stale")
+				with self.assertRaises(frappe.ValidationError):
+					workspace.save_batch_count({**physical, "items": physical["items"][:-1]}, name, modified)
+				with patch("retailedge.stock_count_access._scope_locations", return_value={}):
+					with self.assertRaises(frappe.PermissionError):
+						workspace.save_batch_count(physical, name, modified)
+					with self.assertRaises(frappe.PermissionError):
+						workspace.save_batch_count(initial)
+				saved = workspace.save_batch_count(physical, name, modified)
+				self.assertEqual(saved["items_counted"], len(sheet["items"]))
+				self.assertTrue(all(row["counted"] and row["physical_qty"] == 0
+					and row["counted_by"] == self.batch_reader and row["counted_on"] for row in saved["items"]))
+				self.assertEqual({row["batch_no"]: row["system_qty"] for row in saved["items"]},
+					{row["batch_no"]: row["system_qty"] for row in sheet["items"]})
+				self.assertNotIn("ledger_fingerprint", saved)
+				self.assertNotIn("evidence_sha256", saved)
+				self.assertNotIn("valuation", saved)
+				native = frappe.get_doc(COUNT, name)
+				self.assertTrue(native.ledger_fingerprint)
+				self.assertFalse(frappe.has_permission(COUNT, "write", doc=native, ignore_share_permissions=True))
+				run_onload(native)
+				self.assertFalse(native.get_onload("batch_count_editable"))
+				self.assertIsNone(native_get(COUNT, name).get("ledger_fingerprint"))
+				for action in (
+					lambda: native_save(native.as_dict()),
+					lambda: set_value(COUNT, name, "notes", "Bypass"),
+					lambda: set_value("RetailEdge Stock Count Item", native.items[0].name, "physical_qty", 9),
+					lambda: workspace.start_batch_recount(name, str(saved["modified"]), "Denied"),
+					lambda: workspace.abandon_batch_count(name, str(saved["modified"]), "Denied"),
+					lambda: workspace.approve_count(name, str(saved["modified"])),
+				):
+					with self.assertRaises(frappe.PermissionError):
+						action()
+				with patch.object(batch_access, "batch_write_enabled", return_value=False):
+					self.assertFalse(workspace.get_batch_count(name)["can_edit"])
+					with self.assertRaises(frappe.PermissionError):
+						workspace.save_batch_count(physical, name, str(saved["modified"]))
+				self.assertFalse(frappe.db.exists(service.HANDOFF, {"stock_count": name}))
+				self.assertFalse(frappe.db.exists(COUNT_VALUATION, {"stock_count": name}))
+			finally:
+				frappe.set_user("Administrator")
 
 	def test_balanced_count_retains_valuation_and_no_reconciliation(self):
 		count = self._count_and_approve(5)

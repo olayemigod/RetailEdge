@@ -64,6 +64,7 @@
 						<h3>Batch count evidence</h3>
 						<p>{{ canEdit ? "Record physical quantities for each batch." : "This batch count is read-only." }} Approval and stock reconciliation are not available for these counts.</p>
 						<div class="count-buttons"><button v-if="canUseNativeDesk" type="button" class="edge-button" :disabled="busy || dirty" @click="advancedCount">Advanced</button></div>
+						<p v-if="canUseNativeDesk && canEdit && !draft.can_recount">Use this page to save physical quantities. The Advanced view is read-only.</p>
 					</section>
 					<section v-if="draft.name && (draft.recount || draft.can_recount || draft.can_abandon)" class="count-card">
 						<h3>{{ draft.recount ? "Count history" : "Recount or abandon" }}</h3>

@@ -114,15 +114,34 @@ def has_permission(doc, ptype=None, user=None, debug=False):
 	if user == "Administrator":
 		return True
 	if count_basis(doc) == BATCH_BASIS:
-		from retailedge.stock_count_batch_access import can_read_batch_counts, readable_batch_names
+		from retailedge.stock_count_batch_access import (
+			can_read_batch_counts, capture_context_matches, readable_batch_names,
+		)
 
-		if ptype not in (None, "read", "select") or not can_read_batch_counts(user):
+		if ptype in ("create", "write"):
+			if not capture_context_matches(doc, user, ptype) or cint(doc.docstatus):
+				return False
+		elif ptype not in (None, "read", "select") or not can_read_batch_counts(user):
 			return False
-		if not doc.get("name") or not doc.get("company") or not doc.get("branch") or not doc.get("warehouse"):
+		if not doc.get("company") or not doc.get("branch") or not doc.get("warehouse"):
 			return False
 		if doc.warehouse not in _scope_locations(doc.company, user).get(doc.branch, set()):
 			return False
-		return bool(readable_batch_names(user, f"`tab{COUNT}`.`name` = {frappe.db.escape(doc.name)}"))
+		if ptype == "create":
+			return True
+		if not doc.get("name"):
+			return False
+		if ptype == "write":
+			from retailedge.stock_count_recount import get_recount
+
+			if get_recount(doc.name):
+				return False
+		table = f"`tab{COUNT}`"
+		scope = " AND ".join(
+			f"{table}.`{field}` = {frappe.db.escape(str(doc.get(field)))}"
+			for field in ("name", "company", "branch", "warehouse")
+		)
+		return bool(readable_batch_names(user, scope))
 	if not is_item_count(doc):
 		return False
 	if ptype == "submit" and not can_view_valuation(user):

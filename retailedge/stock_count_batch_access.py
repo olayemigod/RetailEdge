@@ -1,6 +1,9 @@
-"""Read-only access to saved batch quantity evidence; no permission grants."""
+"""Scoped batch quantity evidence permissions; no native role grants."""
 
 from __future__ import annotations
+
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 import frappe
 from frappe.model import get_permitted_fields
@@ -55,6 +58,66 @@ def can_read_batch_counts(user):
 	# A legacy explicit share may bypass a native controller's denial. Never
 	# widen access on a site carrying such shares; no legacy share is deleted.
 	return not frappe.db.exists("DocShare", {"share_doctype": ["in", [COUNT, COUNT_ITEM]]})
+
+
+# Native generic save/insert can serialize generated fields without applying
+# read masks. Only the governed quantity endpoint may grant contextual write.
+_BATCH_CAPTURE = ContextVar("retailedge_batch_capture", default=None)
+
+
+def batch_write_enabled():
+	return bool(cint(frappe.conf.get("retailedge_stock_count_batch_write_enabled", 0)))
+
+
+def can_capture_batch_counts(user):
+	if not can_read_batch_counts(user):
+		return False
+	if user == "Administrator":
+		return True
+	if not batch_write_enabled():
+		return False
+	if not any(frappe.has_permission(COUNT, action, user=user, ignore_share_permissions=True)
+		for action in ("create", "write")):
+		return False
+	return (
+		{"company", "branch", "warehouse", "as_at_date", "notes", "items"}.issubset(
+			get_permitted_fields(COUNT, user=user, permission_type="write")
+		)
+		and {"item_code", "counted", "physical_qty", "reason"}.issubset(
+			get_permitted_fields(COUNT_ITEM, parenttype=COUNT, user=user, permission_type="write")
+		)
+	)
+
+
+@contextmanager
+def batch_capture_context(name=""):
+	"""Internal server context for exactly one native create or existing count."""
+	token = _BATCH_CAPTURE.set((frappe.session.user, name or ""))
+	try:
+		yield
+	finally:
+		_BATCH_CAPTURE.reset(token)
+
+
+def capture_context_matches(doc, user, ptype):
+	if user != frappe.session.user or not can_capture_batch_counts(user):
+		return False
+	if ptype == "create":
+		return (
+			_BATCH_CAPTURE.get() == (user, "") and doc.is_new()
+			and not (doc.get("name") and frappe.db.exists(COUNT, doc.name))
+		)
+	return (
+		ptype == "write" and bool(doc.get("name"))
+		and _BATCH_CAPTURE.get() == (user, doc.name)
+	)
+
+
+def can_edit_batch_count(doc):
+	if not can_capture_batch_counts(frappe.session.user):
+		return False
+	with batch_capture_context(doc.name):
+		return bool(frappe.has_permission(COUNT, "write", doc=doc, ignore_share_permissions=True))
 
 
 def readable_batch_names(user, scope_condition):

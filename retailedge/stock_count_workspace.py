@@ -15,7 +15,7 @@ from retailedge.guided_entry_context import (
 )
 from retailedge.operating_context import get_operating_context
 from retailedge.stock_count_access import BATCH_BASIS, COUNT, COUNT_VALUATION, ITEM_BASIS, _scope_locations, can_access, can_view_valuation, count_basis, is_item_count
-from retailedge import stock_count_batch_capture
+from retailedge.stock_count_batch_access import batch_capture_context, can_capture_batch_counts, can_edit_batch_count
 from retailedge.stock_count_baseline import read_count_baseline, resolve_count_cutoff
 from retailedge.stock_count_movement_guard import assert_unchanged, read_ledger_guard
 from retailedge.stock_count_reconciliation import HANDOFF, NATIVE, posting_enabled
@@ -51,7 +51,7 @@ def _permission(ptype, doc=None):
 
 
 def _batch_capture_available():
-	return frappe.session.user == "Administrator" and stock_count_batch_capture.batch_capture_enabled()
+	return can_capture_batch_counts(frappe.session.user)
 
 
 def _batch_workspace_available():
@@ -433,7 +433,7 @@ def _batch_detail(doc):
 	result.update({
 		"count_basis": BATCH_BASIS,
 		"action_status": _closure_status(closure) if closure else doc.count_status,
-		"can_edit": not closure and _permission("write", doc), "quantity_differences": _quantity_summary(doc),
+		"can_edit": not closure and can_edit_batch_count(doc), "quantity_differences": _quantity_summary(doc),
 		"recount": _recount_summary(closure, basis=BATCH_BASIS), "is_recount": is_replacement(doc.name),
 		"can_recount": can_start_recount(doc, basis=BATCH_BASIS),
 		"can_abandon": can_close_count(doc, basis=BATCH_BASIS),
@@ -452,6 +452,13 @@ def save_batch_count(values, name: str = "", modified: str = ""):
 	_require_access()
 	_require_basis(BATCH_BASIS)
 	_require_batch_write()
+	if not isinstance(name, str):
+		frappe.throw(_("Select a valid Stock Count."))
+	with batch_capture_context(name):
+		return _save_batch_count(values, name, modified)
+
+
+def _save_batch_count(values, name, modified):
 	values = _object(values)
 	if values.get("count_basis") not in (None, BATCH_BASIS):
 		frappe.throw(_("The Stock Count basis cannot be changed."))
@@ -571,6 +578,8 @@ def abandon_saved_count(name: str, modified: str, reason: str):
 def start_batch_recount(name: str, modified: str, reason: str):
 	_require_access()
 	_require_basis(BATCH_BASIS)
+	if frappe.session.user != "Administrator":
+		frappe.throw(_("You cannot close this batch count."), frappe.PermissionError)
 	_require_batch_write()
 	doc = _load(name, lock=True, basis=BATCH_BASIS)
 	_assert_revision(doc, modified)
@@ -581,6 +590,8 @@ def start_batch_recount(name: str, modified: str, reason: str):
 def abandon_batch_count(name: str, modified: str, reason: str):
 	_require_access()
 	_require_basis(BATCH_BASIS)
+	if frappe.session.user != "Administrator":
+		frappe.throw(_("You cannot close this batch count."), frappe.PermissionError)
 	_require_batch_write()
 	doc = _load(name, lock=True, basis=BATCH_BASIS)
 	_assert_revision(doc, modified)
