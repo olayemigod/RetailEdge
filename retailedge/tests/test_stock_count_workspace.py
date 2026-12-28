@@ -107,10 +107,18 @@ class TestStockCountWorkspace(unittest.TestCase):
 		self.assertNotIn('type="datetime-local"', source)
 		self.assertIn("unitDifferences(row.quantity_differences", source)
 		for token in ("context.can_capture_batch", "get_batch_count", "save_batch_count", "Batch Count Register",
-			"rowKey(item)", "wasCounted(item)", "Batches with Differences", "draft.name && !isBatch",
+			"rowKey(item)", "wasCounted(item)", "Batches with Differences", "draft.name && !isTracked",
 			"start_batch_recount", "abandon_batch_count", "Count history"):
 			self.assertIn(token, source)
 
+
+	def test_serial_workspace_uses_explicit_presence_and_separate_review(self):
+		source = (Path(__file__).resolve().parents[1] / "public/js/stock_count/StockCount.vue").read_text()
+		for token in ("context.can_capture_serial", "Serial Count Register", "save_serial_count",
+			"get_serial_count", "start_serial_recount", "abandon_serial_count",
+			"setPresence(item,1)", "setPresence(item,0)", "aria-pressed",
+			"approve_serial_count", "preview_serial_valuation"):
+			self.assertIn(token, source)
 
 	def test_batch_closure_gate_checked_before_loading_parent(self):
 		with (

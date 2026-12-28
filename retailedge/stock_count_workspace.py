@@ -6,7 +6,7 @@ from decimal import Decimal
 
 import frappe
 from frappe import _
-from frappe.utils import cint, nowdate
+from frappe.utils import cint, get_datetime, nowdate
 
 from retailedge.guided_entry_context import (
 	get_guided_branch_search_filters,
@@ -696,6 +696,11 @@ def _serial_detail(doc):
 	result = {key: doc.get(key) for key in REGISTER_FIELDS + ("notes", "later_movements", "approved_by", "approved_on")}
 	result["items"] = [{key: row.get(key) for key in ROW_OUTPUTS + ("serial_no", "batch_no")}
 		for row in doc.get("items") or []]
+	# The native document can contain ISO strings immediately after save
+	# and datetime objects after reload. Preserve the identical public
+	# evidence representation, including all microseconds, in both paths.
+	for row in result["items"]:
+		row["counted_on"] = get_datetime(row["counted_on"]).isoformat() if row["counted_on"] else None
 	result.update({
 		"count_basis": SERIAL_BASIS, "action_status": _closure_status(closure) if closure else doc.count_status,
 		"quantity_differences": _quantity_summary(doc), "can_edit": editable,
