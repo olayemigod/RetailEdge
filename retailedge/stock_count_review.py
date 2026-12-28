@@ -10,7 +10,7 @@ from retailedge.stock_count_access import COUNT, can_view_valuation, count_basis
 
 _HEADER_INPUTS = ("company", "branch", "warehouse", "as_at_date", "notes", "evidence", "evidence_sha256", "currency")
 _ROW_INPUTS = (
-	"name", "item_code", "batch_no", "item_name", "stock_uom", "counted", "reason", "counted_by", "counted_on",
+	"name", "item_code", "batch_no", "serial_no", "item_name", "stock_uom", "counted", "reason", "counted_by", "counted_on",
 )
 
 

@@ -22,6 +22,7 @@ COUNT_ITEM = "RetailEdge Stock Count Item"
 COUNT_VALUATION = "RetailEdge Stock Count Valuation"
 ITEM_BASIS = "Item"
 BATCH_BASIS = "Batch"
+SERIAL_BASIS = "Serial"
 ACCESS_ROLES = frozenset({"Stock User", "Stock Manager", "System Manager", "RetailEdgeAuditor"})
 # Parent list permissions do not enforce every child Link restriction. Until
 # item-restricted list/detail parity is qualified, deny those personas.
@@ -143,6 +144,35 @@ def has_permission(doc, ptype=None, user=None, debug=False):
 			for field in ("name", "company", "branch", "warehouse")
 		)
 		return bool(readable_batch_names(user, scope))
+	if count_basis(doc) == SERIAL_BASIS:
+		from retailedge.stock_count_serial_access import (
+			can_read_serial_counts, capture_context_matches, readable_serial_names,
+		)
+
+		if ptype in ("create", "write"):
+			if not capture_context_matches(doc, user, ptype) or cint(doc.docstatus):
+				return False
+		elif ptype not in (None, "read", "select") or not can_read_serial_counts(user):
+			return False
+		if not doc.get("company") or not doc.get("branch") or not doc.get("warehouse"):
+			return False
+		if doc.warehouse not in _scope_locations(doc.company, user).get(doc.branch, set()):
+			return False
+		if ptype == "create":
+			return True
+		if not doc.get("name"):
+			return False
+		if ptype == "write":
+			from retailedge.stock_count_recount import get_recount
+
+			if get_recount(doc.name):
+				return False
+		table = f"`tab{COUNT}`"
+		scope = " AND ".join(
+			f"{table}.`{field}` = {frappe.db.escape(str(doc.get(field)))}"
+			for field in ("name", "company", "branch", "warehouse")
+		)
+		return bool(readable_serial_names(user, scope))
 	if not is_item_count(doc):
 		return False
 	if ptype == "submit" and not can_view_valuation(user):
@@ -197,6 +227,13 @@ def get_permission_query_conditions(user=None, doctype=None):
 		if names:
 			selected = ", ".join(frappe.db.escape(name) for name in names)
 			ordinary = f"({ordinary}) OR ({table}.`count_basis` = 'Batch' AND {table}.`name` IN ({selected}))"
+	from retailedge.stock_count_serial_access import can_read_serial_counts, readable_serial_names
+
+	if can_read_serial_counts(user):
+		names = readable_serial_names(user, scope)
+		if names:
+			selected = ", ".join(frappe.db.escape(name) for name in names)
+			ordinary = f"({ordinary}) OR ({table}.`count_basis` = 'Serial' AND {table}.`name` IN ({selected}))"
 	return f"{scope} AND ({ordinary})"
 
 

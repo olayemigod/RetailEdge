@@ -5,9 +5,11 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, now_datetime
 
-from retailedge.stock_count_access import BATCH_BASIS, COUNT, ITEM_BASIS, can_access, can_view_valuation, count_basis
+from retailedge.stock_count_access import BATCH_BASIS, COUNT, ITEM_BASIS, SERIAL_BASIS, can_access, can_view_valuation, count_basis
 from retailedge.stock_count_batch_capture import apply_batch_capture, batch_capture_enabled, require_batch_capture
 from retailedge.stock_count_attachments import apply_evidence_digest
+from retailedge.stock_count_serial_capture import apply_serial_capture, require_serial_capture
+from retailedge.stock_count_serial_access import serial_capture_enabled
 from retailedge.stock_count_baseline import read_count_baseline
 from retailedge.stock_count_evidence import apply_draft_evidence
 from retailedge.stock_count_movement_guard import assert_unchanged, read_ledger_guard
@@ -18,10 +20,11 @@ from retailedge.stock_count_valuation import COUNT_VALUATION, calculate_valuatio
 
 class RetailEdgeStockCount(Document):
 	def onload(self):
-		if count_basis(self) == BATCH_BASIS:
+		if count_basis(self) in (BATCH_BASIS, SERIAL_BASIS):
 			closure = get_recount(self.name)
 			self.set_onload("batch_count_editable", bool(
-				frappe.session.user == "Administrator" and batch_capture_enabled()
+				frappe.session.user == "Administrator"
+				and (serial_capture_enabled() if count_basis(self) == SERIAL_BASIS else batch_capture_enabled())
 				and not closure and not cint(self.docstatus)
 				and frappe.has_permission(COUNT, "write", doc=self, ignore_share_permissions=True)
 			))
@@ -40,7 +43,7 @@ class RetailEdgeStockCount(Document):
 		if previous and not cint(previous.get("quantity_only")):
 			frappe.throw(_("Record a new Stock Count to preserve the original evidence."))
 		basis = count_basis(self)
-		if basis not in (ITEM_BASIS, BATCH_BASIS) or (previous and count_basis(previous) != basis):
+		if basis not in (ITEM_BASIS, BATCH_BASIS, SERIAL_BASIS) or (previous and count_basis(previous) != basis):
 			frappe.throw(_("The Stock Count basis cannot be changed."))
 		self.count_basis = basis
 		if basis == BATCH_BASIS and cint(self.docstatus) == 1:
@@ -55,7 +58,11 @@ class RetailEdgeStockCount(Document):
 			# rows, scope, evidence and frozen native valuation.
 			apply_evidence_digest(self, previous)
 			return
-		if basis == BATCH_BASIS:
+		if basis != SERIAL_BASIS and any(row.get("serial_no") for row in self.get("items") or []):
+			frappe.throw(_("Serial numbers must be recorded in a Serial Count."))
+		if basis == SERIAL_BASIS:
+			require_serial_capture(self)
+		elif basis == BATCH_BASIS:
 			require_batch_capture(self)
 		elif any(row.get("batch_no") for row in self.get("items") or []):
 			frappe.throw(_("Ordinary Stock Count does not accept batch rows."))
@@ -63,6 +70,9 @@ class RetailEdgeStockCount(Document):
 		self.quantity_only = 1
 		self.approved_by = None
 		self.approved_on = None
+		if basis == SERIAL_BASIS:
+			apply_serial_capture(self, previous)
+			return
 		if basis == BATCH_BASIS:
 			apply_batch_capture(self, previous)
 			return

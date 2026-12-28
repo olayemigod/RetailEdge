@@ -13,7 +13,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt
 
-from retailedge.stock_count_access import COUNT, BATCH_BASIS, count_basis
+from retailedge.stock_count_access import COUNT, BATCH_BASIS, SERIAL_BASIS, count_basis
 from retailedge.stock_count_batch_access import can_review_batch_counts
 from retailedge.stock_count_batch_valuation import calculate_batch_valuation, read_frozen_batch_snapshot
 
@@ -38,7 +38,10 @@ def batch_handoff_context(count_name, native_name):
 
 
 def validate_new_batch_handoff(link):
-	if frappe.db.get_value(COUNT, link.stock_count, "count_basis") != BATCH_BASIS:
+	basis = frappe.db.get_value(COUNT, link.stock_count, "count_basis")
+	if basis == SERIAL_BASIS:
+		frappe.throw(_("Serial Count reconciliation is not available."), frappe.PermissionError)
+	if basis != BATCH_BASIS:
 		return
 	if (
 		_HANDOFF.get() != (frappe.session.user, link.stock_count, link.stock_reconciliation)
