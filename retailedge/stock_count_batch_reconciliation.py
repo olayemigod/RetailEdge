@@ -40,7 +40,10 @@ def batch_handoff_context(count_name, native_name):
 def validate_new_batch_handoff(link):
 	basis = frappe.db.get_value(COUNT, link.stock_count, "count_basis")
 	if basis == SERIAL_BASIS:
-		frappe.throw(_("Serial Count reconciliation is not available."), frappe.PermissionError)
+		from retailedge.stock_count_serial_reconciliation import validate_new_serial_handoff
+
+		validate_new_serial_handoff(link)
+		return
 	if basis != BATCH_BASIS:
 		return
 	if (

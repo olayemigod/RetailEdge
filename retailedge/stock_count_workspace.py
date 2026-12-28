@@ -26,6 +26,7 @@ from retailedge.stock_count_serial_access import (
 	can_submit_serial_count, serial_review_context,
 )
 from retailedge.stock_count_serial_capture import identity
+from retailedge.stock_count_serial_reconciliation import can_prepare_serial_handoff, serial_draft_targets
 from retailedge.stock_count_movement_guard import assert_unchanged, read_ledger_guard
 from retailedge.stock_count_reconciliation import HANDOFF, NATIVE, posting_enabled
 from retailedge.stock_count_batch_reconciliation import can_prepare_batch_handoff
@@ -50,7 +51,7 @@ NATIVE_STATUSES = {0: "Reconciliation Draft", 1: "Reconciled", 2: "Reconciliatio
 UNAVAILABLE_STATUS = "Reconciliation Reference Unavailable"
 STATUSES = BASE_STATUSES + tuple(NATIVE_STATUSES.values()) + (UNAVAILABLE_STATUS, "Recounted", "Abandoned")
 BATCH_STATUSES = STATUSES
-SERIAL_STATUSES = BASE_STATUSES + ("Recounted", "Abandoned")
+SERIAL_STATUSES = STATUSES
 
 
 def _require_access():
@@ -146,6 +147,7 @@ def _reconciliation(name, *, basis=ITEM_BASIS):
 	if (
 		can_view_valuation(frappe.session.user)
 		and (basis != BATCH_BASIS or can_review_batch_counts(frappe.session.user))
+		and (basis != SERIAL_BASIS or can_review_serial_counts(frappe.session.user))
 		and frappe.has_permission(NATIVE, "read", doc=reference, ignore_share_permissions=True)
 	):
 		result["name"] = reference
@@ -353,8 +355,9 @@ def get_register(filters=None, page: int = 1, page_size: int = 25, basis: str = 
 			continue
 		if basis == SERIAL_BASIS:
 			closure = get_recount(doc.name)
+			reconciliation = _reconciliation(doc.name, basis=SERIAL_BASIS)
 			result.append({**row, **_valuation_summary(doc), "count_basis": SERIAL_BASIS, "quantity_differences": _quantity_summary(doc),
-				"action_status": _closure_status(closure) if closure else row.count_status})
+				"action_status": _closure_status(closure) if closure else reconciliation["status"] if reconciliation else row.count_status})
 			continue
 		if basis == BATCH_BASIS:
 			closure = get_recount(doc.name)
@@ -686,10 +689,15 @@ def _serial_detail(doc):
 	if count_basis(doc) != SERIAL_BASIS or cint(doc.docstatus) not in (0, 1) or not _permission("read", doc):
 		frappe.throw(_("You do not have permission to view this serial count."), frappe.PermissionError)
 	closure = get_recount(doc.name)
+	reconciliation = _reconciliation(doc.name, basis=SERIAL_BASIS)
 	editable = not closure and can_edit_serial_count(doc)
 	show_costs = can_review_serial_counts(frappe.session.user)
 	valuation = get_approved_valuation(doc.name) if cint(doc.docstatus) == 1 and show_costs else None
 	can_approve = not closure and _can_approve(doc)
+	can_prepare = bool(not closure and not reconciliation and valuation
+		and can_prepare_serial_handoff(frappe.session.user)
+		and serial_draft_targets(doc, valuation)
+		and frappe.has_permission(NATIVE, "create", ignore_share_permissions=True))
 	can_recount = can_start_recount(doc, basis=SERIAL_BASIS)
 	can_abandon = can_close_count(doc, basis=SERIAL_BASIS)
 	doc.apply_fieldlevel_read_permissions()
@@ -702,12 +710,13 @@ def _serial_detail(doc):
 	for row in result["items"]:
 		row["counted_on"] = get_datetime(row["counted_on"]).isoformat() if row["counted_on"] else None
 	result.update({
-		"count_basis": SERIAL_BASIS, "action_status": _closure_status(closure) if closure else doc.count_status,
+		"count_basis": SERIAL_BASIS, "action_status": _closure_status(closure) if closure else reconciliation["status"] if reconciliation else doc.count_status,
 		"quantity_differences": _quantity_summary(doc), "can_edit": editable,
 		"native_editable": bool(editable and frappe.session.user == "Administrator"),
 		"recount": _recount_summary(closure, basis=SERIAL_BASIS), "is_recount": is_replacement(doc.name),
 		"can_recount": can_recount, "can_abandon": can_abandon,
-		"can_approve": can_approve, "can_prepare_reconciliation": False,
+		"can_approve": can_approve, "can_prepare_reconciliation": can_prepare,
+		"reconciliation": reconciliation,
 	})
 	if show_costs:
 		result["valuation"] = valuation

@@ -6,7 +6,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, getdate, get_time, now_datetime
 
-from retailedge.stock_count_access import BATCH_BASIS, COUNT, can_view_valuation, count_basis, is_item_count
+from retailedge.stock_count_access import BATCH_BASIS, COUNT, SERIAL_BASIS, can_view_valuation, count_basis, is_item_count
 from retailedge.stock_count_batch_reconciliation import (
 	approved_batch_rows, assert_native_batch_payload, batch_handoff_context,
 	can_prepare_batch_handoff, verify_current_batch_evidence,
@@ -15,6 +15,10 @@ from retailedge.stock_count_batch_posting import (
 	after_post, after_reverse, batch_posting_enabled, before_post, before_reverse,
 )
 from retailedge.stock_count_baseline import read_count_baseline
+from retailedge.stock_count_serial_reconciliation import (
+	approved_serial_rows, assert_native_serial_payload, can_prepare_serial_handoff,
+	serial_handoff_context, verify_current_serial_evidence,
+)
 from retailedge.stock_count_movement_guard import assert_unchanged, lock_ledger_ranges, read_ledger_guard
 from retailedge.stock_count_valuation import get_approved_valuation
 from retailedge.stock_count_recount import assert_not_superseded
@@ -40,7 +44,10 @@ def _load_count(name, *, lock=False):
 		doc = frappe.get_doc(COUNT, name, for_update=True)
 		if not frappe.has_permission(COUNT, "read", doc=doc, ignore_share_permissions=True):
 			frappe.throw(_("You do not have permission to view this Stock Count."), frappe.PermissionError)
-	if not is_item_count(doc):
+	if count_basis(doc) == SERIAL_BASIS:
+		if not can_prepare_serial_handoff(frappe.session.user):
+			frappe.throw(_("Serial Count reconciliation is not available."), frappe.PermissionError)
+	elif not is_item_count(doc):
 		if count_basis(doc) != BATCH_BASIS or not can_prepare_batch_handoff(frappe.session.user):
 			frappe.throw(_("Batch Stock Count reconciliation is not enabled."), frappe.PermissionError)
 	assert_not_superseded(doc.name, lock=lock)
@@ -48,6 +55,8 @@ def _load_count(name, *, lock=False):
 
 
 def _approved_rows(count, valuation):
+	if count_basis(count) == SERIAL_BASIS:
+		return approved_serial_rows(count, valuation)
 	if count_basis(count) == BATCH_BASIS:
 		return approved_batch_rows(count, valuation)
 	if cint(count.docstatus) != 1 or count.count_status != "Awaiting Reconciliation":
@@ -140,7 +149,10 @@ def create_reconciliation_draft(stock_count: str) -> dict:
 	valuation = get_approved_valuation(count.name)
 	expected = _approved_rows(count, valuation)
 	batch = count_basis(count) == BATCH_BASIS
-	if batch:
+	serial = count_basis(count) == SERIAL_BASIS
+	if serial:
+		verify_current_serial_evidence(count, valuation)
+	elif batch:
 		verify_current_batch_evidence(count, valuation)
 	else:
 		_verify_current_evidence(count)
@@ -157,13 +169,18 @@ def create_reconciliation_draft(stock_count: str) -> dict:
 	doc.posting_time = now.time()
 	for row in expected:
 		fields = ("item_code", "warehouse", "qty", "valuation_rate")
-		if batch:
+		if serial:
+			fields += ("serial_no", "use_serial_batch_fields")
+		elif batch:
 			fields += ("batch_no", "use_serial_batch_fields")
 		doc.append("items", {key: row[key] for key in fields})
 	# Native permissions, stock validation, account defaults and reservation
 	# governance are not overridden. Both inserts share the request transaction.
 	doc.insert()
-	if batch:
+	if serial:
+		assert_native_serial_payload(doc, count, expected, valuation)
+		verify_current_serial_evidence(count, valuation)
+	elif batch:
 		assert_native_batch_payload(doc, count, expected, valuation)
 		verify_current_batch_evidence(count, valuation)
 	else:
@@ -175,7 +192,10 @@ def create_reconciliation_draft(stock_count: str) -> dict:
 		"posting_date": doc.posting_date, "posting_time": doc.posting_time,
 		"created_by": frappe.session.user,
 	})
-	if batch:
+	if serial:
+		with serial_handoff_context(count.name, doc.name):
+			link.insert(ignore_permissions=True)
+	elif batch:
 		with batch_handoff_context(count.name, doc.name):
 			link.insert(ignore_permissions=True)
 	else:
@@ -206,6 +226,12 @@ def validate_linked_reconciliation(doc, method=None, *, lock=False):
 		or get_time(doc.posting_time) != get_time(link.posting_time)
 	):
 		frappe.throw(_("The reconciliation posting date and time must remain as recorded."))
+	if count_basis(count) == SERIAL_BASIS:
+		if lock:
+			frappe.throw(_("Serial Count reconciliation is awaiting posting authorization."))
+		assert_native_serial_payload(doc, count, expected, valuation)
+		verify_current_serial_evidence(count, valuation)
+		return
 	if count_basis(count) == BATCH_BASIS:
 		if lock:
 			if not posting_enabled() or not batch_posting_enabled():
@@ -226,6 +252,8 @@ def before_submit_linked_reconciliation(doc, method=None):
 	link = _linked_count(doc)
 	if not link:
 		return
+	if frappe.db.get_value(COUNT, link.stock_count, "count_basis") == SERIAL_BASIS:
+		frappe.throw(_("Serial Count reconciliation is awaiting posting authorization."))
 	if frappe.db.get_value(COUNT, link.stock_count, "count_basis") == BATCH_BASIS and not batch_posting_enabled():
 		frappe.throw(_("Batch Stock Count reconciliation is pending posting authorization."))
 	if not posting_enabled():
@@ -245,6 +273,8 @@ def before_cancel_linked_reconciliation(doc, method=None):
 	link = _linked_count(doc)
 	if not link:
 		return
+	if frappe.db.get_value(COUNT, link.stock_count, "count_basis") == SERIAL_BASIS:
+		frappe.throw(_("Serial Count reconciliation is awaiting posting authorization."))
 	if frappe.db.get_value(COUNT, link.stock_count, "count_basis") == BATCH_BASIS and not batch_posting_enabled():
 		frappe.throw(_("Batch Stock Count reconciliation is pending posting authorization."))
 	if not posting_enabled():
