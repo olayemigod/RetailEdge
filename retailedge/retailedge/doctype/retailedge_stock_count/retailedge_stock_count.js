@@ -1,9 +1,11 @@
 // Show the batch identity on the corresponding native Advanced form only.
 frappe.ui.form.on("RetailEdge Stock Count", {
 	refresh(frm) {
-		const batch = frm.doc.count_basis === "Batch";
-		frm.fields_dict.items.grid.toggle_display("batch_no", batch);
-		if (!batch) return;
+		const serial = frm.doc.count_basis === "Serial";
+		const tracked = serial || frm.doc.count_basis === "Batch";
+		frm.fields_dict.items.grid.toggle_display("batch_no", tracked);
+		frm.fields_dict.items.grid.toggle_display("serial_no", serial);
+		if (!tracked) return;
 		// Native submit is unavailable for batch quantity drafts. The
 		// controller remains authoritative even if a client alters this UI.
 		frm.perm = frm.perm.map(permission => ({...permission, submit: 0, cancel: 0, amend: 0}));

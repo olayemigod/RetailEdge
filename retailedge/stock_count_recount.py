@@ -8,7 +8,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, nowdate
 
-from retailedge.stock_count_access import BATCH_BASIS, COUNT, ITEM_BASIS, can_view_valuation, count_basis
+from retailedge.stock_count_access import BATCH_BASIS, COUNT, ITEM_BASIS, SERIAL_BASIS, can_view_valuation, count_basis
 
 RECOUNT = "RetailEdge Stock Count Recount"
 HANDOFF = "RetailEdge Stock Count Handoff"
@@ -38,9 +38,25 @@ def batch_closure_available():
 	)
 
 
+def serial_closure_available():
+	from retailedge.stock_count_serial_access import can_capture_serial_counts
+
+	user = frappe.session.user
+	return bool(can_capture_serial_counts(user) and (
+		user == "Administrator" or (
+			cint(frappe.conf.get("retailedge_stock_count_serial_closure_enabled", 0))
+			and frappe.has_permission(COUNT, "write", user=user, ignore_share_permissions=True)
+		)
+	))
+
+
+def _tracked_closure_available(basis):
+	return batch_closure_available() if basis == BATCH_BASIS else serial_closure_available() if basis == SERIAL_BASIS else False
+
+
 def _basis_allowed(doc, basis):
 	return count_basis(doc) == basis and (
-		basis == ITEM_BASIS or (basis == BATCH_BASIS and batch_closure_available())
+		basis == ITEM_BASIS or (basis in (BATCH_BASIS, SERIAL_BASIS) and _tracked_closure_available(basis))
 	)
 
 
@@ -53,15 +69,15 @@ def validate_new_closure(link):
 	"""Prevent direct or cross-basis native inserts involving batch evidence."""
 	original = frappe.db.get_value(COUNT, link.stock_count, "count_basis")
 	replacement = frappe.db.get_value(COUNT, link.replacement_count, "count_basis") if link.replacement_count else None
-	if BATCH_BASIS not in (original, replacement):
+	if not {original, replacement}.intersection((BATCH_BASIS, SERIAL_BASIS)):
 		return
 	if (
-		original != BATCH_BASIS or (link.replacement_count and replacement != BATCH_BASIS)
+		original not in (BATCH_BASIS, SERIAL_BASIS) or (link.replacement_count and replacement != original)
 		or _BATCH_CLOSURE.get() != (frappe.session.user, link.stock_count, link.replacement_count or "")
 		or link.requested_by != frappe.session.user
-		or not batch_closure_available()
+		or not _tracked_closure_available(original)
 	):
-		frappe.throw(_("Close or replace a batch count through its Stock Count register."), frappe.PermissionError)
+		frappe.throw(_("Close or replace this count through its Stock Count register."), frappe.PermissionError)
 
 
 def get_recount(name, *, lock=False):
@@ -110,6 +126,10 @@ def can_close_count(doc, *, lock=False, basis=ITEM_BASIS):
 	if not frappe.has_permission(COUNT, "read", doc=doc, ignore_share_permissions=True):
 		return False
 	if cint(doc.docstatus) == 0:
+		if basis == SERIAL_BASIS:
+			from retailedge.stock_count_serial_access import can_edit_serial_count
+
+			return _native_status(doc.name, lock=lock) is None and can_edit_serial_count(doc)
 		if basis == BATCH_BASIS:
 			if _native_status(doc.name, lock=lock) is not None:
 				return False
@@ -119,7 +139,7 @@ def can_close_count(doc, *, lock=False, basis=ITEM_BASIS):
 
 			return can_edit_batch_count(doc)
 		return bool(frappe.has_permission(COUNT, "write", doc=doc, ignore_share_permissions=True))
-	if cint(doc.docstatus) != 1 or doc.count_status == "Balanced":
+	if basis == SERIAL_BASIS or cint(doc.docstatus) != 1 or doc.count_status == "Balanced":
 		return False
 	if basis == BATCH_BASIS:
 		from retailedge.stock_count_batch_access import can_review_batch_counts
@@ -150,7 +170,7 @@ def _insert_closure(doc, reason, *, basis, replacement=None):
 		"reason": reason, "requested_by": frappe.session.user,
 		"requested_on": frappe.utils.now_datetime(),
 	})
-	if basis != BATCH_BASIS:
+	if basis not in (BATCH_BASIS, SERIAL_BASIS):
 		link.insert(ignore_permissions=True)
 		return
 	token = _BATCH_CLOSURE.set((frappe.session.user, doc.name, link.replacement_count or ""))
@@ -195,7 +215,7 @@ def create_recount(doc, reason, *, basis=ITEM_BASIS):
 		frappe.throw(_("You cannot recount this record. A posted reconciliation must be cancelled first."), frappe.PermissionError)
 	# Rebuild all native identities at the new cutoff for the same item
 	# selection. A new lot may have appeared since the original count.
-	codes = sorted({row.item_code for row in doc.get("items")}) if basis == BATCH_BASIS else [
+	codes = sorted({row.item_code for row in doc.get("items")}) if basis in (BATCH_BASIS, SERIAL_BASIS) else [
 		row.item_code for row in doc.get("items")
 	]
 	replacement = frappe.get_doc({
@@ -203,12 +223,13 @@ def create_recount(doc, reason, *, basis=ITEM_BASIS):
 		"warehouse": doc.warehouse, "as_at_date": nowdate(),
 		"items": [{"item_code": code, "counted": 0, "physical_qty": 0} for code in codes],
 	})
-	if basis == BATCH_BASIS:
+	if basis in (BATCH_BASIS, SERIAL_BASIS):
 		from retailedge.stock_count_batch_access import batch_capture_context
+		from retailedge.stock_count_serial_access import serial_capture_context
 
-		# Scope the native insertion to the replacement only. No client
-		# supplies its identity, quantities, or previous evidence.
-		with batch_capture_context():
+		# Scope the native insertion to the replacement only.
+		context = serial_capture_context if basis == SERIAL_BASIS else batch_capture_context
+		with context():
 			replacement.insert()
 		if not frappe.has_permission(COUNT, "read", doc=replacement, ignore_share_permissions=True):
 			frappe.throw(_("You do not have permission to view the replacement count."), frappe.PermissionError)

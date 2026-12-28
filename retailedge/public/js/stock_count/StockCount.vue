@@ -7,11 +7,13 @@
 			<EdgeErrorState v-else-if="startupError" title="Stock Count unavailable" :message="startupError" @retry="initialize" />
 			<template v-else>
 				<header class="count-actions">
-					<div><h2>{{ draft ? (draft.name || (isBatch ? "New Batch Count" : "New Stock Count")) : (isBatch ? "Batch Count Register" : "Stock Count Register") }}</h2>
+					<div><h2>{{ draft ? (draft.name || (isSerial ? "New Serial Count" : isBatch ? "New Batch Count" : "New Stock Count")) : (isSerial ? "Serial Count Register" : isBatch ? "Batch Count Register" : "Stock Count Register") }}</h2>
 						<p>{{ draft ? (canEdit ? "Record physical quantities against the saved stock balance." : "Review saved physical quantities and differences.") : "Review physical counts, differences and reconciliation status." }}</p></div>
 					<div v-if="!draft" class="count-buttons">
-						<button v-if="context.can_view_batch" type="button" class="edge-button" :disabled="busy" @click="switchBasis">{{ isBatch ? "Item Counts" : "Batch Counts" }}</button>
-						<button v-if="canCreate" type="button" class="edge-button edge-button--primary" :disabled="busy" @click="newCount">{{ isBatch ? "New Batch Count" : "New Stock Count" }}</button>
+						<button v-if="basis !== 'Item'" type="button" class="edge-button" :disabled="busy" @click="switchBasis('Item')">Item Counts</button>
+						<button v-if="context.can_view_batch && basis !== 'Batch'" type="button" class="edge-button" :disabled="busy" @click="switchBasis('Batch')">Batch Counts</button>
+						<button v-if="context.can_view_serial && basis !== 'Serial'" type="button" class="edge-button" :disabled="busy" @click="switchBasis('Serial')">Serial Counts</button>
+						<button v-if="canCreate" type="button" class="edge-button edge-button--primary" :disabled="busy" @click="newCount">{{ isSerial ? "New Serial Count" : isBatch ? "New Batch Count" : "New Stock Count" }}</button>
 					</div>
 					<button v-if="draft" type="button" class="edge-button" :disabled="busy" @click="returnToRegister">Back to Register</button>
 				</header>
@@ -28,13 +30,13 @@
 				<template v-else>
 					<section class="count-card">
 						<div class="count-actions"><EdgeStatusBadge :label="draft.action_status || draft.count_status || 'Draft'" :status="draft.action_status || draft.count_status || 'Draft'" />
-							<span>{{ draft.items_counted || 0 }} {{ isBatch ? "batches" : "items" }} counted · {{ draft.variance_items || 0 }} with differences</span></div>
+							<span>{{ draft.items_counted || 0 }} {{ isSerial ? "serials" : isBatch ? "batches" : "items" }} counted · {{ draft.variance_items || 0 }} with differences</span></div>
 						<EdgeDocumentForm :schema="countSchema" :modelValue="draft" :readonly="!canEdit || busy" :linkSearcher="formSearch" @update:modelValue="updateHeader" />
-						<p v-if="needsBaseline">{{ isBatch ? "Save the selected items to establish the batch count sheet before recording physical quantities." : "Save the item selection to establish the system quantities before recording physical quantities." }}</p>
-						<p v-else-if="draft.later_movements">Stock moved after the count date. {{ isBatch ? (draft.can_recount ? "Start a recount to establish a new stock balance." : "The original count balance is retained.") : "Review the movements before preparing reconciliation." }}</p>
+						<p v-if="needsBaseline">{{ isSerial ? "Save the selected items to establish the serial count sheet before recording presence." : isBatch ? "Save the selected items to establish the batch count sheet before recording physical quantities." : "Save the item selection to establish the system quantities before recording physical quantities." }}</p>
+						<p v-else-if="draft.later_movements">Stock moved after the count date. {{ isTracked ? (draft.can_recount ? "Start a recount to establish a new stock balance." : "The original count balance is retained.") : "Review the movements before preparing reconciliation." }}</p>
 					</section>
 					<section class="count-card">
-						<h3>{{ isBatch && draft.name ? "Batches counted" : "Items counted" }}</h3>
+						<h3>{{ isSerial && draft.name ? "Serial numbers counted" : isBatch && draft.name ? "Batches counted" : "Items counted" }}</h3>
 						<div v-if="canChangeSelection" class="count-buttons">
 							<EdgeLinkField v-model="selectedItem" label="Add item" :searcher="itemSearch" :disabled="busy || !draft.warehouse" @select="addItem" />
 						</div>
@@ -43,11 +45,16 @@
 							<article v-for="(item, index) in draft.items" :key="rowKey(item)" class="count-item">
 								<div class="count-actions"><strong>{{ item.item_name || item.item_code }}</strong><button v-if="canChangeSelection" type="button" class="edge-button" :disabled="busy" @click="removeItem(index)">Remove</button></div>
 								<small>{{ item.item_code }} · {{ item.stock_uom || "Stock unit" }}</small>
-								<div v-if="isBatch && item.batch_no"><small>Batch</small><div><strong>{{ item.batch_no }}</strong></div></div>
+								<div v-if="isSerial && item.serial_no"><small>Serial number</small><div><strong>{{ item.serial_no }}</strong></div></div>
+								<div v-if="isTracked && item.batch_no"><small>Batch</small><div><strong>{{ item.batch_no }}</strong></div></div>
 								<div class="count-item-grid">
 									<div><small>System quantity</small><div>{{ needsBaseline ? "—" : quantity(item.system_qty) }}</div></div>
-									<EdgeCheckbox :modelValue="Boolean(Number(item.counted))" label="Counted" :disabled="busy || needsBaseline || (isBatch && wasCounted(item))" @update:modelValue="value => setCounted(item, value)" />
-									<EdgeInput v-model="item.physical_qty" label="Physical quantity" type="number" :min="0" step="any" :disabled="busy || needsBaseline || !Number(item.counted)" />
+									<EdgeCheckbox :modelValue="Boolean(Number(item.counted))" label="Counted" :disabled="busy || needsBaseline || (isTracked && wasCounted(item))" @update:modelValue="value => setCounted(item, value)" />
+									<EdgeInput v-if="!isSerial" v-model="item.physical_qty" label="Physical quantity" type="number" :min="0" step="any" :disabled="busy || needsBaseline || !Number(item.counted)" />
+									<div v-else class="count-buttons">
+										<button type="button" class="edge-button" :class="{'edge-button--primary': item.physical_qty === 1 && Number(item.counted)}" :disabled="busy || needsBaseline" @click="setPresence(item,1)">Present</button>
+										<button type="button" class="edge-button" :class="{'edge-button--primary': item.physical_qty === 0 && Number(item.counted)}" :disabled="busy || needsBaseline" @click="setPresence(item,0)">Missing</button>
+									</div>
 									<div><small>Quantity difference</small><div>{{ Number(item.counted) && item.physical_qty !== '' && item.physical_qty != null && !needsBaseline ? quantity(Number(item.physical_qty) - Number(item.system_qty)) : "—" }}</div></div>
 									<EdgeTextarea v-model="item.reason" label="Reason for difference" :disabled="busy || needsBaseline" :rows="2" />
 								</div>
@@ -60,9 +67,10 @@
 							<button type="button" class="edge-button edge-button--primary" data-edgesuite-save :disabled="busy || !draft.items.length" @click="save">Save Draft</button>
 						</div>
 					</section>
-					<section v-if="draft.name && isBatch" class="count-card">
-						<h3>Batch count evidence</h3>
-						<p>{{ canEdit ? "Record physical quantities for each batch." : "This batch count is read-only." }}</p>
+					<section v-if="draft.name && isTracked" class="count-card">
+						<h3>{{ isSerial ? "Serial count evidence" : "Batch count evidence" }}</h3>
+						<p>{{ isSerial ? (canEdit ? "Record whether each expected serial is present or missing." : "This serial count is read-only.") : (canEdit ? "Record physical quantities for each batch." : "This batch count is read-only.") }}</p>
+						<p v-if="isSerial">Unexpected serial numbers must be investigated separately. Approval and stock adjustment are not available for serial counts.</p>
 						<div class="count-buttons"><button v-if="canUseNativeDesk" type="button" class="edge-button" :disabled="busy || dirty" @click="advancedCount">Advanced</button></div>
 						<p v-if="canUseNativeDesk && canEdit && !draft.native_editable">Use this page to save physical quantities. The Advanced view is read-only.</p>
 					</section>
@@ -89,7 +97,7 @@
 						</div>
 						<p v-if="draft.valuation && !draft.valuation.cost_available">Some batch costs could not be verified. Review valuation before adjusting stock.</p>
 					</section>
-					<section v-if="draft.name && !isBatch" class="count-card">
+					<section v-if="draft.name && !isTracked" class="count-card">
 						<h3>Count sheet and approval</h3>
 						<p>{{ draft.evidence ? "Evidence: " + String(draft.evidence).split('/').pop() : "No count sheet attached." }}</p>
 						<a v-if="draft.evidence && String(draft.evidence).startsWith('/private/files/')" class="edge-button" :href="draft.evidence" target="_blank" rel="noopener noreferrer">View Count Sheet</a>
@@ -133,7 +141,7 @@ const scopeFields = readonly => [
 const editableData = doc => ({
 	count_basis: doc.count_basis || "Item",
 	company: doc.company || "", branch: doc.branch || "", warehouse: doc.warehouse || "", as_at_date: doc.as_at_date || "",
-	notes: doc.notes || "", items: (doc.items || []).map(row => ({item_code: row.item_code, ...(doc.count_basis === "Batch" && row.batch_no ? {batch_no:row.batch_no} : {}),
+	notes: doc.notes || "", items: (doc.items || []).map(row => ({item_code: row.item_code, ...(["Batch", "Serial"].includes(doc.count_basis) && row.batch_no ? {batch_no:row.batch_no} : {}), ...(doc.count_basis === "Serial" && row.serial_no ? {serial_no:row.serial_no} : {}),
 		counted: Number(Boolean(Number(row.counted))), physical_qty: Number(row.counted) ? row.physical_qty : 0, reason: row.reason || ""})),
 });
 export default {
@@ -146,32 +154,35 @@ export default {
 	},
 	computed: {
 		isBatch() { return (this.draft?.count_basis || this.basis) === "Batch"; },
-		canCreate() { return !!this.context.can_create && (!this.isBatch || !!this.context.can_capture_batch); },
-		canEdit() { return !!this.draft && (!this.isBatch || this.context.can_capture_batch) && (!this.draft.name ? this.canCreate : this.draft.can_edit); },
-		canChangeSelection() { return this.canEdit && !this.hasCounts && !this.draft.is_recount && !(this.isBatch && this.draft.name); },
+		isSerial() { return (this.draft?.count_basis || this.basis) === "Serial"; },
+		isTracked() { return this.isBatch || this.isSerial; },
+		canCaptureBasis() { return this.isSerial ? !!this.context.can_capture_serial : this.isBatch ? !!this.context.can_capture_batch : true; },
+		canCreate() { return !!this.context.can_create && this.canCaptureBasis; },
+		canEdit() { return !!this.draft && this.canCaptureBasis && (!this.draft.name ? this.canCreate : this.draft.can_edit); },
+		canChangeSelection() { return this.canEdit && !this.hasCounts && !this.draft.is_recount && !(this.isTracked && this.draft.name); },
 		dirty() { return !!this.draft && JSON.stringify(editableData(this.draft)) !== this.saved; },
 		hasCounts() { return (this.draft?.items || []).some(row => Number(row.counted)); },
-		filterSchema() { return schema([...scopeFields(false), field("count_status", "Status", "Select", {options: this.isBatch ? this.context.batch_statuses || [] : this.context.statuses || []}), field("reference", "Reference")]); },
-		countSchema() { return schema([...scopeFields(this.hasCounts || !!this.draft?.is_recount || (this.isBatch && !!this.draft?.name)), field("notes", "Count Notes", "Small Text")]); },
+		filterSchema() { return schema([...scopeFields(false), field("count_status", "Status", "Select", {options: this.isSerial ? this.context.serial_statuses || [] : this.isBatch ? this.context.batch_statuses || [] : this.context.statuses || []}), field("reference", "Reference")]); },
+		countSchema() { return schema([...scopeFields(this.hasCounts || !!this.draft?.is_recount || (this.isTracked && !!this.draft?.name)), field("notes", "Count Notes", "Small Text")]); },
 		registerColumns() {
 			const cols = [field("name","Count"),field("as_at_date","As at Date"),field("company","Company"),field("branch","Branch"),field("warehouse","Warehouse"),
-				field("items_counted",this.isBatch ? "Batches Counted" : "Items Counted","Int"),field("variance_items",this.isBatch ? "Batches with Differences" : "Items with Differences","Int"),
+				field("items_counted",this.isSerial ? "Serials Counted" : this.isBatch ? "Batches Counted" : "Items Counted","Int"),field("variance_items",this.isSerial ? "Serials with Differences" : this.isBatch ? "Batches with Differences" : "Items with Differences","Int"),
 				field("shortage_qty","Shortage Quantity"),field("excess_qty","Excess Quantity"),field("action_status","Status","Data",{status:true})];
-			if (this.isBatch ? this.context.show_batch_costs : this.context.show_costs) cols.push(field("shortage","Shortage Value"),field("excess","Excess Value"),field("net_value","Net Variance Value"));
+			if (!this.isSerial && (this.isBatch ? this.context.show_batch_costs : this.context.show_costs)) cols.push(field("shortage","Shortage Value"),field("excess","Excess Value"),field("net_value","Net Variance Value"));
 			return cols;
 		},
 		registerRows() { return (this.register.rows || []).map(row => ({...row,
 			shortage_qty: this.unitDifferences(row.quantity_differences, "shortage_qty"),
 			excess_qty: this.unitDifferences(row.quantity_differences, "excess_qty"),
 			shortage: this.money(row.shortage_value,row.currency),excess: this.money(row.excess_value,row.currency),net_value: this.money(row.net_variance_value,row.currency)})); },
-		itemColumns() { return [field("item_name","Item"),...(this.isBatch ? [field("batch_no","Batch")] : []),field("stock_uom","Stock Unit"),field("system_qty","System Quantity"),field("physical_qty","Physical Quantity"),field("variance_qty","Quantity Difference"),field("reason","Reason"),field("counted_by","Counted By"),field("counted_on","Counted On")]; },
+		itemColumns() { return [field("item_name","Item"),...(this.isTracked ? [field("batch_no","Batch")] : []),...(this.isSerial ? [field("serial_no","Serial Number")] : []),field("stock_uom","Stock Unit"),field("system_qty","System Quantity"),field("physical_qty","Physical Quantity"),field("variance_qty","Quantity Difference"),field("reason","Reason"),field("counted_by","Counted By"),field("counted_on","Counted On")]; },
 		displayItems() { return (this.draft?.items || []).map(row => ({...row, name: this.rowKey(row), system_qty: this.quantity(row.system_qty),
 			physical_qty: Number(row.counted) ? this.quantity(row.physical_qty) : "—", variance_qty: Number(row.counted) ? this.quantity(row.variance_qty) : "—"})); },
 	},
 	mounted() { this.initialize(); window.addEventListener("beforeunload", this.beforeUnload); },
 	beforeUnmount() { window.removeEventListener("beforeunload", this.beforeUnload); },
 	methods: {
-		rowKey(row) { return JSON.stringify([row.item_code, row.batch_no || ""]); },
+		rowKey(row) { return JSON.stringify([row.item_code, row.batch_no || "", row.serial_no || ""]); },
 		wasCounted(row) {
 			if (!this.saved) return false;
 			return (JSON.parse(this.saved).items || []).some(saved => this.rowKey(saved) === this.rowKey(row) && Number(saved.counted));
@@ -216,40 +227,41 @@ export default {
 		updateHeader(next) {
 			if(!this.canEdit || this.busy)return;
 			const changed=["company","branch","warehouse","as_at_date"].some(key=>next[key]!==this.draft[key]);
-			if(changed && (this.hasCounts || this.draft.is_recount || (this.isBatch && this.draft.name)))return;
+			if(changed && (this.hasCounts || this.draft.is_recount || (this.isTracked && this.draft.name)))return;
 			if(next.company!==this.draft.company){next.branch="";next.warehouse="";}
 			else if(next.branch!==this.draft.branch)next.warehouse="";
 			if(changed){this.needsBaseline=true;next.valuation=null;}
 			this.draft=next;
 		},
 		installDraft(doc) { this.draft=clone(doc);this.saved=JSON.stringify(editableData(this.draft));this.needsBaseline=!doc.name;this.selectedItem="";this.recountReason=""; },
-		switchBasis() {
-			if(this.busy || this.draft || !this.context.can_view_batch)return;
-			this.basis=this.isBatch?"Item":"Batch";this.filters={...this.filters,count_status:"",reference:""};
+		switchBasis(basis) {
+			if(this.busy || this.draft || !["Item","Batch","Serial"].includes(basis) || (basis==="Batch"&&!this.context.can_view_batch) || (basis==="Serial"&&!this.context.can_view_serial))return;
+			this.basis=basis;this.filters={...this.filters,count_status:"",reference:""};
 			this.register={rows:[],page:1};return this.loadRegister(1);
 		},
 		newCount() { if(!this.canCreate || this.busy)return;this.error="";this.installDraft({count_basis:this.basis,company:this.context.company,branch:this.context.branch,warehouse:"",as_at_date:this.context.as_at_date,notes:"",items:[],docstatus:0,can_edit:true}); },
 		async openCount(name) {
 			if(this.busy)return;this.busy=true;this.error="";
-			try {this.installDraft(await call(API+(this.isBatch?"get_batch_count":"get_count"),{name}));} catch(error){this.error=this.message(error,"Unable to open the count.");}
+			try {this.installDraft(await call(API+(this.isSerial?"get_serial_count":this.isBatch?"get_batch_count":"get_count"),{name}));} catch(error){this.error=this.message(error,"Unable to open the count.");}
 			finally{this.busy=false;}
 		},
 		addItem(option) {if(!this.canChangeSelection || this.busy)return;const code=option.value;if(code && !this.draft.items.some(row=>row.item_code===code)){this.draft.items.push({item_code:code,item_name:option.label,stock_uom:option.description,counted:0,physical_qty:0,reason:""});this.needsBaseline=true;}this.selectedItem="";},
 		removeItem(index) {if(!this.canChangeSelection || this.busy)return;this.draft.items.splice(index,1);this.needsBaseline=true;},
-		setCounted(row,value){if(!value && this.isBatch && this.wasCounted(row))return;row.counted=value?1:0;if(!value)row.physical_qty=0;else row.physical_qty="";},
+		setCounted(row,value){if(!value && this.isTracked && this.wasCounted(row))return;row.counted=value?1:0;if(!value)row.physical_qty=0;else row.physical_qty="";},
+		setPresence(row,qty){if(!this.canEdit || this.busy || this.needsBaseline || ![0,1].includes(qty))return;row.counted=1;row.physical_qty=qty;},
 		clearCounts(){if(!window.confirm("Clear unsaved physical quantities? Saved counts must be replaced using Start Recount."))return;for(const row of this.draft.items){row.counted=0;row.physical_qty=0;row.reason="";}this.needsBaseline=true;},
 		async save() {
 			if(!this.canEdit || this.busy)return;
-			if(this.draft.items.some(row=>Number(row.counted)&&(row.physical_qty===""||row.physical_qty==null))){this.error=this.isBatch?"Enter a physical quantity for every counted batch.":"Enter a physical quantity for every counted item.";return;}
+			if(this.draft.items.some(row=>Number(row.counted)&&(row.physical_qty===""||row.physical_qty==null))){this.error=this.isSerial?"Mark every counted serial as present or missing.":this.isBatch?"Enter a physical quantity for every counted batch.":"Enter a physical quantity for every counted item.";return;}
 			this.busy=true;this.error="";
-			try{this.installDraft(await call(API+(this.isBatch?"save_batch_count":"save_count"),{values:editableData(this.draft),name:this.draft.name||"",modified:this.draft.modified||""}));}
+			try{this.installDraft(await call(API+(this.isSerial?"save_serial_count":this.isBatch?"save_batch_count":"save_count"),{values:editableData(this.draft),name:this.draft.name||"",modified:this.draft.modified||""}));}
 			catch(error){this.error=this.message(error,"Unable to save the count.");}finally{this.busy=false;}
 		},
 		async action(method, args = {}) { if(this.busy || this.dirty)return;this.busy=true;this.error="";
 			try{this.installDraft(await call(API+method,{name:this.draft.name,modified:this.draft.modified,...args}));}
 			catch(error){this.error=this.message(error,"Unable to complete this action.");}finally{this.busy=false;} },
-		recount(){if(this.draft.can_recount && this.recountReason.trim() && window.confirm("Preserve this count and start a new count sheet for the same items?"))return this.action(this.isBatch?"start_batch_recount":"start_recount",{reason:this.recountReason.trim()});},
-		abandon(){if(this.draft.can_abandon && this.recountReason.trim() && window.confirm("Close this count without posting stock or creating a replacement? The original evidence will be preserved."))return this.action(this.isBatch?"abandon_batch_count":"abandon_saved_count",{reason:this.recountReason.trim()});},
+		recount(){if(this.draft.can_recount && this.recountReason.trim() && window.confirm("Preserve this count and start a new count sheet for the same items?"))return this.action(this.isSerial?"start_serial_recount":this.isBatch?"start_batch_recount":"start_recount",{reason:this.recountReason.trim()});},
+		abandon(){if(this.draft.can_abandon && this.recountReason.trim() && window.confirm("Close this count without posting stock or creating a replacement? The original evidence will be preserved."))return this.action(this.isSerial?"abandon_serial_count":this.isBatch?"abandon_batch_count":"abandon_saved_count",{reason:this.recountReason.trim()});},
 		approve(){if(window.confirm("Approve this saved count and preserve its evidence?"))return this.action(this.isBatch?"approve_batch_count":"approve_count");},
 		async preview(){if(this.busy||this.dirty)return;this.busy=true;this.error="";try{this.draft.valuation=await call(API+(this.isBatch?"preview_batch_valuation":"preview_valuation"),{name:this.draft.name});}catch(error){this.error=this.message(error,"Unable to review the valuation.");}finally{this.busy=false;}},
 		async prepare(){if(this.busy||this.dirty||!window.confirm("Prepare a native stock reconciliation draft from these approved differences?"))return;this.busy=true;this.error="";try{await call("retailedge.stock_count_reconciliation.create_reconciliation_draft",{stock_count:this.draft.name});this.installDraft(await call(API+(this.isBatch?"get_batch_count":"get_count"),{name:this.draft.name}));}catch(error){this.error=this.message(error,"Unable to prepare reconciliation.");}finally{this.busy=false;}},

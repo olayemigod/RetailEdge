@@ -14,19 +14,24 @@ from retailedge.guided_entry_context import (
 	resolve_guided_company,
 )
 from retailedge.operating_context import get_operating_context
-from retailedge.stock_count_access import BATCH_BASIS, COUNT, COUNT_VALUATION, ITEM_BASIS, _scope_locations, can_access, can_view_valuation, count_basis, is_item_count
+from retailedge.stock_count_access import BATCH_BASIS, COUNT, COUNT_VALUATION, ITEM_BASIS, SERIAL_BASIS, _scope_locations, can_access, can_view_valuation, count_basis, is_item_count
 from retailedge.stock_count_batch_access import (
 	batch_capture_context, batch_review_context, can_capture_batch_counts, can_edit_batch_count,
 	can_review_batch_counts, can_submit_batch_count,
 )
 from retailedge.stock_count_baseline import read_count_baseline, resolve_count_cutoff
+from retailedge.stock_count_serial_access import (
+	can_read_serial_counts, can_read_mixed_serials, can_capture_serial_counts,
+	can_edit_serial_count, serial_capture_context,
+)
+from retailedge.stock_count_serial_capture import identity
 from retailedge.stock_count_movement_guard import assert_unchanged, read_ledger_guard
 from retailedge.stock_count_reconciliation import HANDOFF, NATIVE, posting_enabled
 from retailedge.stock_count_batch_reconciliation import can_prepare_batch_handoff
 from retailedge.stock_count_batch_posting import batch_posting_enabled
 from retailedge.stock_count_valuation import calculate_valuation, get_approved_valuation
 from retailedge.stock_count_recount import (
-	RECOUNT, abandon_count, batch_closure_available, can_close_count, can_start_recount, create_recount, get_recount, is_replacement,
+	RECOUNT, abandon_count, batch_closure_available, serial_closure_available, can_close_count, can_start_recount, create_recount, get_recount, is_replacement,
 )
 
 REGISTER_FIELDS = (
@@ -44,6 +49,7 @@ NATIVE_STATUSES = {0: "Reconciliation Draft", 1: "Reconciled", 2: "Reconciliatio
 UNAVAILABLE_STATUS = "Reconciliation Reference Unavailable"
 STATUSES = BASE_STATUSES + tuple(NATIVE_STATUSES.values()) + (UNAVAILABLE_STATUS, "Recounted", "Abandoned")
 BATCH_STATUSES = STATUSES
+SERIAL_STATUSES = ("Counting", "Recounted", "Abandoned")
 
 
 def _require_access():
@@ -72,6 +78,10 @@ def _require_batch_write():
 
 def _require_basis(basis):
 	if basis == ITEM_BASIS:
+		return
+	if basis == SERIAL_BASIS:
+		if not can_read_serial_counts(frappe.session.user):
+			frappe.throw(_("You do not have access to Serial Count."), frappe.PermissionError)
 		return
 	if basis != BATCH_BASIS:
 		frappe.throw(_("Choose a valid Stock Count basis."))
@@ -170,6 +180,9 @@ def get_context():
 		"as_at_date": nowdate(),
 		"can_create": _permission("create"),
 		"can_view_batch": _batch_workspace_available(),
+		"can_view_serial": can_read_serial_counts(frappe.session.user),
+		"can_capture_serial": can_capture_serial_counts(frappe.session.user),
+		"serial_statuses": list(SERIAL_STATUSES),
 		"show_batch_costs": can_review_batch_counts(frappe.session.user),
 		"can_capture_batch": _batch_capture_available(),
 		"show_costs": can_view_valuation(frappe.session.user),
@@ -187,6 +200,8 @@ def search_options(kind: str, txt: str = "", company: str = "", branch: str = ""
 	_require_basis(count_basis)
 	if count_basis == BATCH_BASIS and not cint(register):
 		_require_batch_write()
+	if count_basis == SERIAL_BASIS and not cint(register) and not can_capture_serial_counts(frappe.session.user):
+		frappe.throw(_("You cannot change this serial count."), frappe.PermissionError)
 	txt = str(txt or "").strip()[:100]
 	if kind == "company":
 		doctype, filters = "Company", {}
@@ -220,7 +235,12 @@ def search_options(kind: str, txt: str = "", company: str = "", branch: str = ""
 			if cint(register) or not branch:
 				return []
 			doctype = "Item"
-			filters = {"disabled": 0, "is_stock_item": 1, "has_batch_no": int(count_basis == BATCH_BASIS), "has_serial_no": 0}
+			if count_basis == SERIAL_BASIS:
+				filters = {"disabled": 0, "is_stock_item": 1, "has_serial_no": 1}
+				if not can_read_mixed_serials(frappe.session.user):
+					filters["has_batch_no"] = 0
+			else:
+				filters = {"disabled": 0, "is_stock_item": 1, "has_batch_no": int(count_basis == BATCH_BASIS), "has_serial_no": 0}
 	else:
 		frappe.throw(_("Choose a supported Stock Count filter."))
 	if not frappe.has_permission(doctype, "read", ignore_share_permissions=True):
@@ -303,7 +323,7 @@ def get_register(filters=None, page: int = 1, page_size: int = 25, basis: str = 
 	if "as_at_date" in query:
 		resolve_count_cutoff(query["as_at_date"])
 	status = query.pop("count_status", None)
-	if status and status not in (BATCH_STATUSES if basis == BATCH_BASIS else STATUSES):
+	if status and status not in (SERIAL_STATUSES if basis == SERIAL_BASIS else BATCH_STATUSES if basis == BATCH_BASIS else STATUSES):
 		frappe.throw(_("Select a valid Stock Count status."))
 	if filters.get("reference"):
 		query["name"] = ["like", "%" + str(filters["reference"])[:100].strip() + "%"]
@@ -312,7 +332,9 @@ def get_register(filters=None, page: int = 1, page_size: int = 25, basis: str = 
 		order_by="as_at_date desc, name desc", limit_start=(page - 1) * page_size,
 		limit_page_length=page_size + 1, run=False)
 	count = frappe.qb.DocType(COUNT)
-	if basis == BATCH_BASIS:
+	if basis == SERIAL_BASIS:
+		register_query = register_query.where((count.count_basis == SERIAL_BASIS) & (count.docstatus == 0))
+	elif basis == BATCH_BASIS:
 		register_query = register_query.where((count.count_basis == BATCH_BASIS) & count.docstatus.isin((0, 1)))
 	else:
 		register_query = register_query.where(count.count_basis.isnull() | count.count_basis.isin(("", ITEM_BASIS)))
@@ -323,6 +345,11 @@ def get_register(filters=None, page: int = 1, page_size: int = 25, basis: str = 
 	for row in rows[:page_size]:
 		doc = frappe.get_doc(COUNT, row.name)
 		if not _permission("read", doc) or count_basis(doc) != basis:
+			continue
+		if basis == SERIAL_BASIS:
+			closure = get_recount(doc.name)
+			result.append({**row, "count_basis": SERIAL_BASIS, "quantity_differences": _quantity_summary(doc),
+				"action_status": _closure_status(closure) if closure else row.count_status})
 			continue
 		if basis == BATCH_BASIS:
 			closure = get_recount(doc.name)
@@ -415,8 +442,8 @@ def save_count(values, name: str = "", modified: str = ""):
 	for source in rows:
 		if not isinstance(source, dict) or not isinstance(source.get("item_code"), str):
 			frappe.throw(_("Enter valid item details."))
-		if source.get("batch_no"):
-			frappe.throw(_("Ordinary Stock Count does not accept batch rows."))
+		if source.get("batch_no") or source.get("serial_no"):
+			frappe.throw(_("Ordinary Stock Count does not accept tracked rows."))
 		if source.get("counted") in (1, "1") and source.get("physical_qty") in (None, ""):
 			frappe.throw(_("Enter a physical quantity for every counted item."))
 		item = previous.get(source.get("item_code"))
@@ -512,6 +539,8 @@ def _save_batch_count(values, name, modified):
 			frappe.throw(_("Enter valid item details."))
 		if source.get("counted") in (1, "1") and source.get("physical_qty") in (None, ""):
 			frappe.throw(_("Enter a physical quantity for every counted batch."))
+		if source.get("serial_no"):
+			frappe.throw(_("Record serial numbers in a Serial Count."))
 		batch_no = source.get("batch_no")
 		if name and (not isinstance(batch_no, str) or not batch_no.strip()):
 			frappe.throw(_("Select a valid batch."))
@@ -645,3 +674,115 @@ def abandon_batch_count(name: str, modified: str, reason: str):
 	doc = _load(name, lock=True, basis=BATCH_BASIS)
 	_assert_revision(doc, modified)
 	return _batch_detail(abandon_count(doc, reason, basis=BATCH_BASIS))
+
+
+def _serial_detail(doc):
+	_require_basis(SERIAL_BASIS)
+	if count_basis(doc) != SERIAL_BASIS or cint(doc.docstatus) or not _permission("read", doc):
+		frappe.throw(_("You do not have permission to view this serial count."), frappe.PermissionError)
+	closure = get_recount(doc.name)
+	editable = not closure and can_edit_serial_count(doc)
+	can_recount = can_start_recount(doc, basis=SERIAL_BASIS)
+	can_abandon = can_close_count(doc, basis=SERIAL_BASIS)
+	doc.apply_fieldlevel_read_permissions()
+	result = {key: doc.get(key) for key in REGISTER_FIELDS + ("notes", "later_movements")}
+	result["items"] = [{key: row.get(key) for key in ROW_OUTPUTS + ("serial_no", "batch_no")}
+		for row in doc.get("items") or []]
+	result.update({
+		"count_basis": SERIAL_BASIS, "action_status": _closure_status(closure) if closure else doc.count_status,
+		"quantity_differences": _quantity_summary(doc), "can_edit": editable,
+		"native_editable": bool(editable and frappe.session.user == "Administrator"),
+		"recount": _recount_summary(closure, basis=SERIAL_BASIS), "is_recount": is_replacement(doc.name),
+		"can_recount": can_recount, "can_abandon": can_abandon,
+		"can_approve": False, "can_prepare_reconciliation": False,
+	})
+	return result
+
+
+@frappe.whitelist()
+def get_serial_count(name: str):
+	return _serial_detail(_load(name, basis=SERIAL_BASIS))
+
+
+@frappe.whitelist(methods=["POST"])
+def save_serial_count(values, name: str = "", modified: str = ""):
+	_require_access()
+	_require_basis(SERIAL_BASIS)
+	if not can_capture_serial_counts(frappe.session.user):
+		frappe.throw(_("You cannot change this serial count."), frappe.PermissionError)
+	if not isinstance(name, str):
+		frappe.throw(_("Select a valid Stock Count."))
+	with serial_capture_context(name):
+		return _save_serial_count(values, name, modified)
+
+
+def _save_serial_count(values, name, modified):
+	values = _object(values)
+	if values.get("count_basis") not in (None, SERIAL_BASIS):
+		frappe.throw(_("The Stock Count basis cannot be changed."))
+	if name:
+		doc = _load(name, lock=True, basis=SERIAL_BASIS)
+		_assert_revision(doc, modified)
+		if get_recount(doc.name, lock=True) or cint(doc.docstatus) or not _permission("write", doc):
+			frappe.throw(_("You cannot edit this Stock Count."), frappe.PermissionError)
+	else:
+		if not _permission("create"):
+			frappe.throw(_("You cannot create a Stock Count."), frappe.PermissionError)
+		doc = frappe.new_doc(COUNT)
+		doc.count_basis = SERIAL_BASIS
+	for field in HEADER_INPUTS:
+		if field in values:
+			doc.set(field, values[field])
+	rows = values.get("items")
+	if not isinstance(rows, list) or not rows:
+		frappe.throw(_("Select at least one serialized item."))
+	previous = {identity(row): row for row in doc.get("items") or []}
+	updated, seen = [], set()
+	for source in rows:
+		if not isinstance(source, dict) or not isinstance(source.get("item_code"), str):
+			frappe.throw(_("Enter valid item details."))
+		serial, batch = source.get("serial_no"), source.get("batch_no") or ""
+		if not isinstance(batch, str) or (name and (not isinstance(serial, str) or not serial.strip())):
+			frappe.throw(_("Select a valid serial number and batch."))
+		if not name and (serial or batch):
+			frappe.throw(_("Save the serial count sheet before recording presence."))
+		if source.get("counted") in (1, "1") and source.get("physical_qty") in (None, ""):
+			frappe.throw(_("Record each counted serial as present or missing."))
+		key = (source["item_code"], serial or None, batch)
+		if key in seen or (name and key not in previous):
+			frappe.throw(_("The saved serial count identities cannot be changed."))
+		seen.add(key)
+		row = {field: source.get(field) for field in ROW_INPUTS}
+		if name:
+			row.update({"serial_no": serial, "batch_no": batch, "name": previous[key].name})
+		updated.append(row)
+	if name and seen != set(previous):
+		frappe.throw(_("The saved serial count identities cannot be changed."))
+	doc.set("items", updated)
+	if name:
+		doc.save()
+	else:
+		doc.insert()
+	return _serial_detail(doc)
+
+
+@frappe.whitelist(methods=["POST"])
+def start_serial_recount(name: str, modified: str, reason: str):
+	_require_access()
+	_require_basis(SERIAL_BASIS)
+	if not serial_closure_available():
+		frappe.throw(_("You cannot close this serial count."), frappe.PermissionError)
+	doc = _load(name, lock=True, basis=SERIAL_BASIS)
+	_assert_revision(doc, modified)
+	return _serial_detail(create_recount(doc, reason, basis=SERIAL_BASIS))
+
+
+@frappe.whitelist(methods=["POST"])
+def abandon_serial_count(name: str, modified: str, reason: str):
+	_require_access()
+	_require_basis(SERIAL_BASIS)
+	if not serial_closure_available():
+		frappe.throw(_("You cannot close this serial count."), frappe.PermissionError)
+	doc = _load(name, lock=True, basis=SERIAL_BASIS)
+	_assert_revision(doc, modified)
+	return _serial_detail(abandon_count(doc, reason, basis=SERIAL_BASIS))
