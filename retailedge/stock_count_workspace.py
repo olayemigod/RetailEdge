@@ -15,7 +15,10 @@ from retailedge.guided_entry_context import (
 )
 from retailedge.operating_context import get_operating_context
 from retailedge.stock_count_access import BATCH_BASIS, COUNT, COUNT_VALUATION, ITEM_BASIS, _scope_locations, can_access, can_view_valuation, count_basis, is_item_count
-from retailedge.stock_count_batch_access import batch_capture_context, can_capture_batch_counts, can_edit_batch_count
+from retailedge.stock_count_batch_access import (
+	batch_capture_context, batch_review_context, can_capture_batch_counts, can_edit_batch_count,
+	can_review_batch_counts, can_submit_batch_count,
+)
 from retailedge.stock_count_baseline import read_count_baseline, resolve_count_cutoff
 from retailedge.stock_count_movement_guard import assert_unchanged, read_ledger_guard
 from retailedge.stock_count_reconciliation import HANDOFF, NATIVE, posting_enabled
@@ -38,7 +41,7 @@ BASE_STATUSES = (
 NATIVE_STATUSES = {0: "Reconciliation Draft", 1: "Reconciled", 2: "Reconciliation Cancelled"}
 UNAVAILABLE_STATUS = "Reconciliation Reference Unavailable"
 STATUSES = BASE_STATUSES + tuple(NATIVE_STATUSES.values()) + (UNAVAILABLE_STATUS, "Recounted", "Abandoned")
-BATCH_STATUSES = ("Counting", "Recounted", "Abandoned")
+BATCH_STATUSES = STATUSES
 
 
 def _require_access():
@@ -106,8 +109,9 @@ def _assert_revision(doc, modified):
 
 def _can_approve(doc):
 	return (
-		is_item_count(doc) and not cint(doc.docstatus) and doc.count_status == "Ready for Review"
-		and can_view_valuation(frappe.session.user) and _permission("submit", doc)
+		not cint(doc.docstatus) and doc.count_status == "Ready for Review"
+		and can_view_valuation(frappe.session.user)
+		and (can_submit_batch_count(doc) if count_basis(doc) == BATCH_BASIS else is_item_count(doc) and _permission("submit", doc))
 		and all(
 			row.counted_by and row.counted_by != frappe.session.user
 			and (not row.variance_qty or str(row.reason or "").strip())
@@ -136,6 +140,8 @@ def _reconciliation(name):
 def _valuation_summary(doc):
 	if not cint(doc.docstatus) or not can_view_valuation(frappe.session.user):
 		return {}
+	if count_basis(doc) == BATCH_BASIS and not can_review_batch_counts(frappe.session.user):
+		return {}
 	row = frappe.db.get_value(
 		COUNT_VALUATION, {"stock_count": doc.name},
 		["currency", "cost_available", "shortage_value", "excess_value", "net_variance_value", "ledger_fingerprint"],
@@ -160,6 +166,7 @@ def get_context():
 		"as_at_date": nowdate(),
 		"can_create": _permission("create"),
 		"can_view_batch": _batch_workspace_available(),
+		"show_batch_costs": can_review_batch_counts(frappe.session.user),
 		"can_capture_batch": _batch_capture_available(),
 		"show_costs": can_view_valuation(frappe.session.user),
 		"statuses": list(STATUSES),
@@ -301,7 +308,7 @@ def get_register(filters=None, page: int = 1, page_size: int = 25, basis: str = 
 		limit_page_length=page_size + 1, run=False)
 	count = frappe.qb.DocType(COUNT)
 	if basis == BATCH_BASIS:
-		register_query = register_query.where((count.count_basis == BATCH_BASIS) & (count.docstatus == 0))
+		register_query = register_query.where((count.count_basis == BATCH_BASIS) & count.docstatus.isin((0, 1)))
 	else:
 		register_query = register_query.where(count.count_basis.isnull() | count.count_basis.isin(("", ITEM_BASIS)))
 	if status:
@@ -314,8 +321,9 @@ def get_register(filters=None, page: int = 1, page_size: int = 25, basis: str = 
 			continue
 		if basis == BATCH_BASIS:
 			closure = get_recount(doc.name)
-			result.append({**row, "count_basis": BATCH_BASIS, "quantity_differences": _quantity_summary(doc),
-				"action_status": _closure_status(closure) if closure else row.count_status})
+			reconciliation = _reconciliation(doc.name)
+			result.append({**row, **_valuation_summary(doc), "count_basis": BATCH_BASIS, "quantity_differences": _quantity_summary(doc),
+				"action_status": _closure_status(closure) if closure else reconciliation["status"] if reconciliation else row.count_status})
 			continue
 		reconciliation = _reconciliation(doc.name)
 		recount = get_recount(doc.name)
@@ -420,26 +428,32 @@ def save_count(values, name: str = "", modified: str = ""):
 
 
 def _batch_detail(doc):
-	# The batch workspace only discloses quantity evidence. Native valuation,
-	# approval and handoff remain outside this qualified boundary.
 	_require_basis(BATCH_BASIS)
-	if count_basis(doc) != BATCH_BASIS or cint(doc.docstatus) or not _permission("read", doc):
+	if count_basis(doc) != BATCH_BASIS or cint(doc.docstatus) not in (0, 1) or not _permission("read", doc):
 		frappe.throw(_("You do not have access to this batch count."), frappe.PermissionError)
 	closure = get_recount(doc.name)
+	reconciliation = _reconciliation(doc.name)
+	show_costs = can_review_batch_counts(frappe.session.user)
+	valuation = get_approved_valuation(doc.name) if cint(doc.docstatus) == 1 and show_costs else None
+	can_approve = not closure and _can_approve(doc)
+	editable = not closure and not cint(doc.docstatus) and can_edit_batch_count(doc)
 	doc.apply_fieldlevel_read_permissions()
-	result = {key: doc.get(key) for key in REGISTER_FIELDS + ("notes", "later_movements")}
+	result = {key: doc.get(key) for key in REGISTER_FIELDS + ("notes", "later_movements", "approved_by", "approved_on")}
 	result["items"] = [{key: row.get(key) for key in ROW_OUTPUTS + ("batch_no",)}
 		for row in doc.get("items") or []]
 	result.update({
 		"count_basis": BATCH_BASIS,
-		"action_status": _closure_status(closure) if closure else doc.count_status,
-		"can_edit": not closure and can_edit_batch_count(doc), "quantity_differences": _quantity_summary(doc),
-		"native_editable": bool(not closure and frappe.session.user == "Administrator" and _permission("write", doc)),
+		"action_status": _closure_status(closure) if closure else reconciliation["status"] if reconciliation else doc.count_status,
+		"can_edit": editable, "quantity_differences": _quantity_summary(doc),
+		"native_editable": bool(editable and frappe.session.user == "Administrator" and _permission("write", doc)),
 		"recount": _recount_summary(closure, basis=BATCH_BASIS), "is_recount": is_replacement(doc.name),
 		"can_recount": can_start_recount(doc, basis=BATCH_BASIS),
 		"can_abandon": can_close_count(doc, basis=BATCH_BASIS),
-		"can_approve": False, "can_prepare_reconciliation": False,
+		"can_approve": can_approve, "can_prepare_reconciliation": False,
+		"reconciliation": reconciliation,
 	})
+	if show_costs:
+		result["valuation"] = valuation
 	return result
 
 
@@ -508,6 +522,31 @@ def _save_batch_count(values, name, modified):
 	else:
 		doc.insert()
 	return _batch_detail(doc)
+
+
+@frappe.whitelist(methods=["POST"])
+def approve_batch_count(name: str, modified: str):
+	doc = _load(name, lock=True, basis=BATCH_BASIS)
+	_assert_revision(doc, modified)
+	if get_recount(doc.name, lock=True) or not _can_approve(doc):
+		frappe.throw(_("You cannot approve this count. Check the quantities, reasons and reviewer."), frappe.PermissionError)
+	with batch_review_context(doc.name):
+		doc.submit()
+	return _batch_detail(doc)
+
+
+@frappe.whitelist()
+def preview_batch_valuation(name: str):
+	from retailedge.stock_count_batch_valuation import calculate_batch_valuation
+
+	doc = _load(name, basis=BATCH_BASIS)
+	if not can_review_batch_counts(frappe.session.user):
+		frappe.throw(_("You do not have permission to view batch valuation."), frappe.PermissionError)
+	if cint(doc.docstatus) == 1:
+		return get_approved_valuation(name)
+	if get_recount(doc.name) or doc.count_status != "Ready for Review":
+		frappe.throw(_("Save the completed count before reviewing its valuation."))
+	return {"currency": doc.currency, **calculate_batch_valuation(doc)}
 
 
 @frappe.whitelist(methods=["POST"])

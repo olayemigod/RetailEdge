@@ -10,7 +10,7 @@ from frappe.model import get_permitted_fields
 from frappe.permissions import get_user_permissions
 from frappe.utils import cint
 
-from retailedge.stock_count_access import COUNT, COUNT_ITEM, can_access
+from retailedge.stock_count_access import COUNT, COUNT_ITEM, can_access, can_view_valuation
 from retailedge.stock_count_versions import _PRIVATE_FIELDS
 
 # Until link-restricted identity and historical voucher parity is qualified,
@@ -133,6 +133,57 @@ def can_edit_batch_count(doc):
 		return bool(frappe.has_permission(COUNT, "write", doc=doc, ignore_share_permissions=True))
 
 
+def batch_review_enabled():
+	return bool(cint(frappe.conf.get("retailedge_stock_count_batch_review_enabled", 0)))
+
+
+def can_review_batch_counts(user):
+	if not batch_review_enabled() or not can_read_batch_counts(user) or not can_view_valuation(user):
+		return False
+	if not frappe.has_permission(COUNT, "submit", user=user, ignore_share_permissions=True):
+		return False
+	return (
+		{"valuation_rate", "stock_value_difference"}.issubset(
+			get_permitted_fields("Stock Ledger Entry", user=user, permission_type="read")
+		)
+		and {"avg_rate", "total_amount"}.issubset(
+			get_permitted_fields("Serial and Batch Bundle", user=user, permission_type="read")
+		)
+		and {"incoming_rate", "stock_value_difference"}.issubset(
+			get_permitted_fields("Serial and Batch Entry", parenttype="Serial and Batch Bundle",
+				user=user, permission_type="read")
+		)
+	)
+
+
+_BATCH_REVIEW = ContextVar("retailedge_batch_review", default=None)
+
+
+@contextmanager
+def batch_review_context(name):
+	token = _BATCH_REVIEW.set((frappe.session.user, name))
+	try:
+		yield
+	finally:
+		_BATCH_REVIEW.reset(token)
+
+
+def review_context_matches(doc, user, ptype):
+	return bool(
+		ptype in ("write", "submit") and user == frappe.session.user
+		and doc.get("name") and _BATCH_REVIEW.get() == (user, doc.name)
+		and can_review_batch_counts(user)
+		and frappe.db.get_value(COUNT, doc.name, "docstatus") == 0
+	)
+
+
+def can_submit_batch_count(doc):
+	if not can_review_batch_counts(frappe.session.user) or cint(doc.docstatus):
+		return False
+	with batch_review_context(doc.name):
+		return bool(frappe.has_permission(COUNT, "submit", doc=doc, ignore_share_permissions=True))
+
+
 def readable_batch_names(user, scope_condition):
 	"""Return exact persisted eligible parents within a server-generated scope.
 
@@ -157,7 +208,7 @@ def readable_batch_names(user, scope_condition):
 			AND child.`parenttype` = %(count)s AND child.`parentfield` = 'items'
 		LEFT JOIN `tabBatch` batch ON batch.`name` = child.`batch_no`
 		WHERE ({scope_condition}) AND {table}.`count_basis` = 'Batch'
-			AND {table}.`quantity_only` = 1 AND {table}.`docstatus` = 0
+			AND {table}.`quantity_only` = 1 AND {table}.`docstatus` IN (0, 1)
 			AND NOT EXISTS (
 				SELECT 1 FROM `tabVersion` audit
 				WHERE audit.`ref_doctype` = %(count)s AND audit.`docname` = {table}.`name`

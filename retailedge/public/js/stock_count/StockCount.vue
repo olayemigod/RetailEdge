@@ -62,7 +62,7 @@
 					</section>
 					<section v-if="draft.name && isBatch" class="count-card">
 						<h3>Batch count evidence</h3>
-						<p>{{ canEdit ? "Record physical quantities for each batch." : "This batch count is read-only." }} Approval and stock reconciliation are not available for these counts.</p>
+						<p>{{ canEdit ? "Record physical quantities for each batch." : "This batch count is read-only." }}</p>
 						<div class="count-buttons"><button v-if="canUseNativeDesk" type="button" class="edge-button" :disabled="busy || dirty" @click="advancedCount">Advanced</button></div>
 						<p v-if="canUseNativeDesk && canEdit && !draft.native_editable">Use this page to save physical quantities. The Advanced view is read-only.</p>
 					</section>
@@ -70,6 +70,20 @@
 						<h3>{{ draft.recount ? "Count history" : "Recount or abandon" }}</h3>
 						<div v-if="draft.recount"><p>{{ draft.recount.status === "Abandoned" ? "Abandonment reason:" : "Recount reason:" }} {{ draft.recount.reason }}</p><p>Requested by {{ draft.recount.requested_by }}</p><button v-if="draft.recount.replacement_count" type="button" class="edge-button" :disabled="busy" @click="openCount(draft.recount.replacement_count)">Open Replacement Count</button></div>
 						<div v-if="draft.can_recount || draft.can_abandon"><EdgeTextarea v-model="recountReason" label="Reason for closing this count" :disabled="busy || dirty" :rows="2" /><div class="count-buttons"><button v-if="draft.can_recount" type="button" class="edge-button" :disabled="busy || dirty || !recountReason.trim()" @click="recount">Start Recount</button><button v-if="draft.can_abandon" type="button" class="edge-button" :disabled="busy || dirty || !recountReason.trim()" @click="abandon">Abandon Count</button></div></div>
+					</section>
+					<section v-if="draft.name && isBatch && (context.show_batch_costs || draft.approved_by)" class="count-card">
+						<h3>Count review</h3>
+						<p v-if="draft.approved_by">Approved by {{ draft.approved_by }} · {{ draft.approved_on }}</p>
+						<div class="count-buttons">
+							<button v-if="context.show_batch_costs && !draft.recount && !draft.docstatus && draft.count_status === 'Ready for Review'" type="button" class="edge-button" :disabled="busy || dirty" @click="preview">Review Valuation</button>
+							<button v-if="draft.can_approve" type="button" class="edge-button edge-button--primary" :disabled="busy || dirty" @click="approve">Approve Count</button>
+						</div>
+						<div v-if="context.show_batch_costs && draft.valuation" class="count-item-grid">
+							<div><small>Shortage value</small><div>{{ money(draft.valuation.shortage_value, draft.valuation.currency) }}</div></div>
+							<div><small>Excess value</small><div>{{ money(draft.valuation.excess_value, draft.valuation.currency) }}</div></div>
+							<div><small>Net variance value</small><div>{{ money(draft.valuation.net_variance_value, draft.valuation.currency) }}</div></div>
+						</div>
+						<p v-if="draft.valuation && !draft.valuation.cost_available">Some batch costs could not be verified. Review valuation before adjusting stock.</p>
 					</section>
 					<section v-if="draft.name && !isBatch" class="count-card">
 						<h3>Count sheet and approval</h3>
@@ -139,7 +153,7 @@ export default {
 			const cols = [field("name","Count"),field("as_at_date","As at Date"),field("company","Company"),field("branch","Branch"),field("warehouse","Warehouse"),
 				field("items_counted",this.isBatch ? "Batches Counted" : "Items Counted","Int"),field("variance_items",this.isBatch ? "Batches with Differences" : "Items with Differences","Int"),
 				field("shortage_qty","Shortage Quantity"),field("excess_qty","Excess Quantity"),field("action_status","Status","Data",{status:true})];
-			if (!this.isBatch && this.context.show_costs) cols.push(field("shortage","Shortage Value"),field("excess","Excess Value"),field("net_value","Net Variance Value"));
+			if (this.isBatch ? this.context.show_batch_costs : this.context.show_costs) cols.push(field("shortage","Shortage Value"),field("excess","Excess Value"),field("net_value","Net Variance Value"));
 			return cols;
 		},
 		registerRows() { return (this.register.rows || []).map(row => ({...row,
@@ -232,8 +246,8 @@ export default {
 			catch(error){this.error=this.message(error,"Unable to complete this action.");}finally{this.busy=false;} },
 		recount(){if(this.draft.can_recount && this.recountReason.trim() && window.confirm("Preserve this count and start a new count sheet for the same items?"))return this.action(this.isBatch?"start_batch_recount":"start_recount",{reason:this.recountReason.trim()});},
 		abandon(){if(this.draft.can_abandon && this.recountReason.trim() && window.confirm("Close this count without posting stock or creating a replacement? The original evidence will be preserved."))return this.action(this.isBatch?"abandon_batch_count":"abandon_saved_count",{reason:this.recountReason.trim()});},
-		approve(){if(window.confirm("Approve this saved count and preserve its evidence?"))return this.action("approve_count");},
-		async preview(){if(this.busy||this.dirty)return;this.busy=true;this.error="";try{this.draft.valuation=await call(API+"preview_valuation",{name:this.draft.name});}catch(error){this.error=this.message(error,"Unable to review the valuation.");}finally{this.busy=false;}},
+		approve(){if(window.confirm("Approve this saved count and preserve its evidence?"))return this.action(this.isBatch?"approve_batch_count":"approve_count");},
+		async preview(){if(this.busy||this.dirty)return;this.busy=true;this.error="";try{this.draft.valuation=await call(API+(this.isBatch?"preview_batch_valuation":"preview_valuation"),{name:this.draft.name});}catch(error){this.error=this.message(error,"Unable to review the valuation.");}finally{this.busy=false;}},
 		async prepare(){if(this.busy||this.dirty||!window.confirm("Prepare a native stock reconciliation draft from these approved differences?"))return;this.busy=true;this.error="";try{await call("retailedge.stock_count_reconciliation.create_reconciliation_draft",{stock_count:this.draft.name});this.installDraft(await call(API+"get_count",{name:this.draft.name}));}catch(error){this.error=this.message(error,"Unable to prepare reconciliation.");}finally{this.busy=false;}},
 		async uploadEvidence(){
 			if(this.busy||this.dirty||!this.canEdit)return;const name=this.draft.name,modified=this.draft.modified;

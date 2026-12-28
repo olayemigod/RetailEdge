@@ -40,7 +40,7 @@ def batch_closure_available():
 
 def _basis_allowed(doc, basis):
 	return count_basis(doc) == basis and (
-		basis == ITEM_BASIS or (basis == BATCH_BASIS and batch_closure_available() and not cint(doc.docstatus))
+		basis == ITEM_BASIS or (basis == BATCH_BASIS and batch_closure_available())
 	)
 
 
@@ -121,6 +121,11 @@ def can_close_count(doc, *, lock=False, basis=ITEM_BASIS):
 		return bool(frappe.has_permission(COUNT, "write", doc=doc, ignore_share_permissions=True))
 	if cint(doc.docstatus) != 1 or doc.count_status == "Balanced":
 		return False
+	if basis == BATCH_BASIS:
+		from retailedge.stock_count_batch_access import can_review_batch_counts
+
+		if not can_review_batch_counts(user):
+			return False
 	if not can_view_valuation(user) or not frappe.has_permission(COUNT, "submit", ignore_share_permissions=True):
 		return False
 	return _native_status(doc.name, lock=lock) in (None, 0, 2)

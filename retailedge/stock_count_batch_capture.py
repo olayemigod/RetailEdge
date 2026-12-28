@@ -105,4 +105,6 @@ def apply_batch_capture(doc, previous):
 	# per-batch monetary evidence and posting are not qualified.
 	doc.items_counted = evidence["batches_counted"]
 	doc.variance_items = evidence["batches_with_differences"]
-	doc.count_status = "Counting"
+	from retailedge.stock_count_batch_access import batch_review_enabled
+
+	doc.count_status = "Ready for Review" if batch_review_enabled() and evidence["complete"] else "Counting"

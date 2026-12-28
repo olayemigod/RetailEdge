@@ -61,6 +61,11 @@ def get_approved_valuation(stock_count: str) -> dict:
 	doc = frappe.get_doc(COUNT, stock_count)
 	if not frappe.has_permission(COUNT, "read", doc=doc, ignore_share_permissions=True):
 		frappe.throw(_("You do not have permission to view this Stock Count."), frappe.PermissionError)
+	from retailedge.stock_count_access import BATCH_BASIS, count_basis
+	from retailedge.stock_count_batch_access import can_review_batch_counts
+
+	if count_basis(doc) == BATCH_BASIS and not can_review_batch_counts(frappe.session.user):
+		frappe.throw(_("You do not have permission to view batch valuation."), frappe.PermissionError)
 	if cint(doc.docstatus) != 1:
 		frappe.throw(_("Stock Count has not been approved."))
 	evidence = frappe.db.get_value(
