@@ -18,6 +18,7 @@ from erpnext.stock.utils import get_stock_balance
 from frappe.utils import now_datetime
 
 from retailedge.stock_count_movement_guard import lock_ledger_ranges, read_ledger_guard
+from retailedge.stock_count_batch_guard import lock_batch_posting_scope, read_batch_ledger_guard
 
 from retailedge.tests.test_qa_runtime_supplier_stock_acceptance import TestQARuntimeSupplierStockAcceptance
 from retailedge.tests.upgrade_validation_fixture import (
@@ -155,3 +156,95 @@ def run():
 	if get_stock_balance(items[0], warehouse) != 6:
 		raise AssertionError("Expected one committed current-read control receipt")
 	print("STOCK_COUNT_CONCURRENCY_PROBE=PASS existing-range empty-range cancellation backdated-receipt current-read positive-controls")
+	_probe_batch_ranges(warehouse, sites_path)
+
+
+def _batch_mutation_worker(site, sites_path, doctype, name, field, value, *, commit_fixture=False):
+	"""Raw metadata mutation in the disposable probe ONLY, never product code."""
+	frappe.init(site=site, sites_path=sites_path)
+	try:
+		frappe.connect()
+		frappe.set_user("Administrator")
+		frappe.db.sql("SET SESSION innodb_lock_wait_timeout = 2")
+		try:
+			frappe.db.set_value(doctype, name, field, value, update_modified=False)
+			if commit_fixture:
+				if os.environ.get("CI") != "Yes" or site != "retail-ci.localhost" or not frappe.conf.get("allow_tests"):
+					raise RuntimeError("Disposable CI fixture required")
+				frappe.db.commit()
+			return "completed"
+		except (frappe.QueryTimeoutError, frappe.QueryDeadlockError):
+			return "blocked"
+		finally:
+			frappe.db.rollback()
+	finally:
+		frappe.destroy()
+
+
+def _probe_batch_ranges(warehouse, sites_path):
+	# Native tracked stock fixture on the same disposable CI site.
+	settings = ("enable_serial_and_batch_no_for_item", "do_not_use_batchwise_valuation")
+	old = {field: frappe.db.get_single_value("Stock Settings", field, cache=False) for field in settings}
+	try:
+		for field, value in zip(settings, (1, 0)):
+			frappe.db.set_single_value("Stock Settings", field, value, update_modified=False)
+		item = frappe.get_doc({"doctype": "Item", "item_code": f"COUNT-LOT-LOCK-{uuid4().hex[:10]}",
+			"item_name": "Batch lock QA", "item_group": ITEM_GROUP, "stock_uom": "Nos",
+			"is_stock_item": 1, "has_batch_no": 1}).insert().name
+		batch = frappe.get_doc({"doctype": "Batch", "batch_id": f"LOCK-{uuid4().hex[:10]}", "item": item}).insert().name
+		receipt = make_stock_entry(item_code=item, to_warehouse=warehouse, qty=5, rate=100,
+			company=COMPANY, batch_no=batch)
+		bundle = frappe.db.get_value("Stock Ledger Entry", {"voucher_type": "Stock Entry",
+			"voucher_no": receipt.name, "item_code": item, "is_cancelled": 0}, "serial_and_batch_bundle")
+		entry = frappe.db.get_value("Serial and Batch Entry", {"parent": bundle}, "name")
+		if not bundle or not entry:
+			raise AssertionError("Expected native batch receipt bundle")
+		frappe.db.commit()
+		snapshot = {"company": COMPANY, "branch": "CI probe only", "warehouse": warehouse,
+			"cutoff": now_datetime().isoformat(), "items": [{"item_code": item, "stock_uom": "Nos",
+				"system_qty": 5, "batches": [{"batch_no": batch, "system_qty": 5}]}]}
+		mutations = (
+			("Serial and Batch Entry", entry, "stock_value_difference", 501),
+			("Serial and Batch Bundle", bundle, "avg_rate", 101),
+			("Batch", batch, "disabled", 1),
+		)
+		with ThreadPoolExecutor(max_workers=1) as pool:
+			for doctype, name, field, value in mutations:
+				original = read_batch_ledger_guard(snapshot)
+				try:
+					lock_batch_posting_scope(snapshot)
+					if read_batch_ledger_guard(snapshot, locked=True) != original:
+						raise AssertionError("Locked batch digest did not match ordinary evidence")
+					result = pool.submit(_batch_mutation_worker, frappe.local.site, sites_path,
+						doctype, name, field, value).result(timeout=30)
+					if result != "blocked":
+						raise AssertionError(f"Native batch range did not protect {doctype}")
+				finally:
+					frappe.db.rollback()
+				if pool.submit(_batch_mutation_worker, frappe.local.site, sites_path,
+					doctype, name, field, value).result(timeout=30) != "completed":
+					raise AssertionError(f"Batch mutation did not recover after releasing {doctype} lock")
+			# Prove a committed bundle-only mutation cannot hide in an old
+			# repeatable-read snapshot. Restore the disposable fixture after.
+			original = read_batch_ledger_guard(snapshot)
+			original_value = frappe.db.get_value("Serial and Batch Entry", entry, "stock_value_difference")
+			if pool.submit(_batch_mutation_worker, frappe.local.site, sites_path, "Serial and Batch Entry",
+				entry, "stock_value_difference", original_value + 1, commit_fixture=True).result(timeout=30) != "completed":
+				raise AssertionError("Unable to commit batch-only current-read control")
+			try:
+				if read_batch_ledger_guard(snapshot) != original:
+					raise AssertionError("Expected old batch read snapshot")
+				lock_batch_posting_scope(snapshot)
+				if read_batch_ledger_guard(snapshot, locked=True) == original:
+					raise AssertionError("Current batch digest missed committed entry-only change")
+			finally:
+				frappe.db.rollback()
+				frappe.db.set_value("Serial and Batch Entry", entry, "stock_value_difference",
+					original_value, update_modified=False)
+				frappe.db.commit()
+		print("STOCK_COUNT_BATCH_RANGE_PROBE=PASS parent child master locks current-read positive-controls")
+	finally:
+		frappe.db.rollback()
+		for field, value in old.items():
+			frappe.db.set_single_value("Stock Settings", field, value, update_modified=False)
+		frappe.db.commit()

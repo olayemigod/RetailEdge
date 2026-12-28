@@ -151,3 +151,36 @@ class TestBatchMovementGuard(unittest.TestCase):
 		self.rows["Serial and Batch Bundle"] = []
 		with self.assertRaises(frappe.ValidationError):
 			self._read()
+
+
+	def test_locked_guard_matches_original_digest_and_reads_current_rows(self):
+		original = self._read()
+		with (
+			patch.object(guard, "read_ledger_guard", return_value={"fingerprint": "ordinary", "later_movements": False}) as native,
+			patch.object(guard, "get_encryption_key", return_value="unit-key"),
+			patch.object(guard, "_locked_rows", side_effect=lambda dt, filters, fields: self.rows[dt]) as reader,
+		):
+			current = guard.read_batch_ledger_guard(self.snapshot, locked=True)
+			self.assertEqual(current["fingerprint"], original)
+			native.assert_called_once_with(self.snapshot, locked=True)
+			self.assertEqual(reader.call_count, 4)
+
+	def test_strict_native_bundle_identity_and_signed_quantity(self):
+		scope = dict(company="C", item_code="A", warehouse="W", voucher_type="Stock Entry",
+			voucher_no="STE-1", voucher_detail_no="ROW-1")
+		sle = frappe._dict(**scope, actual_qty=-7)
+		parent = frappe._dict(**scope, docstatus=1, has_batch_no=1, has_serial_no=0,
+			is_cancelled=0, total_qty=-7)
+		entry_scope = {key: value for key, value in scope.items() if key != "company"}
+		entries = [frappe._dict(**entry_scope, parenttype="Serial and Batch Bundle",
+			parentfield="entries", docstatus=1, is_cancelled=0, batch_no=batch, qty=qty)
+			for batch, qty in (("B1", -5), ("B2", -2))]
+		with patch.object(guard.frappe, "get_precision", return_value=6):
+			guard._assert_bundle_movement(sle, [parent], entries)
+			for field, value in (("warehouse", "Other"), ("voucher_no", "Other"), ("qty", 5),
+				("qty", -4), ("docstatus", 0), ("serial_no", "SN-1")):
+				bad = [frappe._dict(entries[0], **{field: value}), entries[1]]
+				with self.subTest(field=field, value=value), self.assertRaises(frappe.ValidationError):
+					guard._assert_bundle_movement(sle, [parent], bad)
+			with self.assertRaises(frappe.ValidationError):
+				guard._assert_bundle_movement(sle, [frappe._dict(parent, total_qty=-6)], entries)
