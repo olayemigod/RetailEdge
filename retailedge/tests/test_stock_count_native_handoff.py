@@ -547,6 +547,7 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 		with (
 			patch.object(batch_access, "batch_read_enabled", return_value=True),
 			patch.object(batch_access, "batch_write_enabled", return_value=True),
+			patch.object(recount, "_batch_closure_enabled", return_value=False),
 			patch("retailedge.stock_count_access.should_hide_cost_price", return_value=True),
 		):
 			frappe.set_user(self.batch_reader)
@@ -617,8 +618,77 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 						workspace.save_batch_count(physical, name, str(saved["modified"]))
 				self.assertFalse(frappe.db.exists(service.HANDOFF, {"stock_count": name}))
 				self.assertFalse(frappe.db.exists(COUNT_VALUATION, {"stock_count": name}))
+				self._assert_operational_batch_closure(saved, physical)
 			finally:
 				frappe.set_user("Administrator")
+
+	def _assert_operational_batch_closure(self, original, values):
+		from frappe.client import save as native_save
+		from retailedge import stock_count_batch_access as batch_access
+
+		name, modified = original["name"], str(original["modified"])
+		with patch.object(recount, "_batch_closure_enabled", return_value=True):
+			before = workspace.get_batch_count(name)
+			self.assertTrue(before["can_recount"])
+			self.assertTrue(before["can_abandon"])
+			self.assertFalse(before["native_editable"])
+			with self.assertRaises(frappe.TimestampMismatchError):
+				workspace.start_batch_recount(name, "stale", "Recheck")
+			with self.assertRaises(frappe.ValidationError):
+				workspace.abandon_batch_count(name, modified, "")
+			with patch.object(batch_access, "batch_write_enabled", return_value=False):
+				self.assertFalse(workspace.get_batch_count(name)["can_recount"])
+				with self.assertRaises(frappe.PermissionError):
+					workspace.start_batch_recount(name, modified, "Denied")
+			with patch("retailedge.stock_count_access._scope_locations", return_value={}):
+				with self.assertRaises(frappe.PermissionError):
+					workspace.abandon_batch_count(name, modified, "Out of scope")
+			# Private closure links are never a generic native document action.
+			with self.assertRaises(frappe.PermissionError):
+				frappe.get_doc({"doctype": recount.RECOUNT, "stock_count": name,
+					"reason": "Direct bypass", "requested_by": self.batch_reader,
+					"requested_on": frappe.utils.now_datetime()}).insert(ignore_permissions=True)
+			replacement = workspace.start_batch_recount(name, modified, "Recheck physical count")
+			new_name = replacement["name"]
+			self.assertNotEqual(new_name, name)
+			self.assertTrue(replacement["is_recount"])
+			self.assertTrue(replacement["can_edit"])
+			self.assertFalse(replacement["native_editable"])
+			self.assertTrue(all(not row["counted"] and not row["counted_by"] for row in replacement["items"]))
+			self.assertEqual({row["batch_no"]: row["system_qty"] for row in replacement["items"]},
+				{row["batch_no"]: row["system_qty"] for row in before["items"]})
+			self.assertEqual(workspace.start_batch_recount(name, modified, "Retry")["name"], new_name)
+			self.assertEqual(frappe.db.count(recount.RECOUNT, {"stock_count": name}), 1)
+			old = workspace.get_batch_count(name)
+			self.assertEqual(old["items"], before["items"])
+			self.assertEqual(old["action_status"], "Recounted")
+			self.assertFalse(old["can_edit"])
+			self.assertFalse(old["can_recount"])
+			self.assertFalse(old["can_abandon"])
+			self.assertEqual(old["recount"]["requested_by"], self.batch_reader)
+			self.assertEqual(old["recount"]["replacement_count"], new_name)
+			self.assertNotIn("ledger_fingerprint", old)
+			self.assertEqual([row["name"] for row in workspace.get_register(
+				{"reference": name, "count_status": "Recounted"}, basis="Batch")["rows"]], [name])
+			with self.assertRaises(frappe.PermissionError):
+				workspace.save_batch_count(values, name, modified)
+			with self.assertRaises(frappe.PermissionError):
+				native_save(frappe.get_doc(COUNT, new_name).as_dict())
+			with self.assertRaises(frappe.ValidationError):
+				workspace.abandon_batch_count(name, modified, "Opposing action")
+			new_modified = str(replacement["modified"])
+			closed = workspace.abandon_batch_count(new_name, new_modified, "Counting stopped")
+			self.assertEqual(closed["action_status"], "Abandoned")
+			self.assertEqual(closed["recount"]["requested_by"], self.batch_reader)
+			self.assertFalse(closed["can_edit"])
+			self.assertEqual(workspace.abandon_batch_count(new_name, new_modified, "Retry")["recount"]["reason"],
+				"Counting stopped")
+			with self.assertRaises(frappe.ValidationError):
+				workspace.start_batch_recount(new_name, new_modified, "Opposing action")
+			for count_name in (name, new_name):
+				self.assertFalse(frappe.db.exists(service.HANDOFF, {"stock_count": count_name}))
+				self.assertFalse(frappe.db.exists(COUNT_VALUATION, {"stock_count": count_name}))
+			self.assertEqual(get_stock_balance(before["items"][0]["item_code"], self.warehouse), 6)
 
 	def test_balanced_count_retains_valuation_and_no_reconciliation(self):
 		count = self._count_and_approve(5)

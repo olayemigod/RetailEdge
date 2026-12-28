@@ -21,7 +21,7 @@ from retailedge.stock_count_movement_guard import assert_unchanged, read_ledger_
 from retailedge.stock_count_reconciliation import HANDOFF, NATIVE, posting_enabled
 from retailedge.stock_count_valuation import calculate_valuation, get_approved_valuation
 from retailedge.stock_count_recount import (
-	RECOUNT, abandon_count, can_close_count, can_start_recount, create_recount, get_recount, is_replacement,
+	RECOUNT, abandon_count, batch_closure_available, can_close_count, can_start_recount, create_recount, get_recount, is_replacement,
 )
 
 REGISTER_FIELDS = (
@@ -434,6 +434,7 @@ def _batch_detail(doc):
 		"count_basis": BATCH_BASIS,
 		"action_status": _closure_status(closure) if closure else doc.count_status,
 		"can_edit": not closure and can_edit_batch_count(doc), "quantity_differences": _quantity_summary(doc),
+		"native_editable": bool(not closure and frappe.session.user == "Administrator" and _permission("write", doc)),
 		"recount": _recount_summary(closure, basis=BATCH_BASIS), "is_recount": is_replacement(doc.name),
 		"can_recount": can_start_recount(doc, basis=BATCH_BASIS),
 		"can_abandon": can_close_count(doc, basis=BATCH_BASIS),
@@ -578,9 +579,8 @@ def abandon_saved_count(name: str, modified: str, reason: str):
 def start_batch_recount(name: str, modified: str, reason: str):
 	_require_access()
 	_require_basis(BATCH_BASIS)
-	if frappe.session.user != "Administrator":
+	if not batch_closure_available():
 		frappe.throw(_("You cannot close this batch count."), frappe.PermissionError)
-	_require_batch_write()
 	doc = _load(name, lock=True, basis=BATCH_BASIS)
 	_assert_revision(doc, modified)
 	return _batch_detail(create_recount(doc, reason, basis=BATCH_BASIS))
@@ -590,9 +590,8 @@ def start_batch_recount(name: str, modified: str, reason: str):
 def abandon_batch_count(name: str, modified: str, reason: str):
 	_require_access()
 	_require_basis(BATCH_BASIS)
-	if frappe.session.user != "Administrator":
+	if not batch_closure_available():
 		frappe.throw(_("You cannot close this batch count."), frappe.PermissionError)
-	_require_batch_write()
 	doc = _load(name, lock=True, basis=BATCH_BASIS)
 	_assert_revision(doc, modified)
 	return _batch_detail(abandon_count(doc, reason, basis=BATCH_BASIS))

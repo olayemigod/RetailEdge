@@ -20,14 +20,27 @@ _BATCH_CLOSURE = ContextVar("retailedge_batch_count_closure", default=None)
 
 
 def _batch_closure_enabled():
+	return bool(cint(frappe.conf.get("retailedge_stock_count_batch_closure_enabled", 0)))
+
+
+def batch_closure_available():
+	from retailedge.stock_count_batch_access import can_capture_batch_counts
 	from retailedge.stock_count_batch_capture import batch_capture_enabled
 
-	return frappe.session.user == "Administrator" and batch_capture_enabled()
+	user = frappe.session.user
+	if not batch_capture_enabled():
+		return False
+	if user == "Administrator":
+		return True
+	return bool(
+		_batch_closure_enabled() and can_capture_batch_counts(user)
+		and frappe.has_permission(COUNT, "write", user=user, ignore_share_permissions=True)
+	)
 
 
 def _basis_allowed(doc, basis):
 	return count_basis(doc) == basis and (
-		basis == ITEM_BASIS or (basis == BATCH_BASIS and _batch_closure_enabled() and not cint(doc.docstatus))
+		basis == ITEM_BASIS or (basis == BATCH_BASIS and batch_closure_available() and not cint(doc.docstatus))
 	)
 
 
@@ -44,8 +57,9 @@ def validate_new_closure(link):
 		return
 	if (
 		original != BATCH_BASIS or (link.replacement_count and replacement != BATCH_BASIS)
-		or _BATCH_CLOSURE.get() != (link.stock_count, link.replacement_count or "")
-		or not _batch_closure_enabled()
+		or _BATCH_CLOSURE.get() != (frappe.session.user, link.stock_count, link.replacement_count or "")
+		or link.requested_by != frappe.session.user
+		or not batch_closure_available()
 	):
 		frappe.throw(_("Close or replace a batch count through its Stock Count register."), frappe.PermissionError)
 
@@ -96,8 +110,14 @@ def can_close_count(doc, *, lock=False, basis=ITEM_BASIS):
 	if not frappe.has_permission(COUNT, "read", doc=doc, ignore_share_permissions=True):
 		return False
 	if cint(doc.docstatus) == 0:
-		if basis == BATCH_BASIS and _native_status(doc.name, lock=lock) is not None:
-			return False
+		if basis == BATCH_BASIS:
+			if _native_status(doc.name, lock=lock) is not None:
+				return False
+			# Same contextual native write authorization as quantity capture.
+			# No generic write permission survives this check.
+			from retailedge.stock_count_batch_access import can_edit_batch_count
+
+			return can_edit_batch_count(doc)
 		return bool(frappe.has_permission(COUNT, "write", doc=doc, ignore_share_permissions=True))
 	if cint(doc.docstatus) != 1 or doc.count_status == "Balanced":
 		return False
@@ -128,7 +148,7 @@ def _insert_closure(doc, reason, *, basis, replacement=None):
 	if basis != BATCH_BASIS:
 		link.insert(ignore_permissions=True)
 		return
-	token = _BATCH_CLOSURE.set((doc.name, link.replacement_count or ""))
+	token = _BATCH_CLOSURE.set((frappe.session.user, doc.name, link.replacement_count or ""))
 	try:
 		link.insert(ignore_permissions=True)
 	finally:
@@ -177,6 +197,17 @@ def create_recount(doc, reason, *, basis=ITEM_BASIS):
 		"doctype": COUNT, "count_basis": basis, "company": doc.company, "branch": doc.branch,
 		"warehouse": doc.warehouse, "as_at_date": nowdate(),
 		"items": [{"item_code": code, "counted": 0, "physical_qty": 0} for code in codes],
-	}).insert()
+	})
+	if basis == BATCH_BASIS:
+		from retailedge.stock_count_batch_access import batch_capture_context
+
+		# Scope the native insertion to the replacement only. No client
+		# supplies its identity, quantities, or previous evidence.
+		with batch_capture_context():
+			replacement.insert()
+		if not frappe.has_permission(COUNT, "read", doc=replacement, ignore_share_permissions=True):
+			frappe.throw(_("You do not have permission to view the replacement count."), frappe.PermissionError)
+	else:
+		replacement.insert()
 	_insert_closure(doc, reason, basis=basis, replacement=replacement)
 	return replacement

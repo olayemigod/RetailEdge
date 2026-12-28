@@ -110,3 +110,16 @@ class TestStockCountWorkspace(unittest.TestCase):
 			"rowKey(item)", "wasCounted(item)", "Batches with Differences", "draft.name && !isBatch",
 			"start_batch_recount", "abandon_batch_count", "Count history"):
 			self.assertIn(token, source)
+
+
+	def test_batch_closure_gate_checked_before_loading_parent(self):
+		with (
+			patch.object(workspace, "_require_access"),
+			patch.object(workspace, "_require_basis"),
+			patch.object(workspace, "batch_closure_available", return_value=False),
+			patch.object(workspace, "_load") as load,
+		):
+			for operation in (workspace.start_batch_recount, workspace.abandon_batch_count):
+				with self.assertRaises(frappe.PermissionError):
+					operation("SC-1", "saved", "Denied")
+			load.assert_not_called()
