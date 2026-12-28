@@ -551,6 +551,13 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 		):
 			frappe.set_user(self.batch_reader)
 			try:
+				from frappe.model import get_permitted_fields
+
+				# The native scalar list deliberately excludes Table fields.
+				fields = get_permitted_fields(COUNT, user=self.batch_reader, permission_type="write")
+				self.assertNotIn("items", fields)
+				self.assertTrue({"company", "branch", "warehouse", "as_at_date", "notes"}.issubset(fields))
+				self.assertTrue(batch_access._has_items_table_access(self.batch_reader, "write"))
 				self.assertTrue(batch_access.can_capture_batch_counts(self.batch_reader))
 				self.assertTrue(workspace.get_context()["can_capture_batch"])
 				self.assertIn(item, [row["value"] for row in workspace.search_options(

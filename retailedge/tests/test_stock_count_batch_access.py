@@ -16,6 +16,7 @@ class TestBatchReadAccess(unittest.TestCase):
 			patch.object(access, "batch_read_enabled", return_value=True),
 			patch.object(access, "can_access", return_value=True),
 			patch.object(access, "get_user_permissions", return_value={}),
+			patch.object(access, "_has_items_table_access", return_value=True),
 			patch.object(access.frappe, "has_permission", return_value=True),
 			patch.object(access, "get_permitted_fields", side_effect=lambda dt, **kwargs: {
 				"Item": ["item_name", "stock_uom"],
@@ -42,6 +43,8 @@ class TestBatchReadAccess(unittest.TestCase):
 			with patch.object(access, "get_permitted_fields", return_value=["name"]):
 				self.assertFalse(access.can_read_batch_counts(user))
 			with patch.object(access.frappe.db, "exists", return_value=True):
+				self.assertFalse(access.can_read_batch_counts(user))
+			with patch.object(access, "_has_items_table_access", return_value=False):
 				self.assertFalse(access.can_read_batch_counts(user))
 
 	def test_one_unreadable_identity_excludes_whole_count(self):
@@ -78,3 +81,33 @@ class TestBatchReadAccess(unittest.TestCase):
 					self.assertFalse(access.capture_context_matches(doc, user, "submit"))
 					raise RuntimeError("fixture")
 			self.assertFalse(access.capture_context_matches(doc, user, "write"))
+
+
+	def test_capture_checks_scalar_fields_and_native_table_level_separately(self):
+		user = "batch-reader@example.invalid"
+		with (
+			patch.object(access, "can_read_batch_counts", return_value=True),
+			patch.object(access, "batch_write_enabled", return_value=True),
+			patch.object(access.frappe, "has_permission", return_value=True),
+			patch.object(access.frappe, "get_meta") as get_meta,
+			patch.object(access, "get_permitted_fields", side_effect=lambda dt, **kwargs: {
+				access.COUNT: ["company", "branch", "warehouse", "as_at_date", "notes"],
+				access.COUNT_ITEM: ["item_code", "counted", "physical_qty", "reason"],
+			}[dt]),
+		):
+			meta = get_meta.return_value
+			meta.get_field.return_value = frappe._dict(fieldtype="Table", options=access.COUNT_ITEM, permlevel=0)
+			meta.get_permlevel_access.return_value = [0]
+			self.assertTrue(access.can_capture_batch_counts(user))
+			meta.get_permlevel_access.assert_called_with("write", user=user)
+			# A table-level restriction must not disappear just because the
+			# child scalar fields are all permitted.
+			meta.get_field.return_value.permlevel = 2
+			self.assertFalse(access.can_capture_batch_counts(user))
+			self.assertFalse(access._has_items_table_access(user, "read"))
+			meta.get_permlevel_access.return_value = [0, 2]
+			self.assertTrue(access.can_capture_batch_counts(user))
+			meta.get_field.return_value.options = "Other Child"
+			self.assertFalse(access.can_capture_batch_counts(user))
+			meta.get_field.return_value = None
+			self.assertFalse(access.can_capture_batch_counts(user))

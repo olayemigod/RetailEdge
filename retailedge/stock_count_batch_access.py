@@ -22,6 +22,16 @@ def batch_read_enabled():
 	return bool(cint(frappe.conf.get("retailedge_stock_count_batch_read_enabled", 0)))
 
 
+def _has_items_table_access(user, permission_type):
+	"""Native child-table container permissions are not scalar field permissions."""
+	meta = frappe.get_meta(COUNT)
+	field = meta.get_field("items")
+	return bool(
+		field and field.fieldtype == "Table" and field.options == COUNT_ITEM
+		and cint(field.permlevel) in meta.get_permlevel_access(permission_type, user=user)
+	)
+
+
 def can_read_batch_counts(user):
 	from retailedge.stock_count_batch_capture import batch_capture_enabled
 
@@ -49,6 +59,8 @@ def can_read_batch_counts(user):
 	if not {"batch_no", "qty", "warehouse"}.issubset(get_permitted_fields(
 		"Serial and Batch Entry", parenttype="Serial and Batch Bundle", user=user, permission_type="read",
 	)):
+		return False
+	if not _has_items_table_access(user, "read"):
 		return False
 	if not {"item_code", "batch_no", "item_name", "stock_uom", "system_qty", "counted",
 		"physical_qty", "variance_qty", "reason", "counted_by", "counted_on"}.issubset(
@@ -80,7 +92,8 @@ def can_capture_batch_counts(user):
 		for action in ("create", "write")):
 		return False
 	return (
-		{"company", "branch", "warehouse", "as_at_date", "notes", "items"}.issubset(
+		_has_items_table_access(user, "write")
+		and {"company", "branch", "warehouse", "as_at_date", "notes"}.issubset(
 			get_permitted_fields(COUNT, user=user, permission_type="write")
 		)
 		and {"item_code", "counted", "physical_qty", "reason"}.issubset(
