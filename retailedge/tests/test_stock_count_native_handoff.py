@@ -246,9 +246,109 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 							prepare_serial_draft_evidence(**scope, rows=rows, previous=saved)
 						with self.assertRaises(frappe.ValidationError):
 							workspace.save_count({**scope, "items": [{"item_code": item}]})
+						self._assert_native_serial_workspace(scope, serials, batches)
 		finally:
 			frappe.set_user("Administrator")
 			frappe.db.set_single_value("Stock Settings", field, original, update_modified=False)
+
+
+	def _assert_native_serial_workspace(self, scope, serials, batches):
+		from frappe.client import get as native_get, insert as native_insert, save as native_save
+		from frappe.desk.form.load import run_onload
+		from retailedge import stock_count_serial_access as access
+
+		values = {**{k: scope[k] for k in ("company", "branch", "warehouse", "as_at_date")},
+			"count_basis": "Serial", "items": [{"item_code": scope["item_codes"][0]}]}
+		with (
+			patch.object(access, "serial_capture_enabled", return_value=True),
+			patch("retailedge.stock_count_serial_capture.serial_capture_enabled", return_value=True),
+			patch.object(access, "serial_read_enabled", return_value=True),
+			patch.object(access, "serial_write_enabled", return_value=True),
+			patch.dict(frappe.conf, {"retailedge_stock_count_serial_closure_enabled": 1}),
+		):
+			frappe.set_user(self.batch_reader)
+			try:
+				self.assertTrue(workspace.get_context()["can_view_serial"])
+				self.assertTrue(workspace.get_context()["can_capture_serial"])
+				self.assertIn(scope["item_codes"][0], [row["value"] for row in workspace.search_options(
+					"item", txt=scope["item_codes"][0], company=COMPANY, branch=self.branch, count_basis="Serial")])
+				with self.assertRaises(frappe.PermissionError):
+					native_insert({"doctype": COUNT, **values})
+				sheet = workspace.save_serial_count(values)
+				name = sheet["name"]
+				self.assertTrue(sheet["can_edit"])
+				self.assertFalse(sheet["native_editable"])
+				self.assertEqual({row["serial_no"]: row["batch_no"] or "" for row in sheet["items"]},
+					{serials[0]: batches[0], serials[2]: batches[1]})
+				self.assertTrue(all(not row["counted"] and row["system_qty"] == 1 for row in sheet["items"]))
+				physical = {**values, "items": [{**row, "counted": 1,
+					"physical_qty": int(row["serial_no"] == serials[0]), "reason": "Physical serial check",
+					"counted_by": "Administrator", "system_qty": 999} for row in sheet["items"]]}
+				with self.assertRaises(frappe.TimestampMismatchError):
+					workspace.save_serial_count(physical, name, "stale")
+				for bad in (physical["items"][:-1], [dict(physical["items"][0], physical_qty=2), physical["items"][1]],
+					[dict(physical["items"][0], serial_no=serials[1]), physical["items"][1]],
+					[dict(physical["items"][0], batch_no="Invalid"), physical["items"][1]]):
+					with self.assertRaises(frappe.ValidationError):
+						workspace.save_serial_count({**physical, "items": bad}, name, str(sheet["modified"]))
+				saved = workspace.save_serial_count(physical, name, str(sheet["modified"]))
+				self.assertEqual(saved["items_counted"], 2)
+				self.assertEqual(saved["variance_items"], 1)
+				self.assertEqual(saved["quantity_differences"],
+					[{"stock_uom": "Nos", "shortage_qty": 1, "excess_qty": 0}])
+				self.assertTrue(all(row["system_qty"] == 1 and row["counted_by"] == self.batch_reader
+					for row in saved["items"]))
+				self.assertNotIn("valuation", saved)
+				self.assertNotIn("ledger_fingerprint", saved)
+				self.assertEqual([row["name"] for row in workspace.get_register(
+					{"reference": name}, basis="Serial")["rows"]], [name])
+				self.assertEqual(workspace.get_register({"reference": name})["rows"], [])
+				doc = frappe.get_doc(COUNT, name)
+				self.assertTrue(doc.ledger_fingerprint)
+				self.assertIsNone(native_get(COUNT, name).get("ledger_fingerprint"))
+				run_onload(doc)
+				self.assertFalse(doc.get_onload("batch_count_editable"))
+				for action in (
+					lambda: native_save(doc.as_dict()),
+					lambda: frappe.get_doc(COUNT, name).submit(),
+					lambda: workspace.approve_count(name, str(saved["modified"])),
+					lambda: service.create_reconciliation_draft(name),
+					lambda: get_approved_valuation(name),
+				):
+					with self.assertRaises(frappe.PermissionError):
+						action()
+				with patch.object(access, "serial_write_enabled", return_value=False):
+					self.assertFalse(workspace.get_serial_count(name)["can_edit"])
+					with self.assertRaises(frappe.PermissionError):
+						workspace.save_serial_count(physical, name, str(saved["modified"]))
+				with patch("retailedge.stock_count_access._scope_locations", return_value={}):
+					self.assertEqual(workspace.get_register({"reference": name}, basis="Serial")["rows"], [])
+					with self.assertRaises(frappe.PermissionError):
+						workspace.get_serial_count(name)
+				if batches[0]:
+					with patch.object(access, "can_read_mixed_serials", return_value=False):
+						self.assertEqual(workspace.get_register({"reference": name}, basis="Serial")["rows"], [])
+						with self.assertRaises(frappe.PermissionError):
+							workspace.get_serial_count(name)
+				replacement = workspace.start_serial_recount(name, str(saved["modified"]), "Recheck serials")
+				self.assertTrue(replacement["is_recount"])
+				self.assertTrue(all(not row["counted"] for row in replacement["items"]))
+				self.assertEqual(workspace.start_serial_recount(name, str(saved["modified"]), "Retry")["name"],
+					replacement["name"])
+				old = workspace.get_serial_count(name)
+				self.assertEqual(old["items"], saved["items"])
+				self.assertEqual(old["action_status"], "Recounted")
+				self.assertFalse(old["can_edit"])
+				self.assertEqual(old["recount"]["replacement_count"], replacement["name"])
+				closed = workspace.abandon_serial_count(replacement["name"], str(replacement["modified"]), "Stop count")
+				self.assertEqual(closed["action_status"], "Abandoned")
+				self.assertFalse(closed["can_edit"])
+				for count_name in (name, replacement["name"]):
+					self.assertFalse(frappe.db.exists(service.HANDOFF, {"stock_count": count_name}))
+					self.assertFalse(frappe.db.exists(COUNT_VALUATION, {"stock_count": count_name}))
+				self.assertEqual(get_stock_balance(scope["item_codes"][0], self.warehouse), 2)
+			finally:
+				frappe.set_user("Administrator")
 
 	def test_batch_only_history_uses_native_cutoff_and_preserves_zero_identity(self):
 		# Batch/serial capability is opt-in on the pinned ERPNext test site.

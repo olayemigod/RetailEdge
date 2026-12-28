@@ -952,3 +952,65 @@ test("batch review displays separate costs and uses batch approval and native dr
     await context.close().catch(() => {});
   }
 });
+
+
+test("serial counts retain exact identity and require an explicit presence choice", async ({ browser }) => {
+  const { context, page } = await newPersona(browser, USERS.manager);
+  let sheet = {
+    name: "SC-QA-SERIAL", count_basis: "Serial", docstatus: 0, count_status: "Counting", action_status: "Counting",
+    company: "Example Company", branch: "Example Branch", warehouse: "Example Warehouse",
+    as_at_date: "2026-12-26", modified: "saved", can_edit: true, native_editable: false,
+    can_approve: false, can_recount: false, can_abandon: false, can_prepare_reconciliation: false,
+    items_counted: 0, variance_items: 0, items: [
+      {item_code:"TRACKED", item_name:"Tracked item", serial_no:"SER-1", batch_no:"LOT-1", stock_uom:"Nos", counted:0, system_qty:1, physical_qty:0, variance_qty:0},
+      {item_code:"TRACKED", item_name:"Tracked item", serial_no:"SER-2", batch_no:"LOT-1", stock_uom:"Nos", counted:0, system_qty:1, physical_qty:0, variance_qty:0},
+    ],
+  };
+  try {
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_context*", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      Object.assign(json.message, { can_view_serial:true, can_capture_serial:true, can_create:true });
+      await route.fulfill({ response, json });
+    });
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_register*", route => {
+      const req = route.request();
+      const serial = (req.postData() || "").includes("Serial") || req.url().includes("basis=Serial");
+      return route.fulfill({ json: { message: { rows:serial?[sheet]:[], page:1, has_next:false, has_previous:false } } });
+    });
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_serial_count*", route => route.fulfill({json:{message:sheet}}));
+    let saved;
+    await page.route("**/api/method/retailedge.stock_count_workspace.save_serial_count*", async route => {
+      const payload = new URLSearchParams(route.request().postData() || "");
+      let values = payload.get("values");
+      if (!values) values = route.request().postDataJSON().values;
+      const parsed = typeof values === "string" ? JSON.parse(values) : values;
+      saved = parsed.items;
+      sheet = {...sheet, items_counted:2, variance_items:1, items:sheet.items.map((row,i)=>({...row,...saved[i]}))};
+      await route.fulfill({json:{message:sheet}});
+    });
+    await openProductPage(page, "stock-count", "Stock Count Register", "Stock Count");
+    await page.getByRole("button",{name:"Serial Counts",exact:true}).click();
+    await expect(page.getByRole("heading",{name:"Serial Count Register",exact:true})).toBeVisible();
+    await page.getByText(sheet.name,{exact:true}).click();
+    const first = page.locator(".count-item").filter({has:page.getByText("SER-1",{exact:true})});
+    const second = page.locator(".count-item").filter({has:page.getByText("SER-2",{exact:true})});
+    await expect(first.getByText("Not counted",{exact:true})).toBeVisible();
+    await first.getByRole("button",{name:"Present",exact:true}).click();
+    await second.getByRole("button",{name:"Missing",exact:true}).click();
+    await expect(first.getByRole("button",{name:"Present",exact:true})).toHaveAttribute("aria-pressed","true");
+    await expect(second.getByRole("button",{name:"Missing",exact:true})).toHaveAttribute("aria-pressed","true");
+    await page.getByRole("button",{name:"Save Draft",exact:true}).click();
+    await expect.poll(()=>saved).toEqual([
+      expect.objectContaining({serial_no:"SER-1",batch_no:"LOT-1",counted:1,physical_qty:1}),
+      expect.objectContaining({serial_no:"SER-2",batch_no:"LOT-1",counted:1,physical_qty:0}),
+    ]);
+    for(const label of ["Remove","Approve Count","Review Valuation","Prepare Reconciliation"])
+      await expect(page.getByRole("button",{name:label,exact:true})).toHaveCount(0);
+    await page.getByRole("button",{name:"Back to Register",exact:true}).click();
+    await page.getByRole("button",{name:"Item Counts",exact:true}).click();
+    await expect(page.getByRole("heading",{name:"Stock Count Register",exact:true})).toBeVisible();
+  } finally {
+    await context.close().catch(()=>{});
+  }
+});
