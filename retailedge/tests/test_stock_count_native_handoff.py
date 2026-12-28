@@ -488,8 +488,9 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 				self.assertEqual(workspace.get_register({"reference": sheet.name})["rows"], [])
 				native = native_get(COUNT, sheet.name)
 				self.assertEqual(len(native["items"]), len(quantities))
-				self.assertNotIn("ledger_fingerprint", native)
-				self.assertNotIn("evidence_sha256", native)
+				# Native as_dict retains absent DocType fields as null.
+				self.assertIsNone(native.get("ledger_fingerprint"))
+				self.assertIsNone(native.get("evidence_sha256"))
 				doc = frappe.get_doc(COUNT, sheet.name)
 				run_onload(doc)
 				self.assertFalse(doc.get_onload("batch_count_editable"))
