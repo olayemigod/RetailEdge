@@ -32,7 +32,7 @@ from retailedge.tests.upgrade_validation_fixture import (
 INDEX = "item_code_warehouse_posting_datetime_creation_index"
 
 
-def _worker(site, sites_path, item_code, warehouse, *, receipt=None, backdate=None, commit_fixture=False):
+def _worker(site, sites_path, item_code, warehouse, *, receipt=None, backdate=None, batch_no=None, commit_fixture=False):
 	frappe.init(site=site, sites_path=sites_path)
 	try:
 		frappe.connect()
@@ -43,7 +43,8 @@ def _worker(site, sites_path, item_code, warehouse, *, receipt=None, backdate=No
 				frappe.get_doc("Stock Entry", receipt).cancel()
 			else:
 				make_stock_entry(item_code=item_code, to_warehouse=warehouse, qty=1, rate=100, company=COMPANY,
-					**({"posting_date": backdate, "posting_time": "00:00:00"} if backdate else {}))
+					**({"posting_date": backdate, "posting_time": "00:00:00"} if backdate else {}),
+					**({"batch_no": batch_no} if batch_no else {}))
 			# Normal lock probes never commit stock. The current-read control
 			# deliberately commits one receipt on the disposable CI site only.
 			if commit_fixture:
@@ -209,6 +210,32 @@ def _probe_batch_ranges(warehouse, sites_path):
 			("Batch", batch, "disabled", 1),
 		)
 		with ThreadPoolExecutor(max_workers=1) as pool:
+			# Actual native tracked receipt/cancel attempts must contend
+			# with the complete batch transaction guard, not just raw rows.
+			for arguments in ({"batch_no": batch}, {"receipt": receipt.name}):
+				try:
+					lock_batch_posting_scope(snapshot)
+					if pool.submit(_worker, frappe.local.site, sites_path, item, warehouse,
+						**arguments).result(timeout=30) != "blocked":
+						raise AssertionError("Native tracked stock operation bypassed the batch range lock")
+				finally:
+					frappe.db.rollback()
+				if pool.submit(_worker, frappe.local.site, sites_path, item, warehouse,
+					**arguments).result(timeout=30) != "completed":
+					raise AssertionError("Native tracked stock operation failed after lock release")
+			# The empty reservation index range also needs a positive
+			# insertion control. This is a raw disposable fixture probe,
+			# not qualification of the native Sales Order reservation UX.
+			try:
+				lock_batch_posting_scope(snapshot)
+				if pool.submit(_reservation_gap_worker, frappe.local.site, sites_path, item,
+					warehouse).result(timeout=30) != "blocked":
+					raise AssertionError("Concurrent reservation insert bypassed the range lock")
+			finally:
+				frappe.db.rollback()
+			if pool.submit(_reservation_gap_worker, frappe.local.site, sites_path, item,
+				warehouse).result(timeout=30) != "completed":
+				raise AssertionError("Reservation insertion did not recover after lock release")
 			for doctype, name, field, value in mutations:
 				original = read_batch_ledger_guard(snapshot)
 				try:
@@ -242,9 +269,34 @@ def _probe_batch_ranges(warehouse, sites_path):
 				frappe.db.set_value("Serial and Batch Entry", entry, "stock_value_difference",
 					original_value, update_modified=False)
 				frappe.db.commit()
-		print("STOCK_COUNT_BATCH_RANGE_PROBE=PASS parent child master locks current-read positive-controls")
+		print("STOCK_COUNT_BATCH_RANGE_PROBE=PASS tracked-receipt cancellation reservation-gap parent child master current-read positive-controls")
 	finally:
 		frappe.db.rollback()
 		for field, value in old.items():
 			frappe.db.set_single_value("Stock Settings", field, value, update_modified=False)
 		frappe.db.commit()
+
+
+def _reservation_gap_worker(site, sites_path, item_code, warehouse):
+	"""Disposable raw index-gap test; roll back the row in every case."""
+	frappe.init(site=site, sites_path=sites_path)
+	try:
+		frappe.connect()
+		frappe.set_user("Administrator")
+		if os.environ.get("CI") != "Yes" or site != "retail-ci.localhost" or not frappe.conf.get("allow_tests"):
+			raise RuntimeError("Disposable CI fixture required")
+		frappe.db.sql("SET SESSION innodb_lock_wait_timeout = 2")
+		try:
+			frappe.db.sql(
+				"""INSERT INTO `tabStock Reservation Entry`
+				(name, item_code, warehouse, docstatus, status, reserved_qty, delivered_qty)
+				VALUES (%s, %s, %s, 0, 'Draft', 1, 0)""",
+				(f"COUNT-RESERVE-{uuid4().hex[:10]}", item_code, warehouse),
+			)
+			return "completed"
+		except (frappe.QueryTimeoutError, frappe.QueryDeadlockError):
+			return "blocked"
+		finally:
+			frappe.db.rollback()
+	finally:
+		frappe.destroy()

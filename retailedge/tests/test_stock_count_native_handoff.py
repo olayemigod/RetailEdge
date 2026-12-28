@@ -824,14 +824,14 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 				for doctype in ("Stock Ledger Entry", "GL Entry"):
 					self.assertFalse(frappe.db.exists(doctype, {"voucher_type": service.NATIVE, "voucher_no": draft.name}))
 				self.assertEqual(get_stock_balance(item, self.warehouse), 6)
-				self._assert_native_batch_post_and_reverse(item, first, second, empty, draft.name, name)
+				self._assert_native_batch_post_and_reverse(item, first, second, empty, draft.name, name, zero_draft.name)
 		finally:
 			frappe.set_user("Administrator")
 			for field, value in old_settings.items():
 				frappe.db.set_single_value("Stock Settings", field, value, update_modified=False)
 
 
-	def _assert_native_batch_post_and_reverse(self, item, first, second, empty, draft_name, count_name):
+	def _assert_native_batch_post_and_reverse(self, item, first, second, empty, draft_name, count_name, stale_zero_draft):
 		from erpnext.stock.doctype.batch.batch import get_batch_qty
 		from retailedge import stock_count_batch_posting as posting
 
@@ -845,6 +845,21 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 			patch.object(service, "batch_posting_enabled", return_value=True),
 			stock_fixture.TestQARuntimeSupplierStockAcceptance._temporary_perpetual_inventory(self),
 		):
+			# Simulate a native postcondition failure after native ledger/GL
+			# creation. The request transaction must not leave partial evidence.
+			frappe.db.savepoint("batch_count_postcondition")
+			try:
+				with patch.object(posting, "_assert_gl", side_effect=frappe.ValidationError("Injected postcondition failure")):
+					with self.assertRaisesRegex(frappe.ValidationError, "Injected postcondition failure"):
+						frappe.get_doc(service.NATIVE, draft_name).submit()
+			finally:
+				frappe.db.rollback(save_point="batch_count_postcondition")
+				frappe.clear_document_cache(service.NATIVE, draft_name)
+			self.assertEqual(frappe.db.get_value(service.NATIVE, draft_name, "docstatus"), 0)
+			self.assertEqual(quantities(), {first: 4, second: 2, empty: 0})
+			for doctype in ("Stock Ledger Entry", "GL Entry"):
+				self.assertFalse(frappe.db.exists(doctype, {"voucher_type": service.NATIVE, "voucher_no": draft_name}))
+			self.assertFalse(frappe.db.get_value(service.HANDOFF, {"stock_count": count_name}, "batch_posted_fingerprint"))
 			draft = frappe.get_doc(service.NATIVE, draft_name)
 			draft.submit()
 			self.assertEqual(draft.docstatus, 1)
@@ -883,6 +898,32 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 			self.assertEqual(workspace.get_batch_count(count_name)["action_status"], "Reconciliation Cancelled")
 			self.assertEqual(service.create_reconciliation_draft(count_name)["docstatus"], 2)
 			self.assertEqual(get_approved_valuation(count_name)["net_variance_value"], 60)
+			# Even though cancellation restored quantities, a different
+			# previously approved sheet must not silently reuse the old guard.
+			with self.assertRaises(frappe.ValidationError):
+				frappe.get_doc(service.NATIVE, stale_zero_draft).submit()
+			self.assertEqual(frappe.db.get_value(service.NATIVE, stale_zero_draft, "docstatus"), 0)
+			frappe.set_user("Administrator")
+			scope = {"company": COMPANY, "branch": self.branch, "warehouse": self.warehouse,
+				"as_at_date": nowdate(), "count_basis": "Batch", "items": [{"item_code": item}]}
+			initial = workspace.save_batch_count(scope)
+			values = {**scope, "items": [{**row, "counted": 1,
+				"physical_qty": 0 if row["batch_no"] == first else row["system_qty"],
+				"reason": "Zero physical stock"} for row in initial["items"]]}
+			sheet = workspace.save_batch_count(values, initial["name"], str(initial["modified"]))
+			frappe.set_user(self.batch_reviewer)
+			approved = workspace.approve_batch_count(sheet["name"], str(sheet["modified"]))
+			self.assertEqual(approved["valuation"]["net_variance_value"], -400)
+			zero = frappe.get_doc(service.NATIVE, service.create_reconciliation_draft(sheet["name"])["name"])
+			zero.submit()
+			self.assertEqual(quantities(), {first: 0, second: 2, empty: 0})
+			self.assertEqual(get_stock_balance(item, self.warehouse), 2)
+			self.assertEqual(len(frappe.get_all("Stock Ledger Entry", filters={
+				"voucher_type": service.NATIVE, "voucher_no": zero.name, "is_cancelled": 0,
+			}, fields=["name"])), 1)
+			zero.cancel()
+			self.assertEqual(quantities(), {first: 4, second: 2, empty: 0})
+			self.assertEqual(get_stock_balance(item, self.warehouse), 6)
 
 	def test_balanced_count_retains_valuation_and_no_reconciliation(self):
 		count = self._count_and_approve(5)

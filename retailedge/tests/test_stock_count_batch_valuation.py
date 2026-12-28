@@ -76,3 +76,43 @@ class TestBatchCostAndHandoff(unittest.TestCase):
 		):
 			handoff.validate_new_batch_handoff(frappe._dict(stock_count="SC-1",
 				stock_reconciliation="SR-1", created_by=frappe.session.user))
+
+
+	def test_postcondition_failure_precedes_private_posting_evidence(self):
+		from retailedge import stock_count_batch_posting as posting
+
+		doc = frappe._dict(docstatus=1, name="SR-1")
+		with (
+			patch.object(posting, "assert_native_batch_payload"),
+			patch.object(posting, "_assert_posted_movements"),
+			patch.object(posting, "_assert_gl", side_effect=frappe.ValidationError("GL parity")),
+			patch.object(posting, "_handoff_record") as link,
+			patch.object(posting.frappe.db, "set_value") as persist,
+		):
+			with self.assertRaises(frappe.ValidationError):
+				posting.after_post(doc, self.doc, [], self.valuation)
+			link.assert_not_called()
+			persist.assert_not_called()
+
+	def test_batch_reverse_rejects_missing_or_changed_posting_fingerprint(self):
+		from retailedge import stock_count_batch_posting as posting
+
+		doc = frappe._dict(docstatus=2, name="SR-1")
+		with (
+			patch.object(posting, "_handoff_record", return_value=frappe._dict(
+				batch_posted_cutoff=None, batch_posted_fingerprint=None)),
+			self.assertRaises(frappe.ValidationError),
+		):
+			posting.before_reverse(doc, self.doc, [], self.valuation)
+		with (
+			patch.object(posting, "_handoff_record", return_value=frappe._dict(
+				batch_posted_cutoff="2026-12-28 12:00:00", batch_posted_fingerprint="original")),
+			patch.object(posting, "_current_snapshot", return_value={}),
+			patch.object(posting, "_lock_valuation_configuration"),
+			patch.object(posting, "lock_batch_posting_scope"),
+			patch.object(posting, "read_batch_ledger_guard", return_value={"fingerprint": "changed"}),
+			patch.object(posting, "_assert_posted_movements") as native,
+		):
+			with self.assertRaises(frappe.ValidationError):
+				posting.before_reverse(doc, self.doc, [], self.valuation)
+			native.assert_not_called()

@@ -33,7 +33,8 @@ def _lock_valuation_configuration(count):
 	# The locks are intentionally conservative for this initial, off-by-default
 	# qualification. Do not use a global advisory lock or change isolation.
 	for doctype, name, fields in [
-		("Company", count.company, ("name", "valuation_method", "default_currency", "enable_perpetual_inventory")),
+		("Company", count.company, ("name", "valuation_method", "default_currency", "enable_perpetual_inventory",
+			"stock_adjustment_account", "cost_center")),
 		("Warehouse", count.warehouse, ("name", "company", "disabled", "is_group", "account")),
 		*[("Item", code, ("name", "valuation_method", "stock_uom", "disabled", "has_batch_no", "has_serial_no"))
 			for code in sorted({row.item_code for row in count.items})],
@@ -54,6 +55,15 @@ def _lock_valuation_configuration(count):
 		frappe.throw(_("Stock settings changed. Review this count again."))
 
 
+def _assert_adjustment_account(doc):
+	# Native default Stock Reconciliation account, not a user-supplied
+	# substitute after approval. Native ERPNext still validates the account.
+	if cint(erpnext.is_perpetual_inventory_enabled(doc.company)):
+		account = frappe.db.get_value("Company", doc.company, "stock_adjustment_account")
+		if not account or doc.expense_account != account:
+			frappe.throw(_("Use the Company's stock adjustment account for this Stock Count."))
+
+
 def before_post(doc, count, expected, valuation):
 	# Same-day native posting only in the first qualification; never turn a
 	# historical physical count into a backdated accounting adjustment.
@@ -61,6 +71,7 @@ def before_post(doc, count, expected, valuation):
 		frappe.throw(_("Prepare a new reconciliation for today's stock posting date."))
 	snapshot, _guard = read_frozen_batch_snapshot(count)
 	_lock_valuation_configuration(count)
+	_assert_adjustment_account(doc)
 	lock_batch_posting_scope(snapshot)
 	current = read_batch_ledger_guard(snapshot, locked=True)
 	assert_unchanged(count.ledger_fingerprint, current)
@@ -159,11 +170,20 @@ def _assert_gl(doc, valuation, *, cancelled=False):
 		if rows:
 			frappe.throw(_("Unexpected accounting entries were created for this Stock Count."))
 		return
+	_assert_adjustment_account(doc)
+	expected = defaultdict(float)
+	costs = {(row["item_code"], row["batch_no"]): row["variance_value"] for row in valuation["items"]}
+	account_map = doc.get_inventory_account_map()
+	for row in doc.items:
+		account = doc.get_inventory_account_dict(row, account_map).get("account")
+		if not account or account == doc.expense_account:
+			frappe.throw(_("Native inventory and stock adjustment accounts must be distinct."))
+		expected[account] += flt(costs[(row.item_code, row.batch_no)])
+	expected[doc.expense_account] = -net
 	if (
 		flt(sum(by_account.values()), precision)
-		or flt(by_account[doc.expense_account], precision) != flt(-net, precision)
-		or flt(sum(value for account, value in by_account.items() if account != doc.expense_account), precision)
-		!= flt(net, precision)
+		or any(flt(by_account.get(account, 0), precision) != flt(expected.get(account, 0), precision)
+			for account in set(by_account) | set(expected))
 	):
 		frappe.throw(_("Native accounting entries do not match the approved Stock Count value."))
 
@@ -177,6 +197,8 @@ def _handoff_record(count):
 
 
 def after_post(doc, count, expected, valuation):
+	if cint(doc.docstatus) != 1:
+		frappe.throw(_("Stock Count posting evidence requires a submitted reconciliation."))
 	# Runs after native on_submit; any discrepancy raises inside the native
 	# request transaction so the entire stock/GL posting is rolled back.
 	assert_native_batch_payload(doc, count, expected, valuation, posted=True)
@@ -217,6 +239,8 @@ def before_reverse(doc, count, expected, valuation):
 
 
 def after_reverse(doc, count, valuation):
+	if cint(doc.docstatus) != 2:
+		frappe.throw(_("Stock Count reversal requires a cancelled reconciliation."))
 	snapshot = _current_snapshot(count)
 	_assert_quantities(count, snapshot, posted=False)
 	if _voucher_rows("Stock Ledger Entry", doc, ["name"]):

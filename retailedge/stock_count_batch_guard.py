@@ -181,7 +181,7 @@ def lock_batch_posting_scope(snapshot):
 				if bundle in active:
 					frappe.throw(_("A stock batch bundle is linked to more than one active movement."))
 				active[bundle] = row
-			elif not row.batch_no:
+			elif not row.batch_no or batch_items.get(row.batch_no) != row.item_code:
 				frappe.throw(_("Stock batch movement identities could not be verified."))
 
 	# Lock parent rows and child parent-index ranges, including empty ranges.
