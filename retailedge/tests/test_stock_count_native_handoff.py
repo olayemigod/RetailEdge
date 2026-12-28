@@ -170,6 +170,86 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 		finally:
 			frappe.set_user("Administrator")
 
+	def test_serial_and_combined_history_uses_native_movement_identities(self):
+		from datetime import datetime
+
+		from retailedge.stock_count_serial_baseline import read_serial_count_baseline
+		from retailedge.stock_count_serial_evidence import prepare_serial_draft_evidence
+
+		field = "enable_serial_and_batch_no_for_item"
+		original = frappe.db.get_single_value("Stock Settings", field, cache=False)
+		try:
+			frappe.db.set_single_value("Stock Settings", field, 1, update_modified=False)
+			stock_fixture.TestQARuntimeSupplierStockAcceptance._ensure_stock_entry_type("Material Issue")
+			day = nowdate()
+			with patch("retailedge.guided_entry_context.get_operating_context", return_value={"company": COMPANY}):
+				for mixed in (False, True):
+					with self.subTest(mixed=mixed):
+						suffix = uuid4().hex[:10]
+						item = frappe.get_doc({"doctype": "Item", "item_code": f"COUNT-SERIAL-{suffix}",
+							"item_name": "Tracked Count QA", "item_group": ITEM_GROUP, "stock_uom": "Nos",
+							"is_stock_item": 1, "has_serial_no": 1, "has_batch_no": int(mixed),
+							"serial_no_series": f"SC-{suffix}-.#####",
+						}).insert().name
+						batches = ["", ""]
+						if mixed:
+							batches = [frappe.get_doc({"doctype": "Batch", "batch_id": f"SC-{suffix}-B{i}",
+								"item": item}).insert().name for i in (1, 2)]
+						serials = [frappe.get_doc({"doctype": "Serial No", "serial_no": f"SC-{suffix}-S{i}",
+							"item_code": item, "company": COMPANY, "batch_no": batches[0] if i < 3 else batches[1],
+						}).insert().name for i in (1, 2, 3)]
+						for numbers, batch, time in ((serials[:2], batches[0], "00:00:01"),
+							(serials[2:], batches[1], "00:00:02")):
+							make_stock_entry(item_code=item, to_warehouse=self.warehouse, qty=len(numbers),
+								company=COMPANY, rate=100, serial_no=numbers, batch_no=batch or None,
+								posting_date=day, posting_time=time)
+						make_stock_entry(item_code=item, from_warehouse=self.warehouse, qty=2,
+							company=COMPANY, serial_no=serials[:2], batch_no=batches[0] or None,
+							posting_date=day, posting_time="00:00:03")
+						scope = dict(company=COMPANY, branch=self.branch, warehouse=self.warehouse,
+							as_at_date=day, item_codes=[item])
+						past = read_serial_count_baseline(**scope,
+							frozen_cutoff=datetime.fromisoformat(f"{day}T00:00:02"))["items"][0]
+						self.assertEqual(past["system_qty"], 3)
+						self.assertEqual({r["serial_no"]: r["batch_no"] for r in past["serials"]},
+							{serials[0]: batches[0], serials[1]: batches[0], serials[2]: batches[1]})
+						# Current serial master warehouse cannot determine a past count.
+						self.assertFalse(frappe.db.get_value("Serial No", serials[0], "warehouse"))
+						current = read_serial_count_baseline(**scope)["items"][0]
+						self.assertEqual(current["system_qty"], 1)
+						self.assertEqual(current["serials"],
+							[{"serial_no": serials[2], "batch_no": batches[1], "system_qty": 1}])
+						self.assertEqual(len(current["historical_identities"]), 3)
+						if mixed:
+							self.assertEqual({r["batch_no"]: r["system_qty"] for r in current["batches"]},
+								{batches[0]: 0, batches[1]: 1})
+						frappe.set_user(self.batch_reader)
+						try:
+							authorized = read_serial_count_baseline(**scope)
+							self.assertEqual(authorized["items"][0]["serials"], current["serials"])
+							with patch("retailedge.stock_count_serial_baseline._scope_locations", return_value={}):
+								with self.assertRaises(frappe.PermissionError):
+									read_serial_count_baseline(**scope)
+							initial = prepare_serial_draft_evidence(**scope)
+							rows = [{**row, "counted": 1, "physical_qty": 0, "reason": "Missing serial"}
+								for row in initial["items"]]
+							saved = prepare_serial_draft_evidence(**scope, rows=rows, previous=initial)
+							self.assertTrue(saved["complete"])
+							self.assertEqual(saved["serials_with_differences"], 1)
+							self.assertEqual(saved["items"][0]["counted_by"], self.batch_reader)
+						finally:
+							frappe.set_user("Administrator")
+						make_stock_entry(item_code=item, to_warehouse=self.warehouse, qty=1, rate=100,
+							company=COMPANY, serial_no=serials[:1], batch_no=batches[0] or None,
+							posting_date=day, posting_time="00:00:04")
+						with self.assertRaises(frappe.ValidationError):
+							prepare_serial_draft_evidence(**scope, rows=rows, previous=saved)
+						with self.assertRaises(frappe.ValidationError):
+							workspace.save_count({**scope, "items": [{"item_code": item}]})
+		finally:
+			frappe.set_user("Administrator")
+			frappe.db.set_single_value("Stock Settings", field, original, update_modified=False)
+
 	def test_batch_only_history_uses_native_cutoff_and_preserves_zero_identity(self):
 		# Batch/serial capability is opt-in on the pinned ERPNext test site.
 		# Use the native Single setter (which invalidates its caches) only

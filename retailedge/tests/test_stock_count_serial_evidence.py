@@ -145,3 +145,14 @@ class TestSerialPhysicalEvidence(unittest.TestCase):
 			self.assertNotEqual(first["fingerprint"], second["fingerprint"])
 			self.assertTrue(second["later_movements"])
 			self.assertEqual(set(second), {"fingerprint", "later_movements"})
+
+
+	def test_serial_scope_restrictions_fail_before_native_read(self):
+		with (
+			patch.object(baseline, "can_access", return_value=True),
+			patch.object(baseline, "get_user_permissions", return_value={"Serial No": [{"doc": "S1"}]}),
+			patch.object(baseline, "_require_read") as native,
+		):
+			with self.assertRaises(frappe.PermissionError):
+				baseline._check_scope_permissions("counter@example.invalid", mixed=True)
+			native.assert_not_called()
