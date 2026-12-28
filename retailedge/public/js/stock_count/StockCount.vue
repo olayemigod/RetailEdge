@@ -49,12 +49,13 @@
 								<div v-if="isTracked && item.batch_no"><small>Batch</small><div><strong>{{ item.batch_no }}</strong></div></div>
 								<div class="count-item-grid">
 									<div><small>System quantity</small><div>{{ needsBaseline ? "—" : quantity(item.system_qty) }}</div></div>
-									<EdgeCheckbox :modelValue="Boolean(Number(item.counted))" label="Counted" :disabled="busy || needsBaseline || (isTracked && wasCounted(item))" @update:modelValue="value => setCounted(item, value)" />
+									<EdgeCheckbox v-if="!isSerial" :modelValue="Boolean(Number(item.counted))" label="Counted" :disabled="busy || needsBaseline || (isTracked && wasCounted(item))" @update:modelValue="value => setCounted(item, value)" />
 									<EdgeInput v-if="!isSerial" v-model="item.physical_qty" label="Physical quantity" type="number" :min="0" step="any" :disabled="busy || needsBaseline || !Number(item.counted)" />
 									<div v-else class="count-buttons">
-										<button type="button" class="edge-button" :class="{'edge-button--primary': item.physical_qty === 1 && Number(item.counted)}" :disabled="busy || needsBaseline" @click="setPresence(item,1)">Present</button>
-										<button type="button" class="edge-button" :class="{'edge-button--primary': item.physical_qty === 0 && Number(item.counted)}" :disabled="busy || needsBaseline" @click="setPresence(item,0)">Missing</button>
+										<button type="button" class="edge-button" :aria-pressed="Number(item.physical_qty) === 1 && Boolean(Number(item.counted))" :class="{'edge-button--primary': Number(item.physical_qty) === 1 && Number(item.counted)}" :disabled="busy || needsBaseline" @click="setPresence(item,1)">Present</button>
+										<button type="button" class="edge-button" :aria-pressed="Number(item.physical_qty) === 0 && Boolean(Number(item.counted))" :class="{'edge-button--primary': Number(item.physical_qty) === 0 && Number(item.counted)}" :disabled="busy || needsBaseline" @click="setPresence(item,0)">Missing</button>
 									</div>
+									<small v-if="isSerial">{{ Number(item.counted) ? (Number(item.physical_qty) === 1 ? "Present" : "Missing") : "Not counted" }}</small>
 									<div><small>Quantity difference</small><div>{{ Number(item.counted) && item.physical_qty !== '' && item.physical_qty != null && !needsBaseline ? quantity(Number(item.physical_qty) - Number(item.system_qty)) : "—" }}</div></div>
 									<EdgeTextarea v-model="item.reason" label="Reason for difference" :disabled="busy || needsBaseline" :rows="2" />
 								</div>

@@ -10,7 +10,7 @@ from frappe.utils import cint
 
 from retailedge.stock_count_access import COUNT, COUNT_ITEM, SERIAL_BASIS, can_access, count_basis
 from retailedge.stock_count_batch_access import _has_items_table_access
-from retailedge.stock_count_serial_baseline import _check_scope_permissions
+from retailedge.stock_count_serial_baseline import has_serial_scope_permissions
 from retailedge.stock_count_versions import _PRIVATE_FIELDS
 
 
@@ -35,9 +35,7 @@ def can_read_serial_counts(user):
 		return False
 	if not frappe.has_permission(COUNT, "read", user=user, ignore_share_permissions=True):
 		return False
-	try:
-		_check_scope_permissions(user, mixed=False)
-	except frappe.PermissionError:
+	if not has_serial_scope_permissions(user, mixed=False):
 		return False
 	if not _has_items_table_access(user, "read"):
 		return False
@@ -118,12 +116,12 @@ def readable_serial_names(user, scope_condition):
 		f"""
 		SELECT DISTINCT {table}.`name` AS count_name, {table}.`company`,
 			child.`item_code`, child.`serial_no`, child.`batch_no`,
-			serial.`item_code` AS serial_item, serial.`company` AS serial_company,
+			sn.`item_code` AS serial_item, sn.`company` AS serial_company,
 			batch.`item` AS batch_item
 		FROM {table}
 		LEFT JOIN `tab{COUNT_ITEM}` child ON child.`parent` = {table}.`name`
 			AND child.`parenttype` = %(count)s AND child.`parentfield` = 'items'
-		LEFT JOIN `tabSerial No` serial ON serial.`name` = child.`serial_no`
+		LEFT JOIN `tabSerial No` sn ON sn.`name` = child.`serial_no`
 		LEFT JOIN `tabBatch` batch ON batch.`name` = child.`batch_no`
 		WHERE ({scope_condition}) AND {table}.`count_basis` = 'Serial'
 			AND {table}.`quantity_only` = 1 AND {table}.`docstatus` = 0

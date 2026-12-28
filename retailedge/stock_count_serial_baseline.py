@@ -60,41 +60,46 @@ def _require_read(doctype, name=None):
 		_deny()
 
 
-def _require_fields(doctype, fields, user, *, parenttype=None):
-	if not set(fields).issubset(get_permitted_fields(
-		doctype, user=user, permission_type="read", parenttype=parenttype,
-	)):
-		_deny()
-
-
-def _check_scope_permissions(user, *, mixed):
+def has_serial_scope_permissions(user, *, mixed):
 	if not can_access(user):
-		_deny()
+		return False
 	if user != "Administrator" and any(
 		rows for dt, rows in get_user_permissions(user).items()
 		if dt not in ("Company", "Branch", "Warehouse")
 	):
-		_deny()
+		return False
 	for dt, fields in (
 		("Stock Ledger Entry", ("item_code", "warehouse", "actual_qty", "qty_after_transaction",
 			"serial_no", "batch_no", "serial_and_batch_bundle")),
 		("Serial No", ("item_code", "company", "batch_no")),
 		("Serial and Batch Bundle", ("item_code", "warehouse", "company")),
 	):
-		_require_read(dt)
-		_require_fields(dt, fields, user)
+		if not frappe.has_permission(dt, "read", user=user, ignore_share_permissions=True):
+			return False
+		if not set(fields).issubset(get_permitted_fields(dt, user=user, permission_type="read")):
+			return False
 	meta = frappe.get_meta("Serial and Batch Bundle")
 	table = meta.get_field("entries")
 	if not (
 		table and table.fieldtype == "Table" and table.options == "Serial and Batch Entry"
 		and cint(table.permlevel) in meta.get_permlevel_access("read", user=user)
 	):
+		return False
+	if not {"serial_no", "batch_no", "qty", "warehouse"}.issubset(get_permitted_fields(
+		"Serial and Batch Entry", user=user, permission_type="read", parenttype="Serial and Batch Bundle",
+	)):
+		return False
+	if mixed and (
+		not frappe.has_permission("Batch", "read", user=user, ignore_share_permissions=True)
+		or not {"item", "disabled"}.issubset(get_permitted_fields("Batch", user=user, permission_type="read"))
+	):
+		return False
+	return True
+
+
+def _check_scope_permissions(user, *, mixed):
+	if not has_serial_scope_permissions(user, mixed=mixed):
 		_deny()
-	_require_fields("Serial and Batch Entry", ("serial_no", "batch_no", "qty", "warehouse"),
-		user, parenttype="Serial and Batch Bundle")
-	if mixed:
-		_require_read("Batch")
-		_require_fields("Batch", ("item", "disabled"), user)
 
 
 def _manifest(company, warehouse, item, cutoff, *, mixed):
