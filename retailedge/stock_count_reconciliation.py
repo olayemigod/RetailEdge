@@ -11,6 +11,9 @@ from retailedge.stock_count_batch_reconciliation import (
 	approved_batch_rows, assert_native_batch_payload, batch_handoff_context,
 	can_prepare_batch_handoff, verify_current_batch_evidence,
 )
+from retailedge.stock_count_batch_posting import (
+	after_post, after_reverse, batch_posting_enabled, before_post, before_reverse,
+)
 from retailedge.stock_count_baseline import read_count_baseline
 from retailedge.stock_count_movement_guard import assert_unchanged, lock_ledger_ranges, read_ledger_guard
 from retailedge.stock_count_valuation import get_approved_valuation
@@ -205,9 +208,12 @@ def validate_linked_reconciliation(doc, method=None, *, lock=False):
 		frappe.throw(_("The reconciliation posting date and time must remain as recorded."))
 	if count_basis(count) == BATCH_BASIS:
 		if lock:
-			frappe.throw(_("Batch Stock Count reconciliation is pending posting authorization."))
-		assert_native_batch_payload(doc, count, expected, valuation)
-		verify_current_batch_evidence(count, valuation)
+			if not posting_enabled() or not batch_posting_enabled():
+				frappe.throw(_("Batch Stock Count reconciliation is pending posting authorization."))
+			before_post(doc, count, expected, valuation)
+		else:
+			assert_native_batch_payload(doc, count, expected, valuation)
+			verify_current_batch_evidence(count, valuation)
 		return
 	_assert_native_payload(doc, count, expected)
 	if lock:
@@ -220,8 +226,7 @@ def before_submit_linked_reconciliation(doc, method=None):
 	link = _linked_count(doc)
 	if not link:
 		return
-	if frappe.db.get_value(COUNT, link.stock_count, "count_basis") == BATCH_BASIS:
-		# The ordinary posting gate must not authorize tracked stock.
+	if frappe.db.get_value(COUNT, link.stock_count, "count_basis") == BATCH_BASIS and not batch_posting_enabled():
 		frappe.throw(_("Batch Stock Count reconciliation is pending posting authorization."))
 	if not posting_enabled():
 		validate_linked_reconciliation(doc)
@@ -240,12 +245,16 @@ def before_cancel_linked_reconciliation(doc, method=None):
 	link = _linked_count(doc)
 	if not link:
 		return
-	if frappe.db.get_value(COUNT, link.stock_count, "count_basis") == BATCH_BASIS:
+	if frappe.db.get_value(COUNT, link.stock_count, "count_basis") == BATCH_BASIS and not batch_posting_enabled():
 		frappe.throw(_("Batch Stock Count reconciliation is pending posting authorization."))
 	if not posting_enabled():
 		frappe.throw(_("Stock Count reconciliation is pending posting authorization."))
 	_require_native("cancel", doc)
 	count = _load_count(link.stock_count, lock=True)
+	if count_basis(count) == BATCH_BASIS:
+		valuation = get_approved_valuation(count.name)
+		before_reverse(doc, count, _approved_rows(count, valuation), valuation)
+		return
 	# Reversal uses native cancellation, not the old pre-posting fingerprint.
 	# Scope and all approved row identities still have to match.
 	_assert_native_payload(doc, count, _approved_rows(count, get_approved_valuation(count.name)))
@@ -258,6 +267,23 @@ def before_cancel_linked_reconciliation(doc, method=None):
 	# Also fail closed for pending valuation work; do not compare the original
 	# digest after the reconciliation itself has changed the ledger.
 	read_ledger_guard(snapshot, locked=True)
+
+
+def after_submit_linked_reconciliation(doc, method=None):
+	link = _linked_count(doc)
+	if not link or frappe.db.get_value(COUNT, link.stock_count, "count_basis") != BATCH_BASIS:
+		return
+	count = _load_count(link.stock_count, lock=True)
+	valuation = get_approved_valuation(count.name)
+	after_post(doc, count, _approved_rows(count, valuation), valuation)
+
+
+def after_cancel_linked_reconciliation(doc, method=None):
+	link = _linked_count(doc)
+	if not link or frappe.db.get_value(COUNT, link.stock_count, "count_basis") != BATCH_BASIS:
+		return
+	count = _load_count(link.stock_count, lock=True)
+	after_reverse(doc, count, get_approved_valuation(count.name))
 
 
 def prevent_linked_removal(doc, method=None, *args, **kwargs):

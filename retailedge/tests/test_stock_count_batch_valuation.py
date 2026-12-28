@@ -60,6 +60,7 @@ class TestBatchCostAndHandoff(unittest.TestCase):
 			patch.object(service, "_linked_count", return_value=frappe._dict(stock_count="SC-1")),
 			patch.object(service.frappe.db, "get_value", return_value="Batch"),
 			patch.object(service, "posting_enabled", return_value=True),
+			patch.object(service, "batch_posting_enabled", return_value=False),
 			patch.object(service, "validate_linked_reconciliation") as ordinary,
 		):
 			for action in (service.before_submit_linked_reconciliation, service.before_cancel_linked_reconciliation):

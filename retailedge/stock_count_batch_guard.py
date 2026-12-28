@@ -158,7 +158,8 @@ def lock_batch_posting_scope(snapshot):
 	lock_ledger_ranges(snapshot)
 	items = {row["item_code"]: row for row in snapshot["items"]}
 	warehouse, company = snapshot["warehouse"], snapshot["company"]
-	batch_names = {batch["batch_no"] for row in items.values() for batch in row["batches"]}
+	batch_items = {batch["batch_no"]: row["item_code"] for row in items.values() for batch in row["batches"]}
+	batch_names = set(batch_items)
 	active = {}
 	bundles = set()
 	for codes in batched_names(sorted(items)):
@@ -190,22 +191,26 @@ def lock_batch_posting_scope(snapshot):
 		batch_names.update(row.batch_no for row in entries if row.batch_no)
 		if name in active:
 			_assert_bundle_movement(active[name], parent, entries)
+			for entry in entries:
+				if batch_items.get(entry.batch_no) != entry.item_code:
+					frappe.throw(_("Stock batch movement does not match the saved count identities."))
 
 	# Native valuation reads by warehouse/batch directly, not only by SLE
 	# parent. Protect these ranges too and reject unexplained active entries.
 	for name in sorted(batch_names):
 		masters = _lock_range("Batch", ("name",), (name,), _BATCH_FIELDS)
-		if len(masters) != 1 or masters[0].item not in items:
+		if len(masters) != 1 or masters[0].item not in items or (
+			name in batch_items and masters[0].item != batch_items[name]
+		):
 			frappe.throw(_("Stock batch master could not be verified."))
 		entries = _lock_range("Serial and Batch Entry", ("warehouse", "batch_no"),
 			(warehouse, name), ("parent", "parenttype", "item_code", "docstatus",
 				"is_cancelled", "voucher_type", "type_of_transaction"))
 		for entry in entries:
 			if (
-				entry.parenttype == "Serial and Batch Bundle" and entry.docstatus == 1
-				and not cint(entry.is_cancelled) and entry.item_code in items
+				entry.docstatus == 1 and not cint(entry.is_cancelled) and entry.item_code in items
 				and entry.voucher_type != "Pick List" and entry.type_of_transaction in ("Inward", "Outward")
-				and entry.parent not in active
+				and (entry.parenttype != "Serial and Batch Bundle" or entry.parent not in active)
 			):
 				frappe.throw(_("A batch valuation movement has no matching stock ledger entry."))
 

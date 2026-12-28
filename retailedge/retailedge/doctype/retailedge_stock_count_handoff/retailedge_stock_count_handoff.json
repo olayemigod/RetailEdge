@@ -4,7 +4,7 @@
  "module": "RetailEdge",
  "owner": "Administrator",
  "creation": "2026-12-26 00:00:00.000000",
- "modified": "2026-12-26 00:00:00.000000",
+ "modified": "2026-12-28 18:32:00.000000",
  "engine": "InnoDB",
  "autoname": "field:stock_count",
  "fields": [
@@ -52,6 +52,22 @@
    "reqd": 1,
    "read_only": 1,
    "no_copy": 1
+  },
+  {
+   "fieldname": "batch_posted_cutoff",
+   "fieldtype": "Datetime",
+   "label": "Batch Posting Cutoff",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "batch_posted_fingerprint",
+   "fieldtype": "Data",
+   "label": "Batch Posting Fingerprint",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
   }
  ],
  "field_order": [
@@ -59,7 +75,9 @@
   "stock_reconciliation",
   "posting_date",
   "posting_time",
-  "created_by"
+  "created_by",
+  "batch_posted_cutoff",
+  "batch_posted_fingerprint"
  ],
  "permissions": [],
  "allow_rename": 0,

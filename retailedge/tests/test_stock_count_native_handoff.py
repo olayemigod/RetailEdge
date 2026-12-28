@@ -817,17 +817,72 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 				tampered.items[0].valuation_rate += 1
 				with self.assertRaises(frappe.ValidationError):
 					tampered.save()
-				with patch.object(service, "posting_enabled", return_value=True):
+				with patch.object(service, "posting_enabled", return_value=True), patch.object(service, "batch_posting_enabled", return_value=False):
 					with self.assertRaises(frappe.ValidationError):
 						draft.submit()
 				self.assertEqual(frappe.db.get_value(service.NATIVE, draft.name, "docstatus"), 0)
 				for doctype in ("Stock Ledger Entry", "GL Entry"):
 					self.assertFalse(frappe.db.exists(doctype, {"voucher_type": service.NATIVE, "voucher_no": draft.name}))
 				self.assertEqual(get_stock_balance(item, self.warehouse), 6)
+				self._assert_native_batch_post_and_reverse(item, first, second, empty, draft.name, name)
 		finally:
 			frappe.set_user("Administrator")
 			for field, value in old_settings.items():
 				frappe.db.set_single_value("Stock Settings", field, value, update_modified=False)
+
+
+	def _assert_native_batch_post_and_reverse(self, item, first, second, empty, draft_name, count_name):
+		from erpnext.stock.doctype.batch.batch import get_batch_qty
+		from retailedge import stock_count_batch_posting as posting
+
+		def quantities():
+			return {row.batch_no: row.qty for row in get_batch_qty(
+				item_code=item, warehouse=self.warehouse, for_stock_levels=True,
+				ignore_reserved_stock=True, consider_negative_batches=True, do_not_check_future_batches=True,
+			)}
+		with (
+			patch.object(service, "posting_enabled", return_value=True),
+			patch.object(service, "batch_posting_enabled", return_value=True),
+			stock_fixture.TestQARuntimeSupplierStockAcceptance._temporary_perpetual_inventory(self),
+		):
+			draft = frappe.get_doc(service.NATIVE, draft_name)
+			draft.submit()
+			self.assertEqual(draft.docstatus, 1)
+			self.assertEqual(quantities(), {first: 3, second: 3, empty: 0})
+			self.assertEqual(get_stock_balance(item, self.warehouse), 6)
+			self.assertEqual(workspace.get_batch_count(count_name)["action_status"], "Reconciled")
+			link = frappe.db.get_value(service.HANDOFF, {"stock_count": count_name},
+				["batch_posted_cutoff", "batch_posted_fingerprint"], as_dict=True)
+			self.assertTrue(link.batch_posted_cutoff)
+			self.assertTrue(link.batch_posted_fingerprint)
+			ledger = frappe.get_all("Stock Ledger Entry", filters={
+				"voucher_type": service.NATIVE, "voucher_no": draft.name, "is_cancelled": 0,
+			}, fields=["actual_qty", "stock_value_difference", "serial_and_batch_bundle"])
+			self.assertEqual(len(ledger), 4)
+			self.assertEqual(sum(row.actual_qty for row in ledger), 0)
+			self.assertAlmostEqual(sum(row.stock_value_difference for row in ledger), 60)
+			self.assertEqual(len({row.serial_and_batch_bundle for row in ledger}), 4)
+			gl = frappe.get_all("GL Entry", filters={
+				"voucher_type": service.NATIVE, "voucher_no": draft.name, "is_cancelled": 0,
+			}, fields=["debit", "credit", "account"])
+			self.assertTrue(gl)
+			self.assertAlmostEqual(sum(row.debit - row.credit for row in gl if row.account == draft.expense_account), -60)
+			self.assertAlmostEqual(sum(row.debit - row.credit for row in gl), 0)
+			self.assertFalse(recount.can_start_recount(frappe.get_doc(COUNT, count_name), basis="Batch"))
+			# A changed private posting fingerprint cannot authorize reversal.
+			with patch.object(posting, "_handoff_record", return_value=frappe._dict(
+				batch_posted_cutoff=link.batch_posted_cutoff, batch_posted_fingerprint="changed",
+			)):
+				with self.assertRaises(frappe.ValidationError):
+					frappe.get_doc(service.NATIVE, draft.name).cancel()
+			draft.reload()
+			draft.cancel()
+			self.assertEqual(draft.docstatus, 2)
+			self.assertEqual(quantities(), {first: 4, second: 2, empty: 0})
+			self.assertEqual(get_stock_balance(item, self.warehouse), 6)
+			self.assertEqual(workspace.get_batch_count(count_name)["action_status"], "Reconciliation Cancelled")
+			self.assertEqual(service.create_reconciliation_draft(count_name)["docstatus"], 2)
+			self.assertEqual(get_approved_valuation(count_name)["net_variance_value"], 60)
 
 	def test_balanced_count_retains_valuation_and_no_reconciliation(self):
 		count = self._count_and_approve(5)

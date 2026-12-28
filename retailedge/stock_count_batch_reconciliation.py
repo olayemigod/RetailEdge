@@ -1,7 +1,7 @@
 """Exact batch-level approved targets for native reconciliation drafts.
 
-Native ERPNext is the sole stock/GL authority. This candidate deliberately
-prohibits posting of batch-linked drafts until bundle locking is qualified.
+Native ERPNext is the sole stock/GL authority. Posting uses a separately
+disabled transaction gate and native lifecycle postcondition checks.
 """
 from __future__ import annotations
 
@@ -90,7 +90,7 @@ def verify_current_batch_evidence(count, valuation):
 			frappe.throw(_("Batch valuation changed. Record a new count before reconciling."))
 
 
-def assert_native_batch_payload(doc, count, expected, valuation):
+def assert_native_batch_payload(doc, count, expected, valuation, *, posted=False):
 	if (
 		doc.company != count.company or doc.purpose != "Stock Reconciliation"
 		or doc.get("retailedge_branch") != count.branch or doc.get("amended_from")
@@ -113,9 +113,11 @@ def assert_native_batch_payload(doc, count, expected, valuation):
 			or flt(row.current_valuation_rate, precision) != flt(source["valuation_rate"], precision)
 			or not cint(row.use_serial_batch_fields)
 			or any(row.get(field) for field in (
-				"serial_no", "current_serial_no", "serial_and_batch_bundle",
-				"current_serial_and_batch_bundle", "reconcile_all_serial_batch", "allow_zero_valuation_rate",
+				"serial_no", "current_serial_no", "reconcile_all_serial_batch", "allow_zero_valuation_rate",
 			))
+			or (not posted and (row.serial_and_batch_bundle or row.current_serial_and_batch_bundle))
+			or (posted and (not row.current_serial_and_batch_bundle
+				or bool(row.serial_and_batch_bundle) != bool(source["qty"])))
 		):
 			frappe.throw(_("Reconciliation batch quantities and valuation must match the approved Stock Count."))
 	precision = doc.precision("difference_amount")

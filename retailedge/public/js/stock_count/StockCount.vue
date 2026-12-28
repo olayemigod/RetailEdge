@@ -80,7 +80,8 @@
 							<button v-if="draft.can_prepare_reconciliation" type="button" class="edge-button edge-button--primary" :disabled="busy || dirty" @click="prepare">Prepare Reconciliation</button>
 							<button v-if="canUseNativeDesk && draft.reconciliation?.name" type="button" class="edge-button" :disabled="busy || dirty" @click="advancedReconciliation">Advanced Reconciliation</button>
 						</div>
-						<p v-if="draft.reconciliation?.status === 'Reconciliation Draft'">This adjustment is awaiting stock posting authorization.</p>
+						<p v-if="draft.reconciliation?.status === 'Reconciliation Draft' && !context.batch_posting_enabled">This adjustment is awaiting stock posting authorization.</p>
+						<p v-if="draft.reconciliation?.status === 'Reconciliation Draft' && context.batch_posting_enabled">Open the reconciliation to review and post the adjustment.</p>
 						<div v-if="context.show_batch_costs && draft.valuation" class="count-item-grid">
 							<div><small>Shortage value</small><div>{{ money(draft.valuation.shortage_value, draft.valuation.currency) }}</div></div>
 							<div><small>Excess value</small><div>{{ money(draft.valuation.excess_value, draft.valuation.currency) }}</div></div>
