@@ -118,6 +118,53 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 			lookup["count_status"] = excluded
 			self.assertEqual(workspace.get_register(lookup)["rows"], [])
 
+	def test_native_count_version_retains_business_changes_without_private_fingerprints(self):
+		from frappe.desk.form.load import get_versions
+		from frappe.model import get_permitted_fields
+
+		with patch("retailedge.guided_entry_context.get_operating_context", return_value={"company": COMPANY}):
+			count = frappe.get_doc({
+				"doctype": COUNT, "company": COMPANY, "branch": self.branch,
+				"warehouse": self.warehouse, "as_at_date": nowdate(),
+				"items": [{"item_code": self.item}],
+			}).insert()
+		old = frappe.get_doc(COUNT, count.name)
+		new = frappe.get_doc(COUNT, count.name)
+		new.notes = "Count sheet checked"
+		new.ledger_fingerprint = "private-ledger-test"
+		new.evidence_sha256 = "private-file-test"
+		new.items[0].reason = "Physical evidence retained"
+		version = frappe.new_doc("Version")
+		self.assertTrue(version.update_version_info(old, new))
+		self.assertIn("private-ledger-test", version.data)
+		version.insert(ignore_permissions=True)
+		stored = frappe.get_doc("Version", version.name)
+		data = frappe.parse_json(stored.data)
+		self.assertIn("notes", [row[0] for row in data["changed"]])
+		self.assertIn("Physical evidence retained", stored.data)
+		self.assertNotIn("ledger_fingerprint", stored.data)
+		self.assertNotIn("evidence_sha256", stored.data)
+		self.assertNotIn("private-ledger-test", stored.data)
+		self.assertNotIn("private-file-test", stored.data)
+		self.assertEqual(frappe.db.get_value(COUNT, count.name, "ledger_fingerprint"), old.ledger_fingerprint)
+		frappe.set_user(self.reviewer)
+		try:
+			doc = frappe.get_doc(COUNT, count.name)
+			self.assertTrue(frappe.has_permission(COUNT, "read", doc=doc, ignore_share_permissions=True))
+			fields = get_permitted_fields(COUNT, user=self.reviewer, permission_type="read")
+			self.assertNotIn("ledger_fingerprint", fields)
+			self.assertNotIn("evidence_sha256", fields)
+			doc.apply_fieldlevel_read_permissions()
+			self.assertIsNone(doc.get("ledger_fingerprint"))
+			self.assertIsNone(doc.get("evidence_sha256"))
+			versions = get_versions(doc)
+			self.assertIn(version.name, [row["name"] for row in versions])
+			self.assertNotIn("private-ledger-test", frappe.as_json(versions))
+			self.assertFalse(frappe.has_permission("Version", "read", doc=version.name, ignore_share_permissions=True))
+			self.assertEqual(frappe.get_list("Version", filters={"name": version.name}, fields=["name"]), [])
+		finally:
+			frappe.set_user("Administrator")
+
 	def test_batch_only_history_uses_native_cutoff_and_preserves_zero_identity(self):
 		# Batch/serial capability is opt-in on the pinned ERPNext test site.
 		# Use the native Single setter (which invalidates its caches) only
