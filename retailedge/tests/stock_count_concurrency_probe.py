@@ -19,6 +19,7 @@ from frappe.utils import now_datetime
 
 from retailedge.stock_count_movement_guard import lock_ledger_ranges, read_ledger_guard
 from retailedge.stock_count_batch_guard import lock_batch_posting_scope, read_batch_ledger_guard
+from retailedge.stock_count_serial_guard import lock_serial_posting_scope, read_serial_ledger_guard
 
 from retailedge.tests.test_qa_runtime_supplier_stock_acceptance import TestQARuntimeSupplierStockAcceptance
 from retailedge.tests.upgrade_validation_fixture import (
@@ -32,7 +33,7 @@ from retailedge.tests.upgrade_validation_fixture import (
 INDEX = "item_code_warehouse_posting_datetime_creation_index"
 
 
-def _worker(site, sites_path, item_code, warehouse, *, receipt=None, backdate=None, batch_no=None, commit_fixture=False):
+def _worker(site, sites_path, item_code, warehouse, *, receipt=None, backdate=None, batch_no=None, serial_no=None, commit_fixture=False):
 	frappe.init(site=site, sites_path=sites_path)
 	try:
 		frappe.connect()
@@ -44,7 +45,8 @@ def _worker(site, sites_path, item_code, warehouse, *, receipt=None, backdate=No
 			else:
 				make_stock_entry(item_code=item_code, to_warehouse=warehouse, qty=1, rate=100, company=COMPANY,
 					**({"posting_date": backdate, "posting_time": "00:00:00"} if backdate else {}),
-					**({"batch_no": batch_no} if batch_no else {}))
+					**({"batch_no": batch_no} if batch_no else {}),
+					**({"serial_no": serial_no} if serial_no else {}))
 			# Normal lock probes never commit stock. The current-read control
 			# deliberately commits one receipt on the disposable CI site only.
 			if commit_fixture:
@@ -158,6 +160,7 @@ def run():
 		raise AssertionError("Expected one committed current-read control receipt")
 	print("STOCK_COUNT_CONCURRENCY_PROBE=PASS existing-range empty-range cancellation backdated-receipt current-read positive-controls")
 	_probe_batch_ranges(warehouse, sites_path)
+	_probe_serial_ranges(warehouse, sites_path)
 
 
 def _batch_mutation_worker(site, sites_path, doctype, name, field, value, *, commit_fixture=False):
@@ -300,3 +303,105 @@ def _reservation_gap_worker(site, sites_path, item_code, warehouse):
 			frappe.db.rollback()
 	finally:
 		frappe.destroy()
+
+
+def _serial_entry_range_worker(site, sites_path, serial, warehouse):
+	"""Disposable raw child-index insertion probe; always rolled back."""
+	frappe.init(site=site, sites_path=sites_path)
+	try:
+		frappe.connect()
+		frappe.set_user("Administrator")
+		if os.environ.get("CI") != "Yes" or site != "retail-ci.localhost" or not frappe.conf.get("allow_tests"):
+			raise RuntimeError("Disposable CI fixture required")
+		frappe.db.sql("SET SESSION innodb_lock_wait_timeout = 2")
+		try:
+			frappe.db.sql(
+				"""INSERT INTO `tabSerial and Batch Entry`
+				(name, warehouse, serial_no, parent, parenttype, parentfield, docstatus)
+				VALUES (%s, %s, %s, %s, 'Serial and Batch Bundle', 'entries', 0)""",
+				(f"COUNT-SERIAL-GAP-{uuid4().hex[:10]}", warehouse, serial, "CI range probe only"),
+			)
+			return "completed"
+		except (frappe.QueryTimeoutError, frappe.QueryDeadlockError):
+			return "blocked"
+		finally:
+			frappe.db.rollback()
+	finally:
+		frappe.destroy()
+
+
+def _probe_serial_ranges(warehouse, sites_path):
+	field = "enable_serial_and_batch_no_for_item"
+	old = frappe.db.get_single_value("Stock Settings", field, cache=False)
+	try:
+		frappe.db.set_single_value("Stock Settings", field, 1, update_modified=False)
+		suffix = uuid4().hex[:10]
+		item = frappe.get_doc({"doctype": "Item", "item_code": f"COUNT-SERIAL-LOCK-{suffix}",
+			"item_name": "Serial lock QA", "item_group": ITEM_GROUP, "stock_uom": "Nos",
+			"is_stock_item": 1, "has_serial_no": 1, "use_serial_no_wise_valuation": 1,
+			"serial_no_series": f"LOCK-{suffix}-.#####"}).insert().name
+		serials = [frappe.get_doc({"doctype": "Serial No", "serial_no": f"LOCK-{suffix}-S{i}",
+			"item_code": item, "company": COMPANY}).insert().name for i in (1, 2, 3)]
+		receipt = make_stock_entry(item_code=item, to_warehouse=warehouse, qty=2, rate=100,
+			company=COMPANY, serial_no=serials[:2])
+		bundle = frappe.db.get_value("Stock Ledger Entry", {"voucher_type": "Stock Entry",
+			"voucher_no": receipt.name, "item_code": item, "is_cancelled": 0}, "serial_and_batch_bundle")
+		entry = frappe.db.get_value("Serial and Batch Entry", {"parent": bundle, "serial_no": serials[0]}, "name")
+		if not bundle or not entry:
+			raise AssertionError("Expected native serial receipt bundle")
+		frappe.db.commit()
+		snapshot = {"company": COMPANY, "branch": "CI probe only", "warehouse": warehouse,
+			"cutoff": now_datetime().isoformat(), "items": [{"item_code": item, "stock_uom": "Nos",
+				"system_qty": 2, "has_batch_no": 0, "batches": [],
+				"serials": [{"serial_no": sn, "batch_no": "", "system_qty": 1} for sn in sorted(serials[:2])],
+				"historical_identities": [{"serial_no": sn, "batch_no": ""} for sn in sorted(serials[:2])]}]}
+		with ThreadPoolExecutor(max_workers=1) as pool:
+			def contend(worker, *args, **kwargs):
+				original = read_serial_ledger_guard(snapshot)
+				try:
+					lock_serial_posting_scope(snapshot)
+					if read_serial_ledger_guard(snapshot, locked=True) != original:
+						raise AssertionError("Locked serial digest differs from frozen evidence")
+					if pool.submit(worker, frappe.local.site, sites_path, *args, **kwargs).result(timeout=30) != "blocked":
+						raise AssertionError("Native serial range lock was bypassed")
+				finally:
+					frappe.db.rollback()
+				if pool.submit(worker, frappe.local.site, sites_path, *args, **kwargs).result(timeout=30) != "completed":
+					raise AssertionError("Serial range contention did not recover after lock release")
+
+			contend(_worker, item, warehouse, serial_no=serials[2:])
+			contend(_worker, item, warehouse, receipt=receipt.name)
+			contend(_serial_entry_range_worker, serials[0], warehouse)
+			contend(_reservation_gap_worker, item, warehouse)
+			for mutation in (
+				("Serial and Batch Entry", entry, "incoming_rate", 101),
+				("Serial and Batch Bundle", bundle, "avg_rate", 101),
+				("Serial No", serials[0], "status", "Inactive"),
+			):
+				contend(_batch_mutation_worker, *mutation)
+
+			# The native valuation query reads child incoming_rate directly.
+			# Change just that field after establishing an old snapshot.
+			original = read_serial_ledger_guard(snapshot)
+			value = frappe.db.get_value("Serial and Batch Entry", entry, "incoming_rate")
+			if pool.submit(_batch_mutation_worker, frappe.local.site, sites_path, "Serial and Batch Entry",
+				entry, "incoming_rate", value + 1, commit_fixture=True).result(timeout=30) != "completed":
+				raise AssertionError("Unable to commit serial current-read control")
+			try:
+				if read_serial_ledger_guard(snapshot) != original:
+					raise AssertionError("Expected repeatable-read serial snapshot")
+				lock_serial_posting_scope(snapshot)
+				if read_serial_ledger_guard(snapshot, locked=True) == original:
+					raise AssertionError("Locked serial digest missed native rate change")
+			finally:
+				frappe.db.rollback()
+				frappe.db.set_value("Serial and Batch Entry", entry, "incoming_rate", value, update_modified=False)
+				frappe.db.commit()
+
+		if get_stock_balance(item, warehouse) != 2:
+			raise AssertionError("Serial probe worker changed committed stock")
+		print("STOCK_COUNT_SERIAL_RANGE_PROBE=PASS native-receipt cancellation child-gap reservation-gap parent child master current-read positive-controls")
+	finally:
+		frappe.db.rollback()
+		frappe.db.set_single_value("Stock Settings", field, old, update_modified=False)
+		frappe.db.commit()

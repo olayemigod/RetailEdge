@@ -133,7 +133,7 @@ def _range_index(doctype, prefix):
 			and re.fullmatch(r"[A-Za-z0-9_]+", name)
 		):
 			return name
-	frappe.throw(_("Stock batch transaction indexes must be reviewed before posting."))
+	frappe.throw(_("Stock transaction indexes must be reviewed before posting."))
 
 
 def _lock_range(doctype, key_fields, values, fields=("name",)):
@@ -214,6 +214,14 @@ def lock_batch_posting_scope(snapshot):
 			):
 				frappe.throw(_("A batch valuation movement has no matching stock ledger entry."))
 
+	lock_tracked_reservations_and_closings(snapshot)
+
+
+def lock_tracked_reservations_and_closings(snapshot):
+	# Shared tracked-stock range contract. Call only after locking the
+	# authorized item/warehouse movement ranges.
+	items = {item["item_code"] for item in snapshot["items"]}
+	warehouse, company = snapshot["warehouse"], snapshot["company"]
 	for code in sorted(items):
 		reservations = _lock_range("Stock Reservation Entry", ("item_code",), (code,),
 			("warehouse", "docstatus", "status", "reserved_qty", "delivered_qty", "transferred_qty", "consumed_qty"))
@@ -225,15 +233,15 @@ def lock_batch_posting_scope(snapshot):
 				and row.status not in ("Closed", "Delivered")
 				and (row.reserved_qty or 0) > (row.delivered_qty or 0)
 			):
-				frappe.throw(_("Release stock reservations before reconciling this batch count."))
+				frappe.throw(_("Release stock reservations before reconciling this count."))
 
 	# Initial posting qualification deliberately excludes stock closing seeds.
 	# The native company range prevents a new closing from appearing while
-	# the transaction uses native batch valuation. Extend this only after
+	# the transaction uses native tracked-stock valuation. Extend this only after
 	# closing-balance regeneration and cancellation tests are qualified.
 	closings = _lock_range("Stock Closing Entry", ("company",), (company,), ("name", "docstatus"))
 	if any(row.docstatus == 1 for row in closings):
-		frappe.throw(_("Batch Stock Count posting is not available with stock closing balances."))
+		frappe.throw(_("Stock Count posting is not available with stock closing balances."))
 
 
 def _assert_bundle_movement(sle, parents, entries):
@@ -264,3 +272,4 @@ def _assert_bundle_movement(sle, parents, entries):
 		total += row.qty
 	if flt(total, precision) != flt(sle.actual_qty, precision) or flt(bundle.total_qty, precision) != flt(total, precision):
 		frappe.throw(_("Stock batch bundle quantity does not match its stock ledger movement."))
+

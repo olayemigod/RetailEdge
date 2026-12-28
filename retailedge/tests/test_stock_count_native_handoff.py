@@ -355,6 +355,7 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 		from erpnext.stock.doctype.serial_no.serial_no import get_serial_nos
 		from retailedge import stock_count_serial_access as access
 		from retailedge import stock_count_serial_valuation as valuation
+		from retailedge.stock_count_serial_guard import lock_serial_posting_scope, read_serial_ledger_guard
 
 		with patch.dict(frappe.conf, {"retailedge_stock_count_serial_review_enabled": 1,
 			"retailedge_stock_count_serial_handoff_enabled": 1}):
@@ -421,11 +422,18 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 			self.assertFalse(full["can_prepare_reconciliation"])
 			with self.assertRaises(frappe.ValidationError):
 				service.create_reconciliation_draft(full["name"])
+			snapshot, frozen = valuation.read_frozen_serial_snapshot(frappe.get_doc(COUNT, name))
 			if batches[0]:
+				with self.assertRaises(frappe.ValidationError):
+					lock_serial_posting_scope(snapshot)
 				self.assertFalse(approved["can_prepare_reconciliation"])
 				with self.assertRaises(frappe.ValidationError):
 					service.create_reconciliation_draft(name)
 			else:
+				# Real native receipt/issue/re-receipt manifest, including
+				# the previously issued serial absent from this warehouse.
+				lock_serial_posting_scope(snapshot)
+				self.assertEqual(read_serial_ledger_guard(snapshot, locked=True), frozen)
 				self.assertTrue(approved["can_prepare_reconciliation"])
 				with patch.dict(frappe.conf, {"retailedge_stock_count_serial_handoff_enabled": 0}):
 					with self.assertRaises(frappe.PermissionError):
@@ -1585,3 +1593,4 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 			with patch.object(service, "posting_enabled", return_value=True), self.assertRaises(frappe.ValidationError):
 				frappe.get_doc(service.NATIVE, native["name"]).submit()
 			self.assertEqual(get_stock_balance(self.item, self.warehouse), 5)
+
