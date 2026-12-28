@@ -74,7 +74,10 @@ def calculate_serial_valuation(doc):
 		):
 			frappe.throw(_("Complete the saved serial presence before reviewing valuation."))
 		groups[row.item_code].append(row.serial_no)
-	rates = {item: _native_serial_rates(doc, item, cutoff, serials)
+	# The cost of retained serials is needed for a native draft's rate
+	# parity. Balanced item groups need no native monetary lookup at all.
+	affected = {row.item_code for row in rows if row.variance_qty}
+	rates = {item: _native_serial_rates(doc, item, cutoff, serials) if item in affected else {}
 		for item, serials in sorted(groups.items())}
 	available = True
 	shortage = 0.0

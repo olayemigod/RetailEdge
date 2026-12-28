@@ -189,7 +189,7 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 						item = frappe.get_doc({"doctype": "Item", "item_code": f"COUNT-SERIAL-{suffix}",
 							"item_name": "Tracked Count QA", "item_group": ITEM_GROUP, "stock_uom": "Nos",
 							"is_stock_item": 1, "has_serial_no": 1, "has_batch_no": int(mixed),
-							"serial_no_series": f"SC-{suffix}-.#####",
+							"use_serial_no_wise_valuation": 1, "serial_no_series": f"SC-{suffix}-.#####",
 						}).insert().name
 						batches = ["", ""]
 						if mixed:
@@ -201,8 +201,8 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 						for numbers, batch, time in ((serials[:2], batches[0], "00:00:01"),
 							(serials[2:], batches[1], "00:00:02")):
 							make_stock_entry(item_code=item, to_warehouse=self.warehouse, qty=len(numbers),
-								company=COMPANY, rate=100, serial_no=numbers, batch_no=batch or None,
-								posting_date=day, posting_time=time)
+								company=COMPANY, rate=160 if mixed and numbers == serials[2:] else 100,
+								serial_no=numbers, batch_no=batch or None, posting_date=day, posting_time=time)
 						make_stock_entry(item_code=item, from_warehouse=self.warehouse, qty=2,
 							company=COMPANY, serial_no=serials[:2], batch_no=batches[0] or None,
 							posting_date=day, posting_time="00:00:03")
@@ -347,8 +347,111 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 					self.assertFalse(frappe.db.exists(service.HANDOFF, {"stock_count": count_name}))
 					self.assertFalse(frappe.db.exists(COUNT_VALUATION, {"stock_count": count_name}))
 				self.assertEqual(get_stock_balance(scope["item_codes"][0], self.warehouse), 2)
+				self._assert_serial_review_and_draft(values, serials, batches)
 			finally:
 				frappe.set_user("Administrator")
+
+	def _assert_serial_review_and_draft(self, values, serials, batches):
+		from erpnext.stock.doctype.serial_no.serial_no import get_serial_nos
+		from retailedge import stock_count_serial_access as access
+		from retailedge import stock_count_serial_valuation as valuation
+
+		with patch.dict(frappe.conf, {"retailedge_stock_count_serial_review_enabled": 1,
+			"retailedge_stock_count_serial_handoff_enabled": 1}):
+			def capture(missing):
+				sheet = workspace.save_serial_count(values)
+				return workspace.save_serial_count({**values, "items": [
+					{**row, "counted": 1, "physical_qty": int(row["serial_no"] not in missing),
+						"reason": "Physical serial check"} for row in sheet["items"]
+				]}, sheet["name"], str(sheet["modified"]))
+
+			# Native cost is 100 for retained serial; mixed missing serial
+			# has native individual cost 160, not the item or lot average.
+			expected_cost = 160 if batches[0] else 100
+			frappe.set_user("Administrator")
+			sheet = capture({serials[2]})
+			balanced = capture(set())
+			unvalued = capture({serials[2]})
+			full = capture({serials[0], serials[2]})
+			name, modified = sheet["name"], str(sheet["modified"])
+			self.assertEqual(sheet["count_status"], "Ready for Review")
+			self.assertFalse(sheet["can_approve"])
+			with self.assertRaises(frappe.PermissionError):
+				workspace.approve_serial_count(name, modified)
+			with self.assertRaises(frappe.PermissionError):
+				frappe.get_doc(COUNT, name).submit()
+			frappe.set_user(self.batch_reviewer)
+			self.assertTrue(access.can_review_serial_counts(self.batch_reviewer))
+			preview = workspace.preview_serial_valuation(name)
+			self.assertTrue(preview["cost_available"])
+			self.assertEqual({row["serial_no"]: row["valuation_rate"] for row in preview["items"]},
+				{serials[0]: 100, serials[2]: expected_cost})
+			self.assertEqual(preview["net_variance_value"], -expected_cost)
+			with patch("retailedge.stock_count_access.should_hide_cost_price", return_value=True):
+				self.assertFalse(workspace.get_serial_count(name)["can_approve"])
+				with self.assertRaises(frappe.PermissionError):
+					workspace.preview_serial_valuation(name)
+			with self.assertRaises(frappe.TimestampMismatchError):
+				workspace.approve_serial_count(name, "stale")
+			with self.assertRaises(frappe.PermissionError):
+				frappe.get_doc(COUNT, name).submit()
+			approved = workspace.approve_serial_count(name, modified)
+			self.assertEqual(approved["docstatus"], 1)
+			self.assertEqual(approved["approved_by"], self.batch_reviewer)
+			self.assertEqual(approved["count_status"], "Awaiting Reconciliation")
+			self.assertEqual(approved["valuation"]["net_variance_value"], -expected_cost)
+			self.assertFalse(approved["can_edit"])
+			self.assertEqual(frappe.db.count(COUNT_VALUATION, {"stock_count": name}), 1)
+			with patch("retailedge.stock_count_access.should_hide_cost_price", return_value=True):
+				self.assertNotIn("valuation", workspace.get_serial_count(name))
+				self.assertNotIn("net_variance_value", workspace.get_register(
+					{"reference": name}, basis="Serial")["rows"][0])
+				with self.assertRaises(frappe.PermissionError):
+					get_approved_valuation(name)
+			balanced = workspace.approve_serial_count(balanced["name"], str(balanced["modified"]))
+			self.assertEqual(balanced["count_status"], "Balanced")
+			self.assertEqual(balanced["valuation"]["net_variance_value"], 0)
+			with self.assertRaises(frappe.ValidationError):
+				service.create_reconciliation_draft(balanced["name"])
+			with patch.object(valuation, "_native_serial_rates", return_value={}):
+				unvalued = workspace.approve_serial_count(unvalued["name"], str(unvalued["modified"]))
+				self.assertEqual(unvalued["count_status"], "Valuation Review Required")
+				self.assertIsNone(unvalued["valuation"]["net_variance_value"])
+			full = workspace.approve_serial_count(full["name"], str(full["modified"]))
+			self.assertFalse(full["can_prepare_reconciliation"])
+			with self.assertRaises(frappe.ValidationError):
+				service.create_reconciliation_draft(full["name"])
+			if batches[0]:
+				self.assertFalse(approved["can_prepare_reconciliation"])
+				with self.assertRaises(frappe.ValidationError):
+					service.create_reconciliation_draft(name)
+			else:
+				self.assertTrue(approved["can_prepare_reconciliation"])
+				with patch.dict(frappe.conf, {"retailedge_stock_count_serial_handoff_enabled": 0}):
+					with self.assertRaises(frappe.PermissionError):
+						service.create_reconciliation_draft(name)
+				result = service.create_reconciliation_draft(name)
+				self.assertEqual(result["docstatus"], 0)
+				self.assertEqual(service.create_reconciliation_draft(name)["name"], result["name"])
+				draft = frappe.get_doc(service.NATIVE, result["name"])
+				self.assertEqual(len(draft.items), 1)
+				row = draft.items[0]
+				self.assertEqual(get_serial_nos(row.serial_no), [serials[0]])
+				self.assertEqual(set(get_serial_nos(row.current_serial_no)), {serials[0], serials[2]})
+				self.assertEqual((row.current_qty, row.qty, row.valuation_rate), (2, 1, 100))
+				self.assertEqual(draft.difference_amount, -100)
+				tampered = frappe.get_doc(service.NATIVE, draft.name)
+				tampered.items[0].serial_no = serials[2]
+				with self.assertRaises(frappe.ValidationError):
+					tampered.save()
+				with patch.object(service, "posting_enabled", return_value=True), patch.object(
+					service, "batch_posting_enabled", return_value=True,
+				):
+					with self.assertRaises(frappe.ValidationError):
+						frappe.get_doc(service.NATIVE, draft.name).submit()
+				for doctype in ("Stock Ledger Entry", "GL Entry"):
+					self.assertFalse(frappe.db.exists(doctype, {"voucher_type": service.NATIVE, "voucher_no": draft.name}))
+			self.assertEqual(get_stock_balance(values["items"][0]["item_code"], self.warehouse), 2)
 
 	def test_batch_only_history_uses_native_cutoff_and_preserves_zero_identity(self):
 		# Batch/serial capability is opt-in on the pinned ERPNext test site.

@@ -7,10 +7,10 @@ No native stock posting or cancellation is authorized.
 """
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from contextlib import contextmanager
 from contextvars import ContextVar
-import math
 
 import frappe
 from erpnext.stock.doctype.serial_no.serial_no import get_serial_nos
@@ -112,7 +112,7 @@ def serial_draft_targets(count, valuation):
 			"serial_no": "\n".join(retained), "current_serials": sorted(row.serial_no for row in group),
 			"use_serial_batch_fields": 1,
 		})
-	if not targets or flt(total, precision) != flt(valuation.get("net_variance_value"), precision):
+	if not targets or valuation.get("net_variance_value") is None or flt(total, precision) != flt(valuation["net_variance_value"], precision):
 		return None
 	return targets
 
