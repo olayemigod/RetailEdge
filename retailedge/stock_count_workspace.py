@@ -22,6 +22,7 @@ from retailedge.stock_count_batch_access import (
 from retailedge.stock_count_baseline import read_count_baseline, resolve_count_cutoff
 from retailedge.stock_count_movement_guard import assert_unchanged, read_ledger_guard
 from retailedge.stock_count_reconciliation import HANDOFF, NATIVE, posting_enabled
+from retailedge.stock_count_batch_reconciliation import can_prepare_batch_handoff
 from retailedge.stock_count_valuation import calculate_valuation, get_approved_valuation
 from retailedge.stock_count_recount import (
 	RECOUNT, abandon_count, batch_closure_available, can_close_count, can_start_recount, create_recount, get_recount, is_replacement,
@@ -449,7 +450,13 @@ def _batch_detail(doc):
 		"recount": _recount_summary(closure, basis=BATCH_BASIS), "is_recount": is_replacement(doc.name),
 		"can_recount": can_start_recount(doc, basis=BATCH_BASIS),
 		"can_abandon": can_close_count(doc, basis=BATCH_BASIS),
-		"can_approve": can_approve, "can_prepare_reconciliation": False,
+		"can_approve": can_approve,
+		"can_prepare_reconciliation": bool(
+			not closure and not reconciliation and cint(doc.docstatus) == 1
+			and doc.count_status == "Awaiting Reconciliation"
+			and can_prepare_batch_handoff(frappe.session.user)
+			and frappe.has_permission(NATIVE, "create", ignore_share_permissions=True)
+		),
 		"reconciliation": reconciliation,
 	})
 	if show_costs:

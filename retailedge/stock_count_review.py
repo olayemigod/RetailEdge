@@ -6,9 +6,9 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, get_datetime, now_datetime
 
-from retailedge.stock_count_access import COUNT, can_view_valuation
+from retailedge.stock_count_access import COUNT, can_view_valuation, count_basis
 
-_HEADER_INPUTS = ("count_basis", "company", "branch", "warehouse", "as_at_date", "notes", "evidence", "evidence_sha256", "currency")
+_HEADER_INPUTS = ("company", "branch", "warehouse", "as_at_date", "notes", "evidence", "evidence_sha256", "currency")
 _ROW_INPUTS = (
 	"name", "item_code", "batch_no", "item_name", "stock_uom", "counted", "reason", "counted_by", "counted_on",
 )
@@ -34,7 +34,9 @@ def approve_saved_count(doc, previous, *, valuation_available: bool):
 		frappe.throw(_("Save a completed Stock Count before approving it."))
 	if not can_view_valuation(frappe.session.user) or not frappe.has_permission(COUNT, "submit", doc=previous, ignore_share_permissions=True):
 		frappe.throw(_("You do not have permission to approve this Stock Count."), frappe.PermissionError)
-	if any(_comparable(doc.get(field)) != _comparable(previous.get(field)) for field in _HEADER_INPUTS):
+	if count_basis(doc) != count_basis(previous) or any(
+		_comparable(doc.get(field)) != _comparable(previous.get(field)) for field in _HEADER_INPUTS
+	):
 		frappe.throw(_("Save the changes and review the updated Stock Count before approving."))
 	if (
 		not previous.get("ledger_fingerprint")

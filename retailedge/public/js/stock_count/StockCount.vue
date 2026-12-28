@@ -77,7 +77,10 @@
 						<div class="count-buttons">
 							<button v-if="context.show_batch_costs && !draft.recount && !draft.docstatus && draft.count_status === 'Ready for Review'" type="button" class="edge-button" :disabled="busy || dirty" @click="preview">Review Valuation</button>
 							<button v-if="draft.can_approve" type="button" class="edge-button edge-button--primary" :disabled="busy || dirty" @click="approve">Approve Count</button>
+							<button v-if="draft.can_prepare_reconciliation" type="button" class="edge-button edge-button--primary" :disabled="busy || dirty" @click="prepare">Prepare Reconciliation</button>
+							<button v-if="canUseNativeDesk && draft.reconciliation?.name" type="button" class="edge-button" :disabled="busy || dirty" @click="advancedReconciliation">Advanced Reconciliation</button>
 						</div>
+						<p v-if="draft.reconciliation?.status === 'Reconciliation Draft'">This adjustment is awaiting stock posting authorization.</p>
 						<div v-if="context.show_batch_costs && draft.valuation" class="count-item-grid">
 							<div><small>Shortage value</small><div>{{ money(draft.valuation.shortage_value, draft.valuation.currency) }}</div></div>
 							<div><small>Excess value</small><div>{{ money(draft.valuation.excess_value, draft.valuation.currency) }}</div></div>
@@ -248,7 +251,7 @@ export default {
 		abandon(){if(this.draft.can_abandon && this.recountReason.trim() && window.confirm("Close this count without posting stock or creating a replacement? The original evidence will be preserved."))return this.action(this.isBatch?"abandon_batch_count":"abandon_saved_count",{reason:this.recountReason.trim()});},
 		approve(){if(window.confirm("Approve this saved count and preserve its evidence?"))return this.action(this.isBatch?"approve_batch_count":"approve_count");},
 		async preview(){if(this.busy||this.dirty)return;this.busy=true;this.error="";try{this.draft.valuation=await call(API+(this.isBatch?"preview_batch_valuation":"preview_valuation"),{name:this.draft.name});}catch(error){this.error=this.message(error,"Unable to review the valuation.");}finally{this.busy=false;}},
-		async prepare(){if(this.busy||this.dirty||!window.confirm("Prepare a native stock reconciliation draft from these approved differences?"))return;this.busy=true;this.error="";try{await call("retailedge.stock_count_reconciliation.create_reconciliation_draft",{stock_count:this.draft.name});this.installDraft(await call(API+"get_count",{name:this.draft.name}));}catch(error){this.error=this.message(error,"Unable to prepare reconciliation.");}finally{this.busy=false;}},
+		async prepare(){if(this.busy||this.dirty||!window.confirm("Prepare a native stock reconciliation draft from these approved differences?"))return;this.busy=true;this.error="";try{await call("retailedge.stock_count_reconciliation.create_reconciliation_draft",{stock_count:this.draft.name});this.installDraft(await call(API+(this.isBatch?"get_batch_count":"get_count"),{name:this.draft.name}));}catch(error){this.error=this.message(error,"Unable to prepare reconciliation.");}finally{this.busy=false;}},
 		async uploadEvidence(){
 			if(this.busy||this.dirty||!this.canEdit)return;const name=this.draft.name,modified=this.draft.modified;
 			try{if(!frappe.ui?.FileUploader)await new Promise((resolve,reject)=>{try{const pending=frappe.require("file_uploader.bundle.js",resolve);if(pending?.then)pending.then(resolve).catch(reject);}catch(error){reject(error);}});new frappe.ui.FileUploader({doctype:"RetailEdge Stock Count",docname:name,fieldname:"evidence",allow_multiple:false,make_attachments_public:false,on_success:async file=>{if(this.draft?.name!==name||this.dirty)return;await this.action("attach_evidence",{modified,file_url:file.file_url});}});}

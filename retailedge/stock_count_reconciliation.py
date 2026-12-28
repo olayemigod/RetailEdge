@@ -6,7 +6,11 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, getdate, get_time, now_datetime
 
-from retailedge.stock_count_access import COUNT, can_view_valuation, is_item_count
+from retailedge.stock_count_access import BATCH_BASIS, COUNT, can_view_valuation, count_basis, is_item_count
+from retailedge.stock_count_batch_reconciliation import (
+	approved_batch_rows, assert_native_batch_payload, batch_handoff_context,
+	can_prepare_batch_handoff, verify_current_batch_evidence,
+)
 from retailedge.stock_count_baseline import read_count_baseline
 from retailedge.stock_count_movement_guard import assert_unchanged, lock_ledger_ranges, read_ledger_guard
 from retailedge.stock_count_valuation import get_approved_valuation
@@ -34,12 +38,15 @@ def _load_count(name, *, lock=False):
 		if not frappe.has_permission(COUNT, "read", doc=doc, ignore_share_permissions=True):
 			frappe.throw(_("You do not have permission to view this Stock Count."), frappe.PermissionError)
 	if not is_item_count(doc):
-		frappe.throw(_("Batch Stock Count reconciliation is not enabled."), frappe.PermissionError)
+		if count_basis(doc) != BATCH_BASIS or not can_prepare_batch_handoff(frappe.session.user):
+			frappe.throw(_("Batch Stock Count reconciliation is not enabled."), frappe.PermissionError)
 	assert_not_superseded(doc.name, lock=lock)
 	return doc
 
 
 def _approved_rows(count, valuation):
+	if count_basis(count) == BATCH_BASIS:
+		return approved_batch_rows(count, valuation)
 	if cint(count.docstatus) != 1 or count.count_status != "Awaiting Reconciliation":
 		frappe.throw(_("Only approved counts awaiting reconciliation can create an adjustment."))
 	if not valuation.get("cost_available") or cint(count.later_movements):
@@ -129,7 +136,11 @@ def create_reconciliation_draft(stock_count: str) -> dict:
 	_require_native("create")
 	valuation = get_approved_valuation(count.name)
 	expected = _approved_rows(count, valuation)
-	_verify_current_evidence(count)
+	batch = count_basis(count) == BATCH_BASIS
+	if batch:
+		verify_current_batch_evidence(count, valuation)
+	else:
+		_verify_current_evidence(count)
 	doc = frappe.new_doc(NATIVE)
 	if not doc.meta.has_field("retailedge_branch"):
 		frappe.throw(_("Stock Reconciliation branch configuration is unavailable."))
@@ -142,18 +153,30 @@ def create_reconciliation_draft(stock_count: str) -> dict:
 	doc.posting_date = now.date()
 	doc.posting_time = now.time()
 	for row in expected:
-		doc.append("items", {key: row[key] for key in ("item_code", "warehouse", "qty", "valuation_rate")})
+		fields = ("item_code", "warehouse", "qty", "valuation_rate")
+		if batch:
+			fields += ("batch_no", "use_serial_batch_fields")
+		doc.append("items", {key: row[key] for key in fields})
 	# Native permissions, stock validation, account defaults and reservation
 	# governance are not overridden. Both inserts share the request transaction.
 	doc.insert()
-	_assert_native_payload(doc, count, expected)
-	_verify_current_evidence(count)
+	if batch:
+		assert_native_batch_payload(doc, count, expected, valuation)
+		verify_current_batch_evidence(count, valuation)
+	else:
+		_assert_native_payload(doc, count, expected)
+		_verify_current_evidence(count)
 	_require_native("read", doc)
-	frappe.get_doc({
+	link = frappe.get_doc({
 		"doctype": HANDOFF, "stock_count": count.name, "stock_reconciliation": doc.name,
 		"posting_date": doc.posting_date, "posting_time": doc.posting_time,
 		"created_by": frappe.session.user,
-	}).insert(ignore_permissions=True)
+	})
+	if batch:
+		with batch_handoff_context(count.name, doc.name):
+			link.insert(ignore_permissions=True)
+	else:
+		link.insert(ignore_permissions=True)
 	return _response(doc.name, existing=False)
 
 
@@ -173,12 +196,19 @@ def validate_linked_reconciliation(doc, method=None, *, lock=False):
 	if not link:
 		return
 	count = _load_count(link.stock_count, lock=lock)
-	expected = _approved_rows(count, get_approved_valuation(count.name))
+	valuation = get_approved_valuation(count.name)
+	expected = _approved_rows(count, valuation)
 	if (
 		not cint(doc.set_posting_time) or getdate(doc.posting_date) != getdate(link.posting_date)
 		or get_time(doc.posting_time) != get_time(link.posting_time)
 	):
 		frappe.throw(_("The reconciliation posting date and time must remain as recorded."))
+	if count_basis(count) == BATCH_BASIS:
+		if lock:
+			frappe.throw(_("Batch Stock Count reconciliation is pending posting authorization."))
+		assert_native_batch_payload(doc, count, expected, valuation)
+		verify_current_batch_evidence(count, valuation)
+		return
 	_assert_native_payload(doc, count, expected)
 	if lock:
 		_verify_current_evidence(count, lock=True)
@@ -187,8 +217,12 @@ def validate_linked_reconciliation(doc, method=None, *, lock=False):
 
 
 def before_submit_linked_reconciliation(doc, method=None):
-	if not _linked_count(doc):
+	link = _linked_count(doc)
+	if not link:
 		return
+	if frappe.db.get_value(COUNT, link.stock_count, "count_basis") == BATCH_BASIS:
+		# The ordinary posting gate must not authorize tracked stock.
+		frappe.throw(_("Batch Stock Count reconciliation is pending posting authorization."))
 	if not posting_enabled():
 		validate_linked_reconciliation(doc)
 		frappe.throw(_("Stock Count reconciliation is pending posting authorization."))
@@ -206,6 +240,8 @@ def before_cancel_linked_reconciliation(doc, method=None):
 	link = _linked_count(doc)
 	if not link:
 		return
+	if frappe.db.get_value(COUNT, link.stock_count, "count_basis") == BATCH_BASIS:
+		frappe.throw(_("Batch Stock Count reconciliation is pending posting authorization."))
 	if not posting_enabled():
 		frappe.throw(_("Stock Count reconciliation is pending posting authorization."))
 	_require_native("cancel", doc)

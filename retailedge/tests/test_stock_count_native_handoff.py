@@ -66,6 +66,9 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 		_ensure_permission_user(cls.reviewer, "Stock Count Reviewer", ("System Manager", "Stock User", "Stock Manager"))
 		cls.batch_reader = f"stock-count-batch-reader-{suffix}@example.invalid"
 		_ensure_permission_user(cls.batch_reader, "Stock Count Batch Reader", ("System Manager", "Stock User", "Item Manager"))
+		cls.batch_reviewer = f"stock-count-batch-reviewer-{suffix}@example.invalid"
+		_ensure_permission_user(cls.batch_reviewer, "Stock Count Batch Reviewer",
+			("System Manager", "Stock User", "Stock Manager", "Item Manager"))
 
 	@classmethod
 	def tearDownClass(cls):
@@ -689,6 +692,118 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 				self.assertFalse(frappe.db.exists(service.HANDOFF, {"stock_count": count_name}))
 				self.assertFalse(frappe.db.exists(COUNT_VALUATION, {"stock_count": count_name}))
 			self.assertEqual(get_stock_balance(before["items"][0]["item_code"], self.warehouse), 6)
+
+
+	def test_batch_cost_review_approval_and_native_reconciliation_draft(self):
+		from retailedge import stock_count_batch_access as batch_access
+		from retailedge import stock_count_batch_reconciliation as batch_handoff
+
+		# Real native lot receipts with intentionally different unit rates.
+		# Restore Stock Settings even when the fixture fails.
+		settings = ("enable_serial_and_batch_no_for_item", "do_not_use_batchwise_valuation")
+		old_settings = {field: frappe.db.get_single_value("Stock Settings", field, cache=False) for field in settings}
+		try:
+			for field, value in zip(settings, (1, 0)):
+				frappe.db.set_single_value("Stock Settings", field, value, update_modified=False)
+			item = frappe.get_doc({
+				"doctype": "Item", "item_code": f"COUNT-VALUATION-{uuid4().hex[:10]}",
+				"item_name": "Batch Valuation QA Item", "item_group": ITEM_GROUP,
+				"stock_uom": "Nos", "is_stock_item": 1, "has_batch_no": 1,
+			}).insert().name
+			first, second = [frappe.get_doc({"doctype": "Batch", "batch_id": f"COUNT-{uuid4().hex[:12]}",
+				"item": item}).insert().name for _ in range(2)]
+			day = nowdate()
+			for batch, qty, rate, time in ((first, 4, 100, "00:00:01"), (second, 2, 160, "00:00:02")):
+				make_stock_entry(item_code=item, to_warehouse=self.warehouse, qty=qty, rate=rate,
+					company=COMPANY, batch_no=batch, posting_date=day, posting_time=time)
+			with (
+				patch("retailedge.guided_entry_context.get_operating_context", return_value={"company": COMPANY}),
+				patch("retailedge.stock_count_batch_capture.batch_capture_enabled", return_value=True),
+				patch.object(batch_access, "batch_read_enabled", return_value=True),
+				patch.object(batch_access, "batch_review_enabled", return_value=True),
+				patch.object(batch_handoff, "batch_handoff_enabled", return_value=True),
+			):
+				scope = {"company": COMPANY, "branch": self.branch, "warehouse": self.warehouse, "as_at_date": day,
+					"count_basis": "Batch", "items": [{"item_code": item}]}
+				def capture(quantities):
+					initial = workspace.save_batch_count(scope)
+					values = {**scope, "items": [
+						{**row, "counted": 1, "physical_qty": quantities[row["batch_no"]],
+							"reason": "Counted physical quantity"} for row in initial["items"]
+					]}
+					return workspace.save_batch_count(values, initial["name"], str(initial["modified"]))
+				sheet = capture({first: 3, second: 3})
+				balanced = capture({first: 4, second: 2})
+				name, modified = sheet["name"], str(sheet["modified"])
+				self.assertEqual(sheet["count_status"], "Ready for Review")
+				self.assertFalse(sheet["can_approve"])
+				with self.assertRaises(frappe.PermissionError):
+					workspace.approve_batch_count(name, modified)
+				with self.assertRaises(frappe.PermissionError):
+					frappe.get_doc(COUNT, name).submit()
+				frappe.set_user(self.batch_reviewer)
+				self.assertTrue(batch_access.can_review_batch_counts(self.batch_reviewer))
+				preview = workspace.preview_batch_valuation(name)
+				self.assertTrue(preview["cost_available"])
+				self.assertEqual({row["batch_no"]: row["valuation_rate"] for row in preview["items"]},
+					{first: 100, second: 160})
+				self.assertEqual(preview["shortage_value"], 100)
+				self.assertEqual(preview["excess_value"], 160)
+				self.assertEqual(preview["net_variance_value"], 60)
+				with patch("retailedge.stock_count_access.should_hide_cost_price", return_value=True):
+					self.assertFalse(workspace.get_batch_count(name)["can_approve"])
+					with self.assertRaises(frappe.PermissionError):
+						workspace.preview_batch_valuation(name)
+					with self.assertRaises(frappe.PermissionError):
+						workspace.approve_batch_count(name, modified)
+				with self.assertRaises(frappe.TimestampMismatchError):
+					workspace.approve_batch_count(name, "stale")
+				with self.assertRaises(frappe.PermissionError):
+					frappe.get_doc(COUNT, name).submit()
+				approved = workspace.approve_batch_count(name, modified)
+				self.assertEqual(approved["docstatus"], 1)
+				self.assertEqual(approved["count_status"], "Awaiting Reconciliation")
+				self.assertEqual(approved["approved_by"], self.batch_reviewer)
+				self.assertFalse(approved["can_edit"])
+				self.assertEqual(approved["valuation"]["net_variance_value"], 60)
+				self.assertEqual(frappe.db.count(COUNT_VALUATION, {"stock_count": name}), 1)
+				self.assertEqual([row["name"] for row in workspace.get_register(
+					{"reference": name, "count_status": "Awaiting Reconciliation"}, basis="Batch")["rows"]], [name])
+				with patch("retailedge.stock_count_access.should_hide_cost_price", return_value=True):
+					self.assertNotIn("valuation", workspace.get_batch_count(name))
+					self.assertNotIn("net_variance_value", workspace.get_register(
+						{"reference": name}, basis="Batch")["rows"][0])
+					with self.assertRaises(frappe.PermissionError):
+						get_approved_valuation(name)
+				balanced = workspace.approve_batch_count(balanced["name"], str(balanced["modified"]))
+				self.assertEqual(balanced["count_status"], "Balanced")
+				self.assertEqual(balanced["valuation"]["net_variance_value"], 0)
+				with self.assertRaises(frappe.ValidationError):
+					service.create_reconciliation_draft(balanced["name"])
+				self.assertFalse(frappe.db.exists(service.HANDOFF, {"stock_count": balanced["name"]}))
+				with patch.object(batch_handoff, "batch_handoff_enabled", return_value=False):
+					with self.assertRaises(frappe.PermissionError):
+						service.create_reconciliation_draft(name)
+				result = service.create_reconciliation_draft(name)
+				self.assertEqual(result["docstatus"], 0)
+				self.assertEqual(service.create_reconciliation_draft(name)["name"], result["name"])
+				self.assertEqual(frappe.db.count(service.HANDOFF, {"stock_count": name}), 1)
+				draft = frappe.get_doc(service.NATIVE, result["name"])
+				self.assertEqual({row.batch_no: (row.current_qty, row.qty, row.valuation_rate) for row in draft.items},
+					{first: (4, 3, 100), second: (2, 3, 160)})
+				self.assertEqual(draft.difference_amount, 60)
+				self.assertEqual(workspace.get_batch_count(name)["action_status"], "Reconciliation Draft")
+				with patch.object(service, "posting_enabled", return_value=True):
+					with self.assertRaises(frappe.ValidationError):
+						draft.submit()
+				self.assertEqual(frappe.db.get_value(service.NATIVE, draft.name, "docstatus"), 0)
+				for doctype in ("Stock Ledger Entry", "GL Entry"):
+					self.assertFalse(frappe.db.exists(doctype, {"voucher_type": service.NATIVE, "voucher_no": draft.name}))
+				self.assertEqual(get_stock_balance(item, self.warehouse), 6)
+		finally:
+			frappe.set_user("Administrator")
+			for field, value in old_settings.items():
+				frappe.db.set_single_value("Stock Settings", field, value, update_modified=False)
 
 	def test_balanced_count_retains_valuation_and_no_reconciliation(self):
 		count = self._count_and_approve(5)
