@@ -139,8 +139,13 @@ def can_close_count(doc, *, lock=False, basis=ITEM_BASIS):
 
 			return can_edit_batch_count(doc)
 		return bool(frappe.has_permission(COUNT, "write", doc=doc, ignore_share_permissions=True))
-	if basis == SERIAL_BASIS or cint(doc.docstatus) != 1 or doc.count_status == "Balanced":
+	if cint(doc.docstatus) != 1 or doc.count_status == "Balanced":
 		return False
+	if basis == SERIAL_BASIS:
+		from retailedge.stock_count_serial_access import can_review_serial_counts
+
+		if not can_review_serial_counts(user):
+			return False
 	if basis == BATCH_BASIS:
 		from retailedge.stock_count_batch_access import can_review_batch_counts
 

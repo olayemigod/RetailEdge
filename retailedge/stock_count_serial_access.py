@@ -8,7 +8,7 @@ import frappe
 from frappe.model import get_permitted_fields
 from frappe.utils import cint
 
-from retailedge.stock_count_access import COUNT, COUNT_ITEM, SERIAL_BASIS, can_access, count_basis
+from retailedge.stock_count_access import COUNT, COUNT_ITEM, SERIAL_BASIS, can_access, can_view_valuation, count_basis
 from retailedge.stock_count_batch_access import _has_items_table_access
 from retailedge.stock_count_serial_baseline import has_serial_scope_permissions
 from retailedge.stock_count_versions import _PRIVATE_FIELDS
@@ -101,6 +101,59 @@ def can_edit_serial_count(doc):
 		return bool(frappe.has_permission(COUNT, "write", doc=doc, ignore_share_permissions=True))
 
 
+def serial_review_enabled():
+	return bool(cint(frappe.conf.get("retailedge_stock_count_serial_review_enabled", 0)))
+
+
+def can_review_serial_counts(user):
+	if not serial_review_enabled() or not can_read_serial_counts(user) or not can_view_valuation(user):
+		return False
+	if not frappe.has_permission(COUNT, "submit", user=user, ignore_share_permissions=True):
+		return False
+	# The serial baseline predicate already requires native bundle table
+	# read permission and the complete historical identity fields.
+	return (
+		{"use_serial_no_wise_valuation"}.issubset(
+			get_permitted_fields("Item", user=user, permission_type="read"))
+		and {"valuation_rate", "stock_value_difference"}.issubset(
+			get_permitted_fields("Stock Ledger Entry", user=user, permission_type="read"))
+		and {"avg_rate", "total_amount"}.issubset(
+			get_permitted_fields("Serial and Batch Bundle", user=user, permission_type="read"))
+		and {"incoming_rate", "stock_value_difference"}.issubset(get_permitted_fields(
+			"Serial and Batch Entry", parenttype="Serial and Batch Bundle", user=user, permission_type="read"))
+	)
+
+
+_SERIAL_REVIEW = ContextVar("retailedge_serial_review", default=None)
+
+
+@contextmanager
+def serial_review_context(name):
+	token = _SERIAL_REVIEW.set((frappe.session.user, name))
+	try:
+		yield
+	finally:
+		_SERIAL_REVIEW.reset(token)
+
+
+def review_context_matches(doc, user, ptype):
+	return bool(
+		count_basis(doc) == SERIAL_BASIS and ptype in ("write", "submit")
+		and user == frappe.session.user and doc.get("name")
+		and _SERIAL_REVIEW.get() == (user, doc.name)
+		and can_review_serial_counts(user)
+		and frappe.db.get_value(COUNT, doc.name, "docstatus") == 0
+	)
+
+
+def can_submit_serial_count(doc):
+	if cint(doc.docstatus) or not can_review_serial_counts(frappe.session.user):
+		return False
+	with serial_review_context(doc.name):
+		return all(frappe.has_permission(COUNT, action, doc=doc, ignore_share_permissions=True)
+			for action in ("write", "submit"))
+
+
 def readable_serial_names(user, scope_condition):
 	"""One complete scoped identity scan; any inaccessible row denies the sheet.
 
@@ -124,7 +177,7 @@ def readable_serial_names(user, scope_condition):
 		LEFT JOIN `tabSerial No` sn ON sn.`name` = child.`serial_no`
 		LEFT JOIN `tabBatch` batch ON batch.`name` = child.`batch_no`
 		WHERE ({scope_condition}) AND {table}.`count_basis` = 'Serial'
-			AND {table}.`quantity_only` = 1 AND {table}.`docstatus` = 0
+			AND {table}.`quantity_only` = 1 AND {table}.`docstatus` IN (0, 1)
 			AND NOT EXISTS (
 				SELECT 1 FROM `tabVersion` audit
 				WHERE audit.`ref_doctype` = %(count)s AND audit.`docname` = {table}.`name`

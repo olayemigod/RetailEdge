@@ -46,6 +46,13 @@ class RetailEdgeStockCount(Document):
 		if basis not in (ITEM_BASIS, BATCH_BASIS, SERIAL_BASIS) or (previous and count_basis(previous) != basis):
 			frappe.throw(_("The Stock Count basis cannot be changed."))
 		self.count_basis = basis
+		if basis == SERIAL_BASIS and cint(self.docstatus) == 1:
+			from retailedge.stock_count_serial_access import review_context_matches
+
+			if not review_context_matches(self, frappe.session.user, "submit"):
+				frappe.throw(_("Approve serial counts through the Stock Count workspace."), frappe.PermissionError)
+			apply_evidence_digest(self, previous)
+			return
 		if basis == BATCH_BASIS and cint(self.docstatus) == 1:
 			from retailedge.stock_count_batch_access import batch_review_enabled, review_context_matches
 
@@ -139,6 +146,17 @@ class RetailEdgeStockCount(Document):
 				row.counted_on = now_datetime()
 
 	def before_submit(self):
+		if count_basis(self) == SERIAL_BASIS:
+			from retailedge.stock_count_serial_access import review_context_matches
+			from retailedge.stock_count_serial_valuation import calculate_serial_valuation
+
+			previous = self.get_doc_before_save()
+			if not previous or not review_context_matches(self, frappe.session.user, "submit"):
+				frappe.throw(_("Approve serial counts through the Stock Count workspace."), frappe.PermissionError)
+			valuation = calculate_serial_valuation(previous)
+			approve_saved_count(self, previous, valuation_available=valuation["cost_available"])
+			self.flags.stock_count_approved_valuation = valuation
+			return
 		if count_basis(self) == BATCH_BASIS:
 			from retailedge.stock_count_batch_access import review_context_matches
 			from retailedge.stock_count_batch_valuation import calculate_batch_valuation

@@ -146,12 +146,13 @@ def has_permission(doc, ptype=None, user=None, debug=False):
 		return bool(readable_batch_names(user, scope))
 	if count_basis(doc) == SERIAL_BASIS:
 		from retailedge.stock_count_serial_access import (
-			can_read_serial_counts, capture_context_matches, readable_serial_names,
+			can_read_serial_counts, capture_context_matches, readable_serial_names, review_context_matches,
 		)
 
-		if ptype in ("create", "write"):
-			if not capture_context_matches(doc, user, ptype) or cint(doc.docstatus):
-				return False
+		if ptype in ("create", "write", "submit"):
+			if not review_context_matches(doc, user, ptype):
+				if not capture_context_matches(doc, user, ptype) or cint(doc.docstatus):
+					return False
 		elif ptype not in (None, "read", "select") or not can_read_serial_counts(user):
 			return False
 		if not doc.get("company") or not doc.get("branch") or not doc.get("warehouse"):
@@ -162,7 +163,7 @@ def has_permission(doc, ptype=None, user=None, debug=False):
 			return True
 		if not doc.get("name"):
 			return False
-		if ptype == "write":
+		if ptype in ("write", "submit"):
 			from retailedge.stock_count_recount import get_recount
 
 			if get_recount(doc.name):

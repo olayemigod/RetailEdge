@@ -80,5 +80,6 @@ def apply_serial_capture(doc, previous):
 	doc.currency = frappe.db.get_value("Company", doc.company, "default_currency")
 	doc.items_counted = evidence["serials_counted"]
 	doc.variance_items = evidence["serials_with_differences"]
-	# No approval, valuation or posting until separately qualified.
-	doc.count_status = "Counting"
+	from retailedge.stock_count_serial_access import serial_review_enabled
+
+	doc.count_status = "Ready for Review" if serial_review_enabled() and evidence["complete"] else "Counting"
