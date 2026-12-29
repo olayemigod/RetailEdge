@@ -45,7 +45,7 @@
 							<span v-if="context.branch">{{ context.branch }}</span>
 						</div>
 						<button
-							v-if="quickActions.length"
+							v-if="quickActions.length && !reportingView && !branchSelectionRequired"
 							type="button"
 							class="edge-button edge-button--primary hub-create-button"
 							@click="openCreatePicker"
@@ -55,6 +55,16 @@
 					</div>
 				</section>
 
+				<section v-if="context.can_view_all_branches && !context.company_wide" class="home-period-controls" aria-label="Business Hub view mode">
+					<label for="retailedge-hub-view">View mode</label>
+					<select id="retailedge-hub-view" v-model="reportingMode" class="form-control input-sm" :disabled="homeLoading || visualLoading" @change="changeReportingView">
+						<option :value="false">Working branch</option>
+						<option :value="true">Company-wide reporting</option>
+					</select>
+				</section>
+				<p v-if="reportingView" role="status">Read-only Company-wide reporting. The report does not change your working branch. To open operational records, return to Working branch mode.</p>
+				<EdgeEmptyState v-if="branchSelectionRequired" :title="context.company && !context.branch_options?.length ? 'No branch assigned' : 'Select your working branch to continue'" :description="context.company && !context.branch_options?.length ? 'Contact your administrator to arrange permitted branch access.' : 'Use the branch selector in the header to choose a permitted Branch. Business data remains hidden until a branch or authorised reporting scope is selected.'" icon="map-pin" />
+				<template v-else>
 				<section class="home-command-centre hub-experience-section">
 					<div class="section-heading">
 						<div>
@@ -83,6 +93,7 @@
 								:key="card.label"
 								type="button"
 								class="home-kpi-card"
+								:disabled="reportingView"
 								@click="openHomeRoute(card.route, card.route_filters || homeRouteFilters(card))"
 							>
 								<span class="home-kpi-card-heading">
@@ -183,7 +194,7 @@
 									<strong :title="formatHomeValue(index.signal, { compact: false })">{{ formatHomeValue(index.signal) }}</strong>
 								</div>
 								<p>{{ index.signal?.message || index.recommendation }}</p>
-								<button type="button" class="home-index-action" @click="openHomeItem(index)">{{ index.action_label || "Open" }}</button>
+								<button type="button" class="home-index-action" :disabled="reportingView" @click="openHomeItem(index)">{{ index.action_label || "Open" }}</button>
 							</template>
 							<p v-else class="home-unavailable">{{ index.reason || "This index is unavailable for your current permissions and scope." }}</p>
 						</article>
@@ -206,7 +217,7 @@
 						<span class="home-attention-count">{{ homeSnapshot.attention.length }}</span>
 					</div>
 					<div v-if="homeSnapshot.attention.length" class="home-attention-list home-attention-list--wide">
-						<button v-for="(item, index) in homeSnapshot.attention" :key="`${item.section || 'attention'}-${index}`" type="button" :class="['home-attention-item', `tone-${item.tone || 'warning'}`]" @click="openHomeItem(item)">
+						<button v-for="(item, index) in homeSnapshot.attention" :key="`${item.section || 'attention'}-${index}`" type="button" :disabled="reportingView" :class="['home-attention-item', `tone-${item.tone || 'warning'}`]" @click="openHomeItem(item)">
 							<span class="home-attention-copy">
 								<strong>{{ item.label }}</strong>
 								<small v-if="item.recommendation">{{ item.recommendation }}</small>
@@ -224,6 +235,7 @@
 						icon="check-circle"
 					/>
 				</section>
+				</template>
 			</div>
 
 			<EdgeModal
@@ -233,7 +245,7 @@
 				size="md"
 				@close="closeCreatePicker"
 			>
-				<div v-if="quickActions.length" class="create-product-menu">
+				<div v-if="quickActions.length && !reportingView && !branchSelectionRequired" class="create-product-menu">
 					<header class="create-product-menu-header edge-product-menu__header">
 						<div class="edge-product-menu__brand">
 							<span class="create-product-menu-mark edge-product-menu__brand-mark"><EdgeIcon name="clipboard" size="sm" /></span>
@@ -469,13 +481,14 @@ function fetchSharedContext({ force = false } = {}) {
 	return request;
 }
 
-function fetchHomeSnapshot(company, branch, datePreset, resolvedRange = {}) {
+function fetchHomeSnapshot(company, branch, datePreset, resolvedRange = {}, reportingScope = "") {
 	return new Promise((resolve, reject) => {
 		frappe.call({
 			method: HOME_SNAPSHOT_METHOD,
 			args: {
 				company: company || "",
 				branch: branch || "",
+				reporting_scope: reportingScope,
 				date_preset: datePreset || "Today",
 				from_date: resolvedRange?.from_date || "",
 				to_date: resolvedRange?.to_date || "",
@@ -489,13 +502,14 @@ function fetchHomeSnapshot(company, branch, datePreset, resolvedRange = {}) {
 	});
 }
 
-function fetchHomeVisuals(company, branch, period = {}) {
+function fetchHomeVisuals(company, branch, period = {}, reportingScope = "") {
 	return new Promise((resolve, reject) => {
 		frappe.call({
 			method: HOME_VISUALS_METHOD,
 			args: {
 				company: company || "",
 				branch: branch || "",
+				reporting_scope: reportingScope,
 				from_date: period?.from_date || "",
 				to_date: period?.to_date || "",
 			},
@@ -583,6 +597,8 @@ export default {
 			visualError: "",
 			homeVisuals: [],
 			visualRequestId: 0,
+			homeRequestId: 0,
+			reportingMode: false,
 			homeSnapshot: { as_of_date: "", period: {}, cards: [], sections: {}, indices: [], settings: {}, attention: [] },
 			homePeriodPreset: "Today",
 			homeSmartDate: {},
@@ -612,6 +628,8 @@ export default {
 		};
 	},
 	computed: {
+		reportingView() { return Boolean(this.context.company_wide || (this.reportingMode && this.context.can_view_all_branches)); },
+		branchSelectionRequired() { return !this.reportingView && !this.context.branch; },
 		greeting() {
 			return this.context.user_name
 				? `Welcome, ${this.context.user_name}`
@@ -701,6 +719,8 @@ export default {
 				window.__retailedgeOpenGuidedCreate = false;
 			}
 			this.context = { ...this.context, ...(data.context || {}) };
+			if (!this.context.can_view_all_branches) this.reportingMode = false;
+			if (this.reportingView || this.branchSelectionRequired) this.createPickerOpen = false;
 			if (typeof window.retailedgeSyncShellIdentity === "function") {
 				window.retailedgeSyncShellIdentity({
 					active_company: this.context.company || "",
@@ -728,8 +748,18 @@ export default {
 					this.loading = false;
 				});
 		},
+		changeReportingView() {
+			this.createPickerOpen = false;
+			return this.refreshHomeSnapshot();
+		},
 		refreshHomeSnapshot(resolvedRange = null) {
-			if (!this.context.company) {
+			const requestId = ++this.homeRequestId;
+			this.visualRequestId++;
+			this.homeVisuals = [];
+			this.visualLoading = false;
+			if (!this.context.company || this.branchSelectionRequired) {
+				this.homeLoading = false;
+				this.homeError = "";
 				this.homeSnapshot = { as_of_date: "", period: {}, cards: [], sections: {}, indices: [], settings: {}, attention: [] };
 				this.homeVisuals = [];
 				this.visualError = "";
@@ -738,8 +768,9 @@ export default {
 			this.homeLoading = true;
 			this.homeError = "";
 			const range = resolvedRange || this.homeSmartDate || {};
-			return fetchHomeSnapshot(this.context.company, this.context.branch, this.homePeriodPreset, range)
+			return fetchHomeSnapshot(this.context.company, this.reportingView ? "" : this.context.branch, this.homePeriodPreset, range, this.reportingView ? "company" : "")
 				.then((snapshot) => {
+					if (requestId !== this.homeRequestId) return;
 					this.homePeriod = { ...this.homePeriod, ...(snapshot.period || {}) };
 					this.homePeriodPreset = this.homePeriod.preset || this.homePeriodPreset;
 					this.homeSmartDate = {
@@ -762,15 +793,16 @@ export default {
 					this.refreshHomeVisuals();
 				})
 				.catch((error) => {
+					if (requestId !== this.homeRequestId) return;
 					this.homeSnapshot = { as_of_date: "", cards: [], sections: {}, indices: [], settings: {}, attention: [] };
 					this.homeError = error?.message || "Unable to load the current business snapshot.";
 				})
 				.finally(() => {
-					this.homeLoading = false;
+					if (requestId === this.homeRequestId) this.homeLoading = false;
 				});
 		},
 		refreshHomeVisuals() {
-			if (!this.context.company || !this.homePeriod.from_date || !this.homePeriod.to_date) {
+			if (!this.context.company || this.branchSelectionRequired || !this.homePeriod.from_date || !this.homePeriod.to_date) {
 				this.homeVisuals = [];
 				this.visualError = "";
 				return Promise.resolve();
@@ -778,7 +810,7 @@ export default {
 			const requestId = ++this.visualRequestId;
 			this.visualLoading = true;
 			this.visualError = "";
-			return fetchHomeVisuals(this.context.company, this.context.branch, this.homePeriod)
+			return fetchHomeVisuals(this.context.company, this.reportingView ? "" : this.context.branch, this.homePeriod, this.reportingView ? "company" : "")
 				.then((payload) => {
 					if (requestId !== this.visualRequestId) return;
 					this.homeVisuals = payload.visuals || [];
@@ -949,13 +981,14 @@ export default {
 			this.openHomeRoute(item.route, item.route_filters || {});
 		},
 		openHomeRoute(route, filters = {}) {
+			if (this.reportingView) return;
 			if (!route) return;
 			setBusinessHubRouteHandoff(route, filters);
 			const normalized = String(route).replace(/^\/app\//, "");
 			frappe.set_route(...normalized.split("/").filter(Boolean));
 		},
 		openCreatePicker() {
-			if (!this.quickActions.length) return;
+			if (!this.quickActions.length || this.reportingView || this.branchSelectionRequired) return;
 			this.createPickerOpen = true;
 		},
 		closeCreatePicker() {

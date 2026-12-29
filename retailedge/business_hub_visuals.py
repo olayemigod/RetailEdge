@@ -12,7 +12,7 @@ from retailedge.branch_context import user_has_global_branch_access
 from retailedge.cash_movement import get_cash_movement_visual_aggregates
 from retailedge.customer_receivables import get_customer_receivables_export
 from retailedge.expense_register import get_expense_register_export
-from retailedge.operating_context import get_operational_branch_scope, validate_operating_branch
+from retailedge.operating_context import company_wide_report_read, get_operational_branch_scope, validate_operating_branch
 from retailedge.sales_reporting import get_sales_by_item_export, get_sales_visual_aggregates
 from retailedge.stock_position import get_stock_position
 from retailedge.supplier_payables import get_supplier_payables_export
@@ -29,8 +29,18 @@ def get_business_hub_visuals(
 	branch: str = "",
 	from_date: str = "",
 	to_date: str = "",
+	reporting_scope: str = "",
 ) -> dict[str, Any]:
 	"""Return compact, permission-aware visual datasets for the Business Hub."""
+	if reporting_scope:
+		if reporting_scope != "company" or branch or not company:
+			frappe.throw(_("Select a valid reporting scope."), frappe.ValidationError)
+		with company_wide_report_read(company):
+			return _business_hub_visuals(company, "", from_date, to_date)
+	return _business_hub_visuals(company, branch, from_date, to_date)
+
+
+def _business_hub_visuals(company, branch, from_date, to_date):
 	company = str(company or frappe.defaults.get_user_default("Company") or "").strip()
 	branch = str(branch or "").strip()
 	if not company:
