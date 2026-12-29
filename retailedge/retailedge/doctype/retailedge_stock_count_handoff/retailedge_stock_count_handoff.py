@@ -9,7 +9,9 @@ class RetailEdgeStockCountHandoff(Document):
 	def validate(self):
 		if not self.is_new():
 			frappe.throw(_("Stock Count reconciliation references cannot be changed."))
-		if self.get("batch_posted_cutoff") or self.get("batch_posted_fingerprint"):
+		if any(self.get(field) for field in (
+			"batch_posted_cutoff", "batch_posted_fingerprint", "serial_posted_cutoff", "serial_posted_fingerprint",
+		)):
 			frappe.throw(_("Stock Count posting evidence is recorded only after native submission."))
 		validate_new_batch_handoff(self)
 

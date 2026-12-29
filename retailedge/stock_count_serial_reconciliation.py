@@ -3,7 +3,7 @@
 The native legacy Stock Reconciliation row has one rate and replaces its
 current serial set with its target set. Only partial, serial-only shortages
 with homogeneous verified historical costs are eligible in this candidate.
-No native stock posting or cancellation is authorized.
+Posting and cancellation require a separate native transaction gate.
 """
 from __future__ import annotations
 
@@ -134,7 +134,7 @@ def verify_current_serial_evidence(count, valuation):
 			frappe.throw(_("Serial valuation changed. Record a new count before reconciling."))
 
 
-def assert_native_serial_payload(doc, count, expected, valuation):
+def assert_native_serial_payload(doc, count, expected, valuation, *, posted=False):
 	if (
 		doc.company != count.company or doc.purpose != "Stock Reconciliation"
 		or doc.get("retailedge_branch") != count.branch or doc.get("amended_from")
@@ -151,14 +151,21 @@ def assert_native_serial_payload(doc, count, expected, valuation):
 		if (
 			row.warehouse != source["warehouse"] or row.qty != source["qty"]
 			or row.current_qty != source["system_qty"]
-			or sorted(get_serial_nos(row.serial_no)) != get_serial_nos(source["serial_no"])
-			or sorted(get_serial_nos(row.current_serial_no)) != source["current_serials"]
+			or (not posted and (
+				sorted(get_serial_nos(row.serial_no)) != get_serial_nos(source["serial_no"])
+				or sorted(get_serial_nos(row.current_serial_no)) != source["current_serials"]
+			))
+			or (posted and (
+				(row.serial_no and sorted(get_serial_nos(row.serial_no)) != get_serial_nos(source["serial_no"]))
+				or (row.current_serial_no and sorted(get_serial_nos(row.current_serial_no)) != source["current_serials"])
+				or not row.serial_and_batch_bundle or not row.current_serial_and_batch_bundle
+			))
 			or row.valuation_rate is None or row.current_valuation_rate is None
 			or flt(row.valuation_rate, precision) != flt(source["valuation_rate"], precision)
 			or flt(row.current_valuation_rate, precision) != flt(source["valuation_rate"], precision)
 			or not cint(row.use_serial_batch_fields)
-			or any(row.get(field) for field in ("batch_no", "serial_and_batch_bundle",
-				"current_serial_and_batch_bundle", "reconcile_all_serial_batch", "allow_zero_valuation_rate"))
+			or any(row.get(field) for field in ("batch_no", "reconcile_all_serial_batch", "allow_zero_valuation_rate"))
+			or (not posted and (row.serial_and_batch_bundle or row.current_serial_and_batch_bundle))
 		):
 			frappe.throw(_("Reconciliation serial identities, quantities and costs must match the approved count."))
 	precision = doc.precision("difference_amount")

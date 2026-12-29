@@ -31,6 +31,7 @@ from retailedge.stock_count_movement_guard import assert_unchanged, read_ledger_
 from retailedge.stock_count_reconciliation import HANDOFF, NATIVE, posting_enabled
 from retailedge.stock_count_batch_reconciliation import can_prepare_batch_handoff
 from retailedge.stock_count_batch_posting import batch_posting_enabled
+from retailedge.stock_count_serial_posting import serial_posting_enabled
 from retailedge.stock_count_valuation import calculate_valuation, get_approved_valuation
 from retailedge.stock_count_recount import (
 	RECOUNT, abandon_count, batch_closure_available, serial_closure_available, can_close_count, can_start_recount, create_recount, get_recount, is_replacement,
@@ -197,6 +198,7 @@ def get_context():
 		"batch_statuses": list(BATCH_STATUSES),
 		"posting_enabled": posting_enabled(),
 		"batch_posting_enabled": posting_enabled() and batch_posting_enabled(),
+		"serial_posting_enabled": posting_enabled() and serial_posting_enabled(),
 	}
 
 

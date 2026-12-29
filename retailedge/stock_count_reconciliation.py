@@ -19,6 +19,10 @@ from retailedge.stock_count_serial_reconciliation import (
 	approved_serial_rows, assert_native_serial_payload, can_prepare_serial_handoff,
 	serial_handoff_context, verify_current_serial_evidence,
 )
+from retailedge.stock_count_serial_posting import (
+	serial_posting_enabled, before_post as before_serial_post, after_post as after_serial_post,
+	before_reverse as before_serial_reverse, after_reverse as after_serial_reverse,
+)
 from retailedge.stock_count_movement_guard import assert_unchanged, lock_ledger_ranges, read_ledger_guard
 from retailedge.stock_count_valuation import get_approved_valuation
 from retailedge.stock_count_recount import assert_not_superseded
@@ -228,9 +232,12 @@ def validate_linked_reconciliation(doc, method=None, *, lock=False):
 		frappe.throw(_("The reconciliation posting date and time must remain as recorded."))
 	if count_basis(count) == SERIAL_BASIS:
 		if lock:
-			frappe.throw(_("Serial Count reconciliation is awaiting posting authorization."))
-		assert_native_serial_payload(doc, count, expected, valuation)
-		verify_current_serial_evidence(count, valuation)
+			if not posting_enabled() or not serial_posting_enabled():
+				frappe.throw(_("Serial Count reconciliation is awaiting posting authorization."))
+			before_serial_post(doc, count, expected, valuation)
+		else:
+			assert_native_serial_payload(doc, count, expected, valuation)
+			verify_current_serial_evidence(count, valuation)
 		return
 	if count_basis(count) == BATCH_BASIS:
 		if lock:
@@ -252,7 +259,7 @@ def before_submit_linked_reconciliation(doc, method=None):
 	link = _linked_count(doc)
 	if not link:
 		return
-	if frappe.db.get_value(COUNT, link.stock_count, "count_basis") == SERIAL_BASIS:
+	if frappe.db.get_value(COUNT, link.stock_count, "count_basis") == SERIAL_BASIS and not serial_posting_enabled():
 		frappe.throw(_("Serial Count reconciliation is awaiting posting authorization."))
 	if frappe.db.get_value(COUNT, link.stock_count, "count_basis") == BATCH_BASIS and not batch_posting_enabled():
 		frappe.throw(_("Batch Stock Count reconciliation is pending posting authorization."))
@@ -273,7 +280,7 @@ def before_cancel_linked_reconciliation(doc, method=None):
 	link = _linked_count(doc)
 	if not link:
 		return
-	if frappe.db.get_value(COUNT, link.stock_count, "count_basis") == SERIAL_BASIS:
+	if frappe.db.get_value(COUNT, link.stock_count, "count_basis") == SERIAL_BASIS and not serial_posting_enabled():
 		frappe.throw(_("Serial Count reconciliation is awaiting posting authorization."))
 	if frappe.db.get_value(COUNT, link.stock_count, "count_basis") == BATCH_BASIS and not batch_posting_enabled():
 		frappe.throw(_("Batch Stock Count reconciliation is pending posting authorization."))
@@ -281,6 +288,10 @@ def before_cancel_linked_reconciliation(doc, method=None):
 		frappe.throw(_("Stock Count reconciliation is pending posting authorization."))
 	_require_native("cancel", doc)
 	count = _load_count(link.stock_count, lock=True)
+	if count_basis(count) == SERIAL_BASIS:
+		valuation = get_approved_valuation(count.name)
+		before_serial_reverse(doc, count, _approved_rows(count, valuation), valuation)
+		return
 	if count_basis(count) == BATCH_BASIS:
 		valuation = get_approved_valuation(count.name)
 		before_reverse(doc, count, _approved_rows(count, valuation), valuation)
@@ -301,19 +312,26 @@ def before_cancel_linked_reconciliation(doc, method=None):
 
 def after_submit_linked_reconciliation(doc, method=None):
 	link = _linked_count(doc)
-	if not link or frappe.db.get_value(COUNT, link.stock_count, "count_basis") != BATCH_BASIS:
+	if not link or frappe.db.get_value(COUNT, link.stock_count, "count_basis") not in (BATCH_BASIS, SERIAL_BASIS):
 		return
 	count = _load_count(link.stock_count, lock=True)
 	valuation = get_approved_valuation(count.name)
-	after_post(doc, count, _approved_rows(count, valuation), valuation)
+	if count_basis(count) == SERIAL_BASIS:
+		after_serial_post(doc, count, _approved_rows(count, valuation), valuation)
+	else:
+		after_post(doc, count, _approved_rows(count, valuation), valuation)
 
 
 def after_cancel_linked_reconciliation(doc, method=None):
 	link = _linked_count(doc)
-	if not link or frappe.db.get_value(COUNT, link.stock_count, "count_basis") != BATCH_BASIS:
+	if not link or frappe.db.get_value(COUNT, link.stock_count, "count_basis") not in (BATCH_BASIS, SERIAL_BASIS):
 		return
 	count = _load_count(link.stock_count, lock=True)
-	after_reverse(doc, count, get_approved_valuation(count.name))
+	valuation = get_approved_valuation(count.name)
+	if count_basis(count) == SERIAL_BASIS:
+		after_serial_reverse(doc, count, _approved_rows(count, valuation), valuation)
+	else:
+		after_reverse(doc, count, valuation)
 
 
 def prevent_linked_removal(doc, method=None, *args, **kwargs):

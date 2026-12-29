@@ -89,8 +89,8 @@
 							<button v-if="draft.can_prepare_reconciliation" type="button" class="edge-button edge-button--primary" :disabled="busy || dirty" @click="prepare">Prepare Reconciliation</button>
 							<button v-if="canUseNativeDesk && draft.reconciliation?.name" type="button" class="edge-button" :disabled="busy || dirty" @click="advancedReconciliation">Advanced Reconciliation</button>
 						</div>
-						<p v-if="draft.reconciliation?.status === 'Reconciliation Draft' && (isSerial || !context.batch_posting_enabled)">This adjustment is awaiting stock posting authorization.</p>
-						<p v-if="draft.reconciliation?.status === 'Reconciliation Draft' && !isSerial && context.batch_posting_enabled">Open the reconciliation to review and post the adjustment.</p>
+						<p v-if="draft.reconciliation?.status === 'Reconciliation Draft' && !(isSerial ? context.serial_posting_enabled : context.batch_posting_enabled)">This adjustment is awaiting stock posting authorization.</p>
+						<p v-if="draft.reconciliation?.status === 'Reconciliation Draft' && (isSerial ? context.serial_posting_enabled : context.batch_posting_enabled)">Open the reconciliation to review and post the adjustment.</p>
 						<p v-if="isSerial && draft.docstatus === 1 && draft.count_status === 'Awaiting Reconciliation' && !draft.can_prepare_reconciliation && !draft.reconciliation">These serial differences require reconciliation review before stock can be adjusted.</p>
 						<div v-if="showTrackedCosts && draft.valuation" class="count-item-grid">
 							<div><small>Shortage value</small><div>{{ money(draft.valuation.shortage_value, draft.valuation.currency) }}</div></div>

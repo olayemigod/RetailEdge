@@ -28,7 +28,7 @@ def batch_posting_enabled():
 	return bool(cint(frappe.conf.get("retailedge_stock_count_batch_posting_enabled", 0)))
 
 
-def _lock_valuation_configuration(count):
+def _lock_valuation_configuration(count, *, serial=False):
 	# Verify current native configuration against the transaction snapshot.
 	# The locks are intentionally conservative for this initial, off-by-default
 	# qualification. Do not use a global advisory lock or change isolation.
@@ -36,7 +36,8 @@ def _lock_valuation_configuration(count):
 		("Company", count.company, ("name", "valuation_method", "default_currency", "enable_perpetual_inventory",
 			"stock_adjustment_account", "cost_center")),
 		("Warehouse", count.warehouse, ("name", "company", "disabled", "is_group", "account")),
-		*[("Item", code, ("name", "valuation_method", "stock_uom", "disabled", "has_batch_no", "has_serial_no"))
+		*[("Item", code, ("name", "valuation_method", "stock_uom", "disabled", "has_batch_no", "has_serial_no")
+			+ (("use_serial_no_wise_valuation",) if serial else ()))
 			for code in sorted({row.item_code for row in count.items})],
 	]:
 		old = frappe.db.get_value(doctype, name, list(fields), as_dict=True)
@@ -151,7 +152,7 @@ def _assert_posted_movements(doc, expected, valuation):
 		frappe.throw(_("Unexpected native stock movements were created."))
 
 
-def _assert_gl(doc, valuation, *, cancelled=False):
+def _assert_gl(doc, valuation, *, cancelled=False, serial=False):
 	# Native accounting is authoritative; verify the net stock adjustment
 	# and balanced counter-entry, including native immutable-ledger reversal.
 	rows = _voucher_rows("GL Entry", doc, ["company", "account", "debit", "credit"], cancelled=cancelled)
@@ -172,13 +173,16 @@ def _assert_gl(doc, valuation, *, cancelled=False):
 		return
 	_assert_adjustment_account(doc)
 	expected = defaultdict(float)
-	costs = {(row["item_code"], row["batch_no"]): row["variance_value"] for row in valuation["items"]}
+	costs = defaultdict(float)
+	for source in valuation["items"]:
+		key = (source["item_code"], "" if serial else source["batch_no"])
+		costs[key] += flt(source["variance_value"])
 	account_map = doc.get_inventory_account_map()
 	for row in doc.items:
 		account = doc.get_inventory_account_dict(row, account_map).get("account")
 		if not account or account == doc.expense_account:
 			frappe.throw(_("Native inventory and stock adjustment accounts must be distinct."))
-		expected[account] += flt(costs[(row.item_code, row.batch_no)])
+		expected[account] += flt(costs[(row.item_code, "" if serial else row.batch_no)])
 	expected[doc.expense_account] = -net
 	if (
 		flt(sum(by_account.values()), precision)
