@@ -8,7 +8,7 @@ import frappe
 
 from retailedge.company_profile import resolve_company_profile
 from retailedge.edgesuite_ui import get_retailedge_business_hub_context as _base_business_hub_context
-from retailedge.operating_context import get_allowed_operating_branches, get_operating_context
+from retailedge.operating_context import can_use_company_wide_branch_view, get_allowed_operating_branches, get_operating_context
 
 CUSTOMER_ACTION: dict[str, Any] = {
 	"key": "new-customer",
@@ -1270,6 +1270,8 @@ def get_retailedge_business_hub_context() -> dict[str, Any]:
 		"company_currency": identity.get("currency") or "",
 		"company_profile": identity,
 		"branch": operating.get("branch") or "",
+		"company_wide": bool(operating.get("company_wide")),
+		"can_view_all_branches": can_use_company_wide_branch_view(company) if company else False,
 		"branch_options": list(branches),
 		"can_switch_branch": len(branches) > 1,
 		"operating_context_source": operating.get("source") or "",

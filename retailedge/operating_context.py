@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from typing import Any
 
 import frappe
@@ -33,6 +34,21 @@ OPERATING_CONTEXT_CACHE_PREFIX = "retailedge:operating-context"
 OPERATING_CONTEXT_SESSION_KEY = "retailedge_operating_context"
 
 
+@contextmanager
+def company_wide_report_read(company):
+	"""Read-only request scope for Hub report composition; never write session/defaults."""
+	user = frappe.session.user
+	company = _clean(company)
+	if not company or not can_use_company_wide_branch_view(company=company, user=user):
+		frappe.throw(_("You do not have company-wide Branch reporting access."), frappe.PermissionError)
+	previous = getattr(frappe.flags, "retailedge_report_read_scope", None)
+	frappe.flags.retailedge_report_read_scope = (user, company)
+	try:
+		yield
+	finally:
+		frappe.flags.retailedge_report_read_scope = previous
+
+
 @frappe.whitelist()
 def get_operating_context(company: str = "") -> dict[str, Any]:
 	"""Return the current session-scoped operating Company/Branch context.
@@ -43,6 +59,11 @@ def get_operating_context(company: str = "") -> dict[str, Any]:
 	"""
 	user = frappe.session.user
 	requested_company = _clean(company)
+	read_context = getattr(getattr(frappe, "flags", None), "retailedge_report_read_scope", None)
+	if read_context and read_context[0] == user:
+		if requested_company and requested_company != read_context[1]:
+			frappe.throw(_("The requested Company is outside this reporting scope."), frappe.PermissionError)
+		return _build_context(company=read_context[1], branch="", user=user, source="report_read", company_wide=True)
 	persisted = _read_session_context()
 	cached = persisted or _read_cached_context(user=user)
 
