@@ -44,14 +44,14 @@ def _current_snapshot(count, *, cutoff=None):
 	cutoff = get_datetime(cutoff) if cutoff else now_datetime()
 	return read_serial_count_baseline(company=count.company, branch=count.branch,
 		warehouse=count.warehouse, as_at_date=cutoff.date().isoformat(), frozen_cutoff=cutoff,
-		item_codes=sorted({row.item_code for row in count.items}))
+		item_codes=sorted({row.item_code for row in count.get("items")}))
 
 
 def _assert_identities(count, snapshot, *, posted):
 	actual = {(item["item_code"], row["serial_no"], row["batch_no"])
 		for item in snapshot["items"] for row in item["serials"]}
 	expected = {(row.item_code, row.serial_no, row.batch_no or "")
-		for row in count.items if not posted or row.physical_qty == 1}
+		for row in count.get("items") if not posted or row.physical_qty == 1}
 	if actual != expected:
 		frappe.throw(_("Native stock identities do not match the approved serial count."))
 

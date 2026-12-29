@@ -92,6 +92,20 @@ class TestSerialReviewAndHandoff(unittest.TestCase):
 			posting._assert_identities(self.doc, snapshot, posted=True)
 		with self.assertRaises(frappe.ValidationError):
 			posting._assert_identities(self.doc, snapshot, posted=False)
+		snapshot["items"][0]["serials"].append({"serial_no": "S1", "batch_no": ""})
+		posting._assert_identities(self.doc, snapshot, posted=False)
+		with self.assertRaises(frappe.ValidationError):
+			posting._assert_identities(self.doc, snapshot, posted=True)
+
+	def test_current_snapshot_reads_native_child_table_by_field_name(self):
+		from retailedge import stock_count_serial_posting as posting
+
+		self.doc.branch = "B"
+		cutoff = datetime(2026, 12, 29, 8)
+		with patch.object(posting, "read_serial_count_baseline", return_value={"items": []}) as reader:
+			self.assertEqual(posting._current_snapshot(self.doc, cutoff=cutoff), {"items": []})
+		reader.assert_called_once_with(company="C", branch="B", warehouse="W",
+			as_at_date="2026-12-29", frozen_cutoff=cutoff, item_codes=["A"])
 
 	def test_posted_cost_check_rejects_changed_retained_serial_cost(self):
 		from retailedge import stock_count_serial_posting as posting
