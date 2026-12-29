@@ -86,6 +86,56 @@ class TestSerialTransactionGuard(unittest.TestCase):
 		with self.assertRaises(frappe.ValidationError):
 			self._lock_scope()
 
+	def test_mixed_scope_requires_exact_lot_and_serial_ranges(self):
+		mapping = {"S1": "B1", "S2": "B2"}
+		self.sle.has_batch_no = self.parent.has_batch_no = 1
+		item = self.snapshot["items"][0]
+		item["has_batch_no"] = 1
+		item["batches"] = [{"batch_no": batch, "system_qty": 1} for batch in mapping.values()]
+		for row in self.entries:
+			row.batch_no = mapping[row.serial_no]
+		for row in item["serials"] + item["historical_identities"]:
+			row["batch_no"] = mapping[row["serial_no"]]
+		for serial, master in self.masters.items():
+			master.batch_no = mapping[serial]
+		self.assertEqual(guard.assert_serial_bundle_movement(self.sle, [self.parent], self.entries,
+			serial_batches=mapping), {"S1", "S2"})
+		with self.assertRaises(frappe.ValidationError):
+			guard.assert_serial_bundle_movement(self.sle, [self.parent], self.entries,
+				serial_batches={"S1": "B2", "S2": "B1"})
+		orphan = False
+		def native_range(dt, keys, values, fields):
+			if dt == "Serial No":
+				return [self.masters[values[0]]]
+			if dt == "Batch":
+				return [frappe._dict(name=values[0], item="A", disabled=0)]
+			if dt == "Serial and Batch Bundle":
+				return [self.parent]
+			if keys == ("parent",):
+				return self.entries
+			if keys == ("warehouse", "batch_no"):
+				rows = [row for row in self.entries if row.batch_no == values[1]]
+				return rows + ([frappe._dict(rows[0], name="ORPHAN")] if orphan else [])
+			return [row for row in self.entries if row.serial_no == values[1]]
+		with (
+			patch.object(guard, "lock_ledger_ranges"),
+			patch.object(guard, "_locked_rows", return_value=[self.sle]),
+			patch.object(guard, "_lock_range", side_effect=native_range) as native,
+			patch.object(guard, "lock_tracked_reservations_and_closings"),
+		):
+			guard.lock_serial_posting_scope(self.snapshot)
+			calls = [(c.args[0], c.args[1], c.args[2]) for c in native.call_args_list]
+			for batch in mapping.values():
+				self.assertIn(("Batch", ("name",), (batch,)), calls)
+				self.assertIn(("Serial and Batch Entry", ("warehouse", "batch_no"), ("W", batch)), calls)
+			orphan = True
+			with self.assertRaises(frappe.ValidationError):
+				guard.lock_serial_posting_scope(self.snapshot)
+			orphan = False
+			self.masters["S1"].batch_no = "B2"
+			with self.assertRaises(frappe.ValidationError):
+				guard.lock_serial_posting_scope(self.snapshot)
+
 	def test_multi_item_scope_preserves_every_present_serial(self):
 		other = {"item_code": "B", "stock_uom": "Nos", "system_qty": 1,
 			"has_batch_no": 0, "batches": [],

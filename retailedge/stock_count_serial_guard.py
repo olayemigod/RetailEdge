@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+from collections import defaultdict
 
 import frappe
 from erpnext.stock.doctype.serial_no.serial_no import get_serial_nos
@@ -12,7 +13,7 @@ from frappe.utils.password import get_encryption_key
 
 from retailedge.reporting_batches import batched_names
 from retailedge.stock_count_batch_guard import (
-	_add, _rows, _locked_rows, _lock_range, _TRACKING_FIELDS, _BUNDLE_FIELDS, _ENTRY_FIELDS,
+	_add, _rows, _locked_rows, _lock_range, _TRACKING_FIELDS, _BUNDLE_FIELDS, _ENTRY_FIELDS, _BATCH_FIELDS,
 	lock_tracked_reservations_and_closings, read_batch_ledger_guard,
 )
 from retailedge.stock_count_movement_guard import lock_ledger_ranges
@@ -60,20 +61,21 @@ def _invalid_movement():
 	frappe.throw(_("Complete serial stock movement evidence could not be verified."))
 
 
-def assert_serial_bundle_movement(sle, parents, entries):
+def assert_serial_bundle_movement(sle, parents, entries, *, serial_batches=None):
 	"""Prove exact submitted signed serial identities for a native SLE.
 
-	Only serial-only, bundle-native movements are eligible in the initial
-	transaction qualification; historical capture remains more inclusive.
+	Combined tracking requires the exact independently verified serial-to-batch
+	map. Absence of a map means serial-only, never an unverified mixed bundle.
 	"""
 	if len(parents) != 1 or not entries:
 		_invalid_movement()
 	bundle = parents[0]
+	serial_batches = serial_batches or {}
 	direction = "Inward" if sle.actual_qty > 0 else "Outward"
 	if (
 		not sle.actual_qty or bundle.name != sle.serial_and_batch_bundle
 		or bundle.docstatus != 1 or cint(bundle.is_cancelled)
-		or not cint(bundle.has_serial_no) or cint(bundle.has_batch_no)
+		or not cint(bundle.has_serial_no) or bool(cint(bundle.has_batch_no)) != bool(serial_batches)
 		or bundle.type_of_transaction != direction
 		or bundle.total_qty != sle.actual_qty
 		or not bundle.posting_datetime or not sle.posting_datetime
@@ -88,7 +90,9 @@ def assert_serial_bundle_movement(sle, parents, entries):
 		if (
 			entry.parent != bundle.name or entry.parenttype != "Serial and Batch Bundle"
 			or entry.parentfield != "entries" or entry.docstatus != 1 or cint(entry.is_cancelled)
-			or not entry.serial_no or entry.serial_no in serials or entry.batch_no
+			or not entry.serial_no or entry.serial_no in serials
+			or (entry.batch_no or "") != serial_batches.get(entry.serial_no, "")
+			or (serial_batches and entry.serial_no not in serial_batches)
 			or entry.qty != (1 if sle.actual_qty > 0 else -1)
 			or entry.type_of_transaction != direction
 			or not entry.posting_datetime
@@ -110,24 +114,37 @@ def lock_serial_posting_scope(snapshot):
 	The native per-serial cost engine reads submitted child entries by
 	warehouse and serial independently of SLE. Lock that indexed range,
 	the linked parent and child ranges, and all known Serial No masters.
-	Require a complete bundle-native manifest on the initial serial-only
-	transaction scope. Never create a missing index or broaden to table locks.
+	Require a complete bundle-native manifest, with additional native batch
+	master and indexed child ranges for combined tracking. Never create a
+	missing index or broaden to table locks.
 	"""
 	items = {item["item_code"]: item for item in snapshot["items"]}
-	if not items or any(cint(item.get("has_batch_no")) for item in items.values()):
-		frappe.throw(_("Posting requires a count of serial-only items."))
+	if not items:
+		_invalid_movement()
 	warehouse, company = snapshot["warehouse"], snapshot["company"]
-	serial_items = {}
+	serial_items, serial_batches, batch_items = {}, {}, {}
+	batch_maps = defaultdict(dict)
 	present = set()
 	for code, item in sorted(items.items()):
+		mixed = bool(cint(item.get("has_batch_no")))
+		for batch in item["batches"]:
+			name = batch["batch_no"]
+			if not mixed or not name or batch_items.setdefault(name, code) != code:
+				_invalid_movement()
 		for row in item["historical_identities"]:
-			serial = row["serial_no"]
-			if not serial or row["batch_no"] or serial in serial_items:
+			serial, batch = row["serial_no"], row["batch_no"] or ""
+			if not serial or bool(batch) != mixed or serial in serial_items:
+				_invalid_movement()
+			if batch and batch_items.get(batch) != code:
 				_invalid_movement()
 			serial_items[serial] = code
+			serial_batches[serial] = batch
+			if batch:
+				batch_maps[code][serial] = batch
 		for row in item["serials"]:
 			serial = row["serial_no"]
-			if serial_items.get(serial) != code or row["batch_no"] or serial in present or row["system_qty"] != 1:
+			if (serial_items.get(serial) != code or (row["batch_no"] or "") != serial_batches.get(serial)
+				or serial in present or row["system_qty"] != 1):
 				_invalid_movement()
 			present.add(serial)
 	lock_ledger_ranges(snapshot)
@@ -142,12 +159,18 @@ def lock_serial_posting_scope(snapshot):
 			bundle = row.serial_and_batch_bundle
 			if bundle:
 				bundles.add(bundle)
+			mixed = bool(cint(items[row.item_code].get("has_batch_no")))
 			if cint(row.is_cancelled):
 				for serial in get_serial_nos(row.serial_no):
-					if all_serials.setdefault(serial, row.item_code) != row.item_code:
+					if (all_serials.setdefault(serial, row.item_code) != row.item_code
+						or bool(row.batch_no) != mixed
+						or serial_batches.setdefault(serial, row.batch_no or "") != (row.batch_no or "")):
 						_invalid_movement()
+				if row.batch_no and batch_items.setdefault(row.batch_no, row.item_code) != row.item_code:
+					_invalid_movement()
 				continue
-			if not bundle or row.serial_no or row.batch_no or not cint(row.has_serial_no) or cint(row.has_batch_no):
+			if (not bundle or row.serial_no or row.batch_no or not cint(row.has_serial_no)
+				or bool(cint(row.has_batch_no)) != mixed):
 				_invalid_movement()
 			if bundle in active:
 				_invalid_movement()
@@ -161,19 +184,26 @@ def lock_serial_posting_scope(snapshot):
 		entries = _lock_range("Serial and Batch Entry", ("parent",), (name,), _ENTRY_FIELDS + ("docstatus",))
 		if name in active:
 			sle = active[name]
-			if any(serial_items.get(serial) != sle.item_code for serial in assert_serial_bundle_movement(sle, parents, entries)):
+			if any(serial_items.get(serial) != sle.item_code for serial in
+				assert_serial_bundle_movement(sle, parents, entries, serial_batches=batch_maps.get(sle.item_code))):
 				_invalid_movement()
 			active_entries.update(row.name for row in entries)
 		for entry in entries:
+			if entry.batch_no and not entry.serial_no:
+				_invalid_movement()
 			if entry.serial_no:
-				if entry.item_code not in items or all_serials.setdefault(entry.serial_no, entry.item_code) != entry.item_code:
+				batch = entry.batch_no or ""
+				if (entry.item_code not in items or all_serials.setdefault(entry.serial_no, entry.item_code) != entry.item_code
+					or bool(batch) != bool(cint(items[entry.item_code].get("has_batch_no")))
+					or serial_batches.setdefault(entry.serial_no, batch) != batch
+					or (batch and batch_items.setdefault(batch, entry.item_code) != entry.item_code)):
 					_invalid_movement()
 
 	for serial, code in sorted(all_serials.items()):
 		masters = _lock_range("Serial No", ("name",), (serial,), _SERIAL_FIELDS)
 		if (
 			len(masters) != 1 or masters[0].item_code != code or masters[0].company != company
-			or masters[0].batch_no
+			or (masters[0].batch_no or "") != serial_batches.get(serial, "")
 			or (serial in present and (masters[0].warehouse != warehouse or masters[0].status != "Active"))
 			or (serial not in present and masters[0].warehouse == warehouse)
 		):
@@ -191,5 +221,20 @@ def lock_serial_posting_scope(snapshot):
 				and (entry.item_code != code or entry.parenttype != "Serial and Batch Bundle"
 					or entry.name not in active_entries)
 			):
+				_invalid_movement()
+	# Native mixed quantity parity reads batches as well as serials. Lock
+	# every historical/cancelled batch, including zero-balance identities,
+	# and the same indexed batch ranges used by native batch valuation.
+	for batch, code in sorted(batch_items.items()):
+		masters = _lock_range("Batch", ("name",), (batch,), _BATCH_FIELDS)
+		if len(masters) != 1 or masters[0].item != code or cint(masters[0].disabled):
+			_invalid_movement()
+		entries = _lock_range("Serial and Batch Entry", ("warehouse", "batch_no"), (warehouse, batch),
+			("name", "parent", "parenttype", "item_code", "serial_no", "docstatus", "is_cancelled", "type_of_transaction"))
+		for entry in entries:
+			if (entry.docstatus == 1 and not cint(entry.is_cancelled)
+				and entry.type_of_transaction in ("Inward", "Outward")
+				and (entry.item_code != code or entry.parenttype != "Serial and Batch Bundle"
+					or entry.name not in active_entries or serial_batches.get(entry.serial_no) != batch)):
 				_invalid_movement()
 	lock_tracked_reservations_and_closings(snapshot)

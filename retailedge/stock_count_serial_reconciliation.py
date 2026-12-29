@@ -3,8 +3,9 @@
 Native Stock Reconciliation replaces the current serial set with its target.
 Partial shortages use native legacy fields; a completely missing item uses the
 native reconcile-all outward bundle, with no incoming bundle. Both require
-serial-only stock with verified individual historical costs. Retained
-serials must share one rate because the native inward row applies one rate.
+verified individual historical costs. Retained serials must share one rate
+because the native inward row applies one rate. Combined serial/batch stock
+is supported only for complete depletion, with exact historical lot identity.
 Posting and cancellation require a separate native transaction gate.
 """
 from __future__ import annotations
@@ -91,9 +92,10 @@ def serial_draft_targets(count, valuation):
 	for code, group in sorted(groups.items()):
 		if not any(row.variance_qty for row in group):
 			continue
-		if any(row.batch_no for row in group):
-			return None
 		retained = sorted(row.serial_no for row in group if row.physical_qty == 1)
+		mixed = any(row.batch_no for row in group)
+		if mixed and (retained or not all(row.batch_no for row in group)):
+			return None
 		rates = [costs[identity(row)].get("valuation_rate") for row in group]
 		if any(not isinstance(rate, (int, float)) or isinstance(rate, bool)
 			or not math.isfinite(rate) or rate <= 0 for rate in rates):
@@ -125,6 +127,7 @@ def serial_draft_targets(count, valuation):
 			"item_code": code, "warehouse": count.warehouse,
 			"qty": len(retained), "system_qty": len(group), "valuation_rate": rate,
 			"current_valuation_rate": current_rate, "serial_rates": serial_rates,
+			**({"serial_batches": {row.serial_no: row.batch_no for row in group}} if mixed else {}),
 			"serial_no": "\n".join(retained), "current_serials": sorted(row.serial_no for row in group),
 			# Native supports zeroing an entire tracked item only in bundle
 			# mode. The approved evidence covers every identity in this scope.
@@ -178,7 +181,7 @@ def _assert_zero_draft_bundle(doc, row, source, *, locked):
 	precision = row.precision("valuation_rate")
 	if (
 		bundle.name != name or cint(bundle.docstatus) != 0 or cint(bundle.is_cancelled)
-		or not cint(bundle.has_serial_no) or cint(bundle.has_batch_no)
+		or not cint(bundle.has_serial_no) or bool(cint(bundle.has_batch_no)) != bool(source.get("serial_batches"))
 		or bundle.type_of_transaction != "Outward" or bundle.total_qty != -source["system_qty"]
 		or not bundle.posting_datetime or get_datetime(bundle.posting_datetime) != stamp
 		or any(bundle.get(field) != value for field, value in scope.items())
@@ -190,7 +193,8 @@ def _assert_zero_draft_bundle(doc, row, source, *, locked):
 		if (
 			entry.parent != name or entry.parenttype != "Serial and Batch Bundle" or entry.parentfield != "entries"
 			or cint(entry.docstatus) != 0 or cint(entry.is_cancelled)
-			or not entry.serial_no or entry.serial_no in serials or entry.batch_no
+			or not entry.serial_no or entry.serial_no in serials
+			or (entry.batch_no or "") != source.get("serial_batches", {}).get(entry.serial_no, "")
 			or entry.qty != -1 or entry.type_of_transaction != "Outward"
 			or not entry.posting_datetime or get_datetime(entry.posting_datetime) != stamp
 			or any(entry.get(field) != scope[field] for field in ("item_code", "warehouse", "voucher_type"))

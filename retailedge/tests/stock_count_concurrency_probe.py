@@ -161,6 +161,7 @@ def run():
 	print("STOCK_COUNT_CONCURRENCY_PROBE=PASS existing-range empty-range cancellation backdated-receipt current-read positive-controls")
 	_probe_batch_ranges(warehouse, sites_path)
 	_probe_serial_ranges(warehouse, sites_path)
+	_probe_serial_ranges(warehouse, sites_path, mixed=True)
 
 
 def _batch_mutation_worker(site, sites_path, doctype, name, field, value, *, commit_fixture=False):
@@ -330,7 +331,33 @@ def _serial_entry_range_worker(site, sites_path, serial, warehouse):
 		frappe.destroy()
 
 
-def _probe_serial_ranges(warehouse, sites_path):
+def _batch_entry_range_worker(site, sites_path, batch, warehouse):
+	"""Disposable batch-index insertion independent of the known serial range."""
+	frappe.init(site=site, sites_path=sites_path)
+	try:
+		frappe.connect()
+		frappe.set_user("Administrator")
+		if os.environ.get("CI") != "Yes" or site != "retail-ci.localhost" or not frappe.conf.get("allow_tests"):
+			raise RuntimeError("Disposable CI fixture required")
+		frappe.db.sql("SET SESSION innodb_lock_wait_timeout = 2")
+		try:
+			frappe.db.sql(
+				"""INSERT INTO `tabSerial and Batch Entry`
+				(name, warehouse, batch_no, serial_no, parent, parenttype, parentfield, docstatus)
+				VALUES (%s, %s, %s, %s, %s, 'Serial and Batch Bundle', 'entries', 0)""",
+				(f"COUNT-BATCH-GAP-{uuid4().hex[:10]}", warehouse, batch,
+					f"UNRELATED-{uuid4().hex[:10]}", "CI range probe only"),
+			)
+			return "completed"
+		except (frappe.QueryTimeoutError, frappe.QueryDeadlockError):
+			return "blocked"
+		finally:
+			frappe.db.rollback()
+	finally:
+		frappe.destroy()
+
+
+def _probe_serial_ranges(warehouse, sites_path, *, mixed=False):
 	field = "enable_serial_and_batch_no_for_item"
 	old = frappe.db.get_single_value("Stock Settings", field, cache=False)
 	try:
@@ -338,12 +365,15 @@ def _probe_serial_ranges(warehouse, sites_path):
 		suffix = uuid4().hex[:10]
 		item = frappe.get_doc({"doctype": "Item", "item_code": f"COUNT-SERIAL-LOCK-{suffix}",
 			"item_name": "Serial lock QA", "item_group": ITEM_GROUP, "stock_uom": "Nos",
-			"is_stock_item": 1, "has_serial_no": 1, "use_serial_no_wise_valuation": 1,
+			"is_stock_item": 1, "has_serial_no": 1, "has_batch_no": int(mixed),
+			"use_serial_no_wise_valuation": 1,
 			"serial_no_series": f"LOCK-{suffix}-.#####"}).insert().name
+		batch = frappe.get_doc({"doctype": "Batch", "batch_id": f"LOCK-{suffix}-B",
+			"item": item}).insert().name if mixed else ""
 		serials = [frappe.get_doc({"doctype": "Serial No", "serial_no": f"LOCK-{suffix}-S{i}",
-			"item_code": item, "company": COMPANY}).insert().name for i in (1, 2, 3)]
+			"item_code": item, "company": COMPANY, "batch_no": batch}).insert().name for i in (1, 2, 3)]
 		receipt = make_stock_entry(item_code=item, to_warehouse=warehouse, qty=2, rate=100,
-			company=COMPANY, serial_no=serials[:2])
+			company=COMPANY, serial_no=serials[:2], batch_no=batch or None)
 		bundle = frappe.db.get_value("Stock Ledger Entry", {"voucher_type": "Stock Entry",
 			"voucher_no": receipt.name, "item_code": item, "is_cancelled": 0}, "serial_and_batch_bundle")
 		entry = frappe.db.get_value("Serial and Batch Entry", {"parent": bundle, "serial_no": serials[0]}, "name")
@@ -352,9 +382,10 @@ def _probe_serial_ranges(warehouse, sites_path):
 		frappe.db.commit()
 		snapshot = {"company": COMPANY, "branch": "CI probe only", "warehouse": warehouse,
 			"cutoff": now_datetime().isoformat(), "items": [{"item_code": item, "stock_uom": "Nos",
-				"system_qty": 2, "has_batch_no": 0, "batches": [],
-				"serials": [{"serial_no": sn, "batch_no": "", "system_qty": 1} for sn in sorted(serials[:2])],
-				"historical_identities": [{"serial_no": sn, "batch_no": ""} for sn in sorted(serials[:2])]}]}
+				"system_qty": 2, "has_batch_no": int(mixed),
+				"batches": [{"batch_no": batch, "system_qty": 2}] if mixed else [],
+				"serials": [{"serial_no": sn, "batch_no": batch, "system_qty": 1} for sn in sorted(serials[:2])],
+				"historical_identities": [{"serial_no": sn, "batch_no": batch} for sn in sorted(serials[:2])]}]}
 		with ThreadPoolExecutor(max_workers=1) as pool:
 			def contend(worker, *args, **kwargs):
 				original = read_serial_ledger_guard(snapshot)
@@ -369,8 +400,11 @@ def _probe_serial_ranges(warehouse, sites_path):
 				if pool.submit(worker, frappe.local.site, sites_path, *args, **kwargs).result(timeout=30) != "completed":
 					raise AssertionError("Serial range contention did not recover after lock release")
 
-			contend(_worker, item, warehouse, serial_no=serials[2:])
+			contend(_worker, item, warehouse, serial_no=serials[2:], batch_no=batch or None)
 			contend(_worker, item, warehouse, receipt=receipt.name)
+			if mixed:
+				contend(_batch_entry_range_worker, batch, warehouse)
+				contend(_batch_mutation_worker, "Batch", batch, "disabled", 1)
 			contend(_serial_entry_range_worker, serials[0], warehouse)
 			contend(_reservation_gap_worker, item, warehouse)
 			for mutation in (
@@ -400,7 +434,13 @@ def _probe_serial_ranges(warehouse, sites_path):
 
 		if get_stock_balance(item, warehouse) != 2:
 			raise AssertionError("Serial probe worker changed committed stock")
-		print("STOCK_COUNT_SERIAL_RANGE_PROBE=PASS native-receipt cancellation child-gap reservation-gap parent child master current-read positive-controls")
+		if mixed:
+			from erpnext.stock.doctype.batch.batch import get_batch_qty
+			if get_batch_qty(batch, warehouse, item) != 2:
+				raise AssertionError("Mixed probe worker changed committed batch stock")
+			print("STOCK_COUNT_MIXED_RANGE_PROBE=PASS native-receipt cancellation serial-gap batch-gap reservation-gap parent child both-masters current-read positive-controls")
+		else:
+			print("STOCK_COUNT_SERIAL_RANGE_PROBE=PASS native-receipt cancellation child-gap reservation-gap parent child master current-read positive-controls")
 	finally:
 		frappe.db.rollback()
 		frappe.db.set_single_value("Stock Settings", field, old, update_modified=False)

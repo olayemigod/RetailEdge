@@ -419,17 +419,28 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 				self.assertEqual(unvalued["count_status"], "Valuation Review Required")
 				self.assertIsNone(unvalued["valuation"]["net_variance_value"])
 			full = workspace.approve_serial_count(full["name"], str(full["modified"]))
-			self.assertEqual(full["can_prepare_reconciliation"], not bool(batches[0]))
-			if batches[0]:
-				with self.assertRaises(frappe.ValidationError):
-					service.create_reconciliation_draft(full["name"])
+			self.assertTrue(full["can_prepare_reconciliation"])
 			snapshot, frozen = valuation.read_frozen_serial_snapshot(frappe.get_doc(COUNT, name))
 			if batches[0]:
-				with self.assertRaises(frappe.ValidationError):
-					lock_serial_posting_scope(snapshot)
+				lock_serial_posting_scope(snapshot)
+				self.assertEqual(read_serial_ledger_guard(snapshot, locked=True), frozen)
 				self.assertFalse(approved["can_prepare_reconciliation"])
 				with self.assertRaises(frappe.ValidationError):
 					service.create_reconciliation_draft(name)
+				result = service.create_reconciliation_draft(full["name"])
+				self.assertEqual(result["docstatus"], 0)
+				self.assertEqual(service.create_reconciliation_draft(full["name"])["name"], result["name"])
+				draft = frappe.get_doc(service.NATIVE, result["name"])
+				row = draft.items[0]
+				self.assertEqual((row.qty, row.current_qty, row.valuation_rate), (0, 2, full_cost / 2))
+				self.assertTrue(row.reconcile_all_serial_batch)
+				self.assertFalse(row.serial_and_batch_bundle)
+				outward = frappe.get_doc("Serial and Batch Bundle", row.current_serial_and_batch_bundle)
+				self.assertEqual({entry.serial_no: entry.batch_no for entry in outward.entries},
+					{serials[0]: batches[0], serials[2]: batches[1]})
+				self.assertEqual(draft.difference_amount, -full_cost)
+				self._assert_serial_post_and_reverse(values["items"][0]["item_code"], serials,
+					draft.name, full["name"], full=True, missing_cost=expected_cost, batches=batches)
 			else:
 				# Real native receipt/issue/re-receipt manifest, including
 				# the previously issued serial absent from this warehouse.
@@ -497,7 +508,7 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 			self.assertEqual(get_stock_balance(values["items"][0]["item_code"], self.warehouse), 2)
 
 
-	def _assert_serial_post_and_reverse(self, item, serials, draft_name, count_name, *, full=False, missing_cost=100):
+	def _assert_serial_post_and_reverse(self, item, serials, draft_name, count_name, *, full=False, missing_cost=100, batches=None):
 		from retailedge import stock_count_serial_posting as posting
 		from retailedge.stock_count_serial_valuation import _native_serial_rates
 
@@ -510,12 +521,21 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 			return {row["serial_no"] for source in posting._current_snapshot(count)["items"]
 				for row in source["serials"]}
 
+		def assert_batches(qty):
+			if batches:
+				from erpnext.stock.doctype.batch.batch import get_batch_qty
+				actual = {row.batch_no: row.qty for row in get_batch_qty(
+					item_code=item, warehouse=self.warehouse, for_stock_levels=True,
+					ignore_reserved_stock=True, consider_negative_batches=True, do_not_check_future_batches=True)}
+				self.assertEqual(actual, {batch: qty for batch in batches})
+
 		with (
 			patch.object(service, "posting_enabled", return_value=True),
 			patch.object(service, "serial_posting_enabled", return_value=True),
 			stock_fixture.TestQARuntimeSupplierStockAcceptance._temporary_perpetual_inventory(self),
 		):
 			self.assertEqual(present(), {serials[0], serials[2]})
+			assert_batches(1)
 			# Force failure after the real native stock/GL write and explicitly
 			# roll back the test transaction to verify atomicity.
 			frappe.db.savepoint("serial_count_postcondition")
@@ -535,6 +555,7 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 			draft.submit()
 			self.assertEqual(draft.docstatus, 1)
 			self.assertEqual(present(), retained)
+			assert_batches(0)
 			self.assertEqual(get_stock_balance(item, self.warehouse), len(retained))
 			self.assertEqual(workspace.get_serial_count(count_name)["action_status"], "Reconciled")
 			for serial in (serials[0], serials[2]):
@@ -580,6 +601,7 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 			draft.cancel()
 			self.assertEqual(draft.docstatus, 2)
 			self.assertEqual(present(), {serials[0], serials[2]})
+			assert_batches(1)
 			self.assertEqual(get_stock_balance(item, self.warehouse), 2)
 			self.assertEqual(_native_serial_rates(count, item, frappe.utils.now_datetime(),
 				[serials[0], serials[2]]), {serials[0]: 100, serials[2]: missing_cost})

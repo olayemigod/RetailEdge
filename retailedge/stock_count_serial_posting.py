@@ -1,4 +1,4 @@
-"""Native serial-only shortage posting and verified reversal.
+"""Native serial shortage posting and verified reversal.
 
 No RetailEdge stock or accounting writes. The exact native document lifecycle
 and qualified serial locks are mandatory, and the gate is disabled by default.
@@ -93,7 +93,8 @@ def _assert_posted_movements(doc, expected):
 				frappe.throw(_("Native serial movements do not match the approved count."))
 			parents = _lock_range("Serial and Batch Bundle", ("name",), (name,), _BUNDLE_FIELDS)
 			entries = _lock_range("Serial and Batch Entry", ("parent",), (name,), _ENTRY_FIELDS + ("docstatus",))
-			if assert_serial_bundle_movement(sle, parents, entries) != set(serials):
+			if assert_serial_bundle_movement(sle, parents, entries,
+				serial_batches=source.get("serial_batches")) != set(serials):
 				frappe.throw(_("Native stock movement used an unexpected serial number."))
 			rate_precision = row.precision("valuation_rate")
 			rates = source["serial_rates"]

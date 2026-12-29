@@ -99,6 +99,25 @@ class TestSerialReviewAndHandoff(unittest.TestCase):
 			self.costs["items"].pop()
 			self.assertIsNone(handoff.serial_draft_targets(self.doc, self.costs))
 
+	def test_mixed_full_depletion_requires_complete_serial_batch_map(self):
+		with (
+			patch.object(handoff.frappe, "new_doc") as precision,
+			patch.object(handoff.frappe, "get_precision", return_value=2),
+		):
+			precision.return_value.precision.return_value = 2
+			for row, cost, batch in zip(self.doc["items"], self.costs["items"], ("B1", "B2")):
+				row.batch_no = cost["batch_no"] = batch
+			self.assertIsNone(handoff.serial_draft_targets(self.doc, self.costs))
+			self.doc["items"][0].physical_qty = 0
+			self.doc["items"][0].variance_qty = -1
+			self.costs["items"][0]["variance_value"] = -100
+			self.costs["net_variance_value"] = -200
+			target = handoff.approved_serial_rows(self.doc, self.costs)[0]
+			self.assertEqual(target["serial_batches"], {"S1": "B1", "S2": "B2"})
+			self.assertEqual((target["qty"], target["reconcile_all_serial_batch"]), (0, 1))
+			self.doc["items"][1].batch_no = self.costs["items"][1]["batch_no"] = ""
+			self.assertIsNone(handoff.serial_draft_targets(self.doc, self.costs))
+
 	def test_zero_target_requires_exact_native_outward_draft_and_no_inward_bundle(self):
 		stamp = datetime(2026, 12, 29, 8)
 		self.doc.branch = "B"
