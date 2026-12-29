@@ -344,7 +344,6 @@ extend_doctype_class = {
 # Overriding Methods
 # ------------------------------
 override_whitelisted_methods = {
-	"frappe.desk.form.save.savedocs": "retailedge.stock_count_write_guard.savedocs",
 	"pos_next.api.shifts.get_closing_shift_data": "retailedge.pos_cashier_expense.get_posnext_closing_shift_data_with_cashier_expenses",
 	"retailedge.edgesuite_ui.get_retailedge_business_hub_context": "retailedge.navigation_consolidation.get_retailedge_business_hub_context",
 	"retailedge.master_experience.get_retailedge_business_hub_context": "retailedge.navigation_consolidation.get_retailedge_business_hub_context",

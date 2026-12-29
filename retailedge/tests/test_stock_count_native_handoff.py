@@ -125,7 +125,9 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 
 	def test_http_write_responses_require_governed_count_entry_points(self):
 		from frappe.client import insert as native_insert, save as native_save, set_value
-		from retailedge.stock_count_write_guard import require_safe_item_count_write, savedocs
+		from frappe.desk.form.save import savedocs
+		from werkzeug.wrappers import Request
+		from retailedge.stock_count_write_guard import require_safe_item_count_write
 
 		values = {
 			"company": COMPANY, "branch": self.branch, "warehouse": self.warehouse,
@@ -153,15 +155,46 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 			saved = workspace.save_count(values, name=sheet["name"], modified=str(sheet["modified"]))
 			self.assertEqual(saved["notes"], values["notes"])
 			self.assertNotIn("ledger_fingerprint", saved)
-			# The native Desk wrapper delegates to the framework's masked
-			# savedocs response, and the permission marker is never retained.
-			with patch("frappe.desk.form.save.savedocs", side_effect=lambda *args: require_safe_item_count_write()) as native:
-				savedocs("{}", "Save")
-				native.assert_called_once_with("{}", "Save")
+			# Exercise real native Desk save with the pinned dispatcher identity,
+			# not a global method override or a client-supplied authorization flag.
+			method = "frappe.desk.form.save.savedocs"
+			native_path = f"/api/method/{method}"
+			request = Request.from_values(path=native_path, method="POST")
+			doc = frappe.get_doc(COUNT, saved["name"])
+			doc.apply_fieldlevel_read_permissions()
+			doc.notes = "Native Advanced quantity update"
+			with patch.object(frappe.local, "request", request, create=True), patch.object(
+				frappe.local, "form_dict", frappe._dict(cmd=method), create=True,
+			), patch.object(frappe.local, "response", frappe._dict(docs=[]), create=True):
+				savedocs(frappe.as_json(doc.as_dict()), "Save")
+				response_doc = next(row for row in frappe.response.docs if row.get("doctype") == COUNT)
+				self.assertEqual(response_doc["notes"], doc.notes)
+				self.assertFalse(response_doc.get("ledger_fingerprint"))
+				self.assertFalse(response_doc.get("evidence_sha256"))
+				self.assertTrue(frappe.db.get_value(COUNT, doc.name, "ledger_fingerprint"))
+				# A different effective command on the same route, or an app
+				# or script overriding native Desk, cannot claim the safe path.
+				with patch.dict(frappe.local.form_dict, {"cmd": "frappe.client.save"}):
+					with self.assertRaises(frappe.PermissionError):
+						require_safe_item_count_write()
+				with patch("frappe.override_whitelisted_method", return_value="another_app.save"):
+					with self.assertRaises(frappe.PermissionError):
+						require_safe_item_count_write()
+				with patch(
+					"frappe.core.doctype.server_script.server_script_utils.get_server_script_map",
+					return_value={"_api": {method: "Custom API Script"}},
+				):
+					with self.assertRaises(frappe.PermissionError):
+						require_safe_item_count_write()
+				with patch.object(frappe.local, "request", Request.from_values(
+					path="/api/resource/RetailEdge Stock Count", method="POST",
+				)):
+					with self.assertRaises(frappe.PermissionError):
+						require_safe_item_count_write()
 			with self.assertRaises(frappe.PermissionError):
 				require_safe_item_count_write()
 			frappe.set_user(self.batch_reviewer)
-			approved = workspace.approve_count(saved["name"], str(saved["modified"]))
+			approved = workspace.approve_count(saved["name"], str(frappe.db.get_value(COUNT, saved["name"], "modified")))
 			self.assertEqual(approved["docstatus"], 1)
 			self.assertEqual(approved["count_status"], "Balanced")
 			self.assertNotIn("ledger_fingerprint", approved)
