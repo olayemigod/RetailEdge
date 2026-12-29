@@ -86,6 +86,35 @@ class TestSerialTransactionGuard(unittest.TestCase):
 		with self.assertRaises(frappe.ValidationError):
 			self._lock_scope()
 
+	def test_multi_item_scope_preserves_every_present_serial(self):
+		other = {"item_code": "B", "stock_uom": "Nos", "system_qty": 1,
+			"has_batch_no": 0, "batches": [],
+			"serials": [{"serial_no": "S3", "batch_no": "", "system_qty": 1}],
+			"historical_identities": [{"serial_no": "S3", "batch_no": ""}]}
+		self.snapshot["items"].append(other)
+		sle = frappe._dict(self.sle, name="L2", item_code="B", serial_and_batch_bundle="P2", actual_qty=1)
+		parent = frappe._dict(self.parent, name="P2", item_code="B", total_qty=1)
+		entry = frappe._dict(self.entries[0], name="E3", item_code="B", parent="P2", serial_no="S3")
+		self.masters["S3"] = frappe._dict(name="S3", item_code="B", company="C", warehouse="W", status="Active")
+		def native_range(dt, keys, values, fields):
+			if dt == "Serial No":
+				return [self.masters[values[0]]]
+			if dt == "Serial and Batch Bundle":
+				return [self.parent if values[0] == "P" else parent]
+			if keys == ("parent",):
+				return self.entries if values[0] == "P" else [entry]
+			return [r for r in self.entries + [entry] if r.serial_no == values[1]]
+		with (
+			patch.object(guard, "lock_ledger_ranges"),
+			patch.object(guard, "_locked_rows", return_value=[self.sle, sle]),
+			patch.object(guard, "_lock_range", side_effect=native_range),
+			patch.object(guard, "lock_tracked_reservations_and_closings"),
+		):
+			guard.lock_serial_posting_scope(self.snapshot)
+			self.masters["S1"].warehouse = "Other"
+			with self.assertRaises(frappe.ValidationError):
+				guard.lock_serial_posting_scope(self.snapshot)
+
 	def test_locked_digest_preserves_frozen_format_and_detects_current_master_only_change(self):
 		def ordinary(dt, filters, fields):
 			return {"Stock Ledger Entry": [self.sle], "Serial and Batch Entry": self.entries,

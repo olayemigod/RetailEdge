@@ -3,7 +3,8 @@
 Native Stock Reconciliation replaces the current serial set with its target.
 Partial shortages use native legacy fields; a completely missing item uses the
 native reconcile-all outward bundle, with no incoming bundle. Both require
-serial-only stock with homogeneous verified historical costs.
+serial-only stock with verified individual historical costs. Retained
+serials must share one rate because the native inward row applies one rate.
 Posting and cancellation require a separate native transaction gate.
 """
 from __future__ import annotations
@@ -84,6 +85,7 @@ def serial_draft_targets(count, valuation):
 	precision_doc = frappe.new_doc("RetailEdge Stock Count Valuation")
 	precision_doc.currency = count.currency
 	precision = precision_doc.precision("net_variance_value")
+	rate_precision = frappe.get_precision("Stock Reconciliation Item", "valuation_rate", currency=count.currency)
 	total = 0.0
 	targets = []
 	for code, group in sorted(groups.items()):
@@ -96,18 +98,33 @@ def serial_draft_targets(count, valuation):
 		if any(not isinstance(rate, (int, float)) or isinstance(rate, bool)
 			or not math.isfinite(rate) or rate <= 0 for rate in rates):
 			return None
-		if len(set(rates)) != 1:
+		serial_rates = {row.serial_no: rate for row, rate in zip(group, rates)}
+		if len(serial_rates) != len(group):
 			return None
-		rate = rates[0]
+		retained_rates = {serial_rates[serial] for serial in retained}
+		if len(retained_rates) > 1:
+			return None
+		current_rate = flt(math.fsum(rates) / len(group), rate_precision)
+		# The native row represents current value by quantity times average.
+		# Reject an average that cannot reproduce the individual approved costs
+		# at currency precision; it is not an alternative valuation source.
+		if flt(current_rate * len(group), precision) != flt(math.fsum(rates), precision):
+			return None
+		rate = next(iter(retained_rates)) if retained else current_rate
+		item_difference = 0.0
 		for row in group:
 			value = costs[identity(row)].get("variance_value")
-			expected = flt(row.variance_qty * rate, precision)
+			expected = flt(row.variance_qty * serial_rates[row.serial_no], precision)
 			if value is None or flt(value, precision) != expected:
 				return None
-			total += expected
+			item_difference += expected
+		if flt(len(retained) * rate - len(group) * current_rate, precision) != flt(item_difference, precision):
+			return None
+		total += item_difference
 		targets.append({
 			"item_code": code, "warehouse": count.warehouse,
 			"qty": len(retained), "system_qty": len(group), "valuation_rate": rate,
+			"current_valuation_rate": current_rate, "serial_rates": serial_rates,
 			"serial_no": "\n".join(retained), "current_serials": sorted(row.serial_no for row in group),
 			# Native supports zeroing an entire tracked item only in bundle
 			# mode. The approved evidence covers every identity in this scope.
@@ -165,7 +182,7 @@ def _assert_zero_draft_bundle(doc, row, source, *, locked):
 		or bundle.type_of_transaction != "Outward" or bundle.total_qty != -source["system_qty"]
 		or not bundle.posting_datetime or get_datetime(bundle.posting_datetime) != stamp
 		or any(bundle.get(field) != value for field, value in scope.items())
-		or bundle.avg_rate is None or flt(bundle.avg_rate, precision) != flt(source["valuation_rate"], precision)
+		or bundle.avg_rate is None or flt(bundle.avg_rate, precision) != flt(source["current_valuation_rate"], precision)
 	):
 		frappe.throw(_("The reconciliation must remove exactly the approved missing serials."))
 	serials = set()
@@ -179,7 +196,9 @@ def _assert_zero_draft_bundle(doc, row, source, *, locked):
 			or any(entry.get(field) != scope[field] for field in ("item_code", "warehouse", "voucher_type"))
 			or any((locked or entry.get(field)) and entry.get(field) != scope[field]
 				for field in ("voucher_no", "voucher_detail_no"))
-			or entry.incoming_rate is None or flt(entry.incoming_rate, precision) != flt(source["valuation_rate"], precision)
+			or entry.serial_no not in source["serial_rates"]
+			or entry.incoming_rate is None
+			or flt(entry.incoming_rate, precision) != flt(source["serial_rates"][entry.serial_no], precision)
 		):
 			frappe.throw(_("The reconciliation must remove exactly the approved missing serials."))
 		serials.add(entry.serial_no)
@@ -207,7 +226,7 @@ def assert_native_serial_payload(doc, count, expected, valuation, *, posted=Fals
 			or row.current_qty != source["system_qty"]
 			or row.valuation_rate is None or row.current_valuation_rate is None
 			or flt(row.valuation_rate, precision) != flt(source["valuation_rate"], precision)
-			or flt(row.current_valuation_rate, precision) != flt(source["valuation_rate"], precision)
+			or flt(row.current_valuation_rate, precision) != flt(source["current_valuation_rate"], precision)
 			or cint(row.use_serial_batch_fields) != source["use_serial_batch_fields"]
 			or cint(row.reconcile_all_serial_batch) != source["reconcile_all_serial_batch"]
 			or any(row.get(field) for field in ("batch_no", "allow_zero_valuation_rate"))

@@ -45,16 +45,30 @@ class TestSerialReviewAndHandoff(unittest.TestCase):
 			self.assertEqual(valuation._native_serial_rates(self.doc, "A", cutoff, ["S1"]), {})
 			native.assert_not_called()
 
-	def test_draft_requires_complete_homogeneous_serial_only_target(self):
-		with patch.object(handoff.frappe, "new_doc") as precision:
+	def test_draft_requires_complete_serial_only_target_and_uniform_retained_rates(self):
+		with (
+			patch.object(handoff.frappe, "new_doc") as precision,
+			patch.object(handoff.frappe, "get_precision", return_value=2),
+		):
 			precision.return_value.precision.return_value = 2
 			rows = handoff.approved_serial_rows(self.doc, self.costs)
 			self.assertEqual(rows, [{"item_code": "A", "warehouse": "W", "qty": 1,
 				"system_qty": 2, "valuation_rate": 100, "serial_no": "S1",
+				"current_valuation_rate": 100, "serial_rates": {"S1": 100, "S2": 100},
 				"current_serials": ["S1", "S2"], "use_serial_batch_fields": 1,
 				"reconcile_all_serial_batch": 0}])
 			self.costs["items"][0]["valuation_rate"] = 150
+			hetero = handoff.approved_serial_rows(self.doc, self.costs)[0]
+			self.assertEqual((hetero["current_valuation_rate"], hetero["valuation_rate"]), (125, 150))
+			self.assertEqual(hetero["serial_rates"], {"S1": 150, "S2": 100})
+			# A second retained serial at a different rate cannot share the native row.
+			self.doc["items"].append(frappe._dict(item_code="A", serial_no="S3", batch_no="",
+				counted=1, system_qty=1, physical_qty=1, variance_qty=0))
+			self.costs["items"].append({"item_code": "A", "serial_no": "S3", "batch_no": "",
+				"valuation_rate": 100, "variance_value": 0})
 			self.assertIsNone(handoff.serial_draft_targets(self.doc, self.costs))
+			self.doc["items"].pop()
+			self.costs["items"].pop()
 			self.costs["items"][0]["valuation_rate"] = 100
 			self.doc["items"][0].batch_no = "B1"
 			self.costs["items"][0]["batch_no"] = "B1"
@@ -67,11 +81,18 @@ class TestSerialReviewAndHandoff(unittest.TestCase):
 			self.assertEqual(handoff.approved_serial_rows(self.doc, self.costs), [{
 				"item_code": "A", "warehouse": "W", "qty": 0, "system_qty": 2,
 				"valuation_rate": 100, "serial_no": "", "current_serials": ["S1", "S2"],
+				"current_valuation_rate": 100, "serial_rates": {"S1": 100, "S2": 100},
 				"use_serial_batch_fields": 0, "reconcile_all_serial_batch": 1,
 			}])
 			self.costs["items"][0]["valuation_rate"] = 150
-			self.assertIsNone(handoff.serial_draft_targets(self.doc, self.costs))
+			self.assertIsNone(handoff.serial_draft_targets(self.doc, self.costs))  # stale approved variance
+			self.costs["items"][0]["variance_value"] = -150
+			self.costs["net_variance_value"] = -250
+			hetero = handoff.approved_serial_rows(self.doc, self.costs)[0]
+			self.assertEqual((hetero["qty"], hetero["current_valuation_rate"]), (0, 125))
 			self.costs["items"][0]["valuation_rate"] = 100
+			self.costs["items"][0]["variance_value"] = -100
+			self.costs["net_variance_value"] = -200
 			self.doc["items"][0].counted = 0
 			self.assertIsNone(handoff.serial_draft_targets(self.doc, self.costs))
 			self.doc["items"][0].counted = 1
@@ -85,7 +106,10 @@ class TestSerialReviewAndHandoff(unittest.TestCase):
 		self.doc["items"][0].variance_qty = -1
 		self.costs["items"][0]["variance_value"] = -100
 		self.costs["net_variance_value"] = -200
-		with patch.object(handoff.frappe, "new_doc") as precision:
+		with (
+			patch.object(handoff.frappe, "new_doc") as precision,
+			patch.object(handoff.frappe, "get_precision", return_value=2),
+		):
 			precision.return_value.precision.return_value = 2
 			targets = handoff.approved_serial_rows(self.doc, self.costs)
 		row = frappe._dict(name="ROW", item_code="A", warehouse="W", qty=0, current_qty=2,
@@ -152,10 +176,11 @@ class TestSerialReviewAndHandoff(unittest.TestCase):
 
 		doc = SimpleNamespace(company="C", items=[row], precision=lambda field: 2)
 		target = {"item_code": "A", "qty": 0, "valuation_rate": 100,
-			"serial_no": "", "current_serials": ["S1", "S2"]}
+			"serial_no": "", "current_serials": ["S1", "S2"], "serial_rates": {"S1": 100, "S2": 100}}
 		sle = frappe._dict(serial_and_batch_bundle="OUT", voucher_detail_no="ROW",
 			company="C", warehouse="W", item_code="A", actual_qty=-2, stock_value_difference=-200)
-		entries = [frappe._dict(incoming_rate=100, stock_value_difference=-100) for _ in range(2)]
+		entries = [frappe._dict(serial_no=serial, incoming_rate=100, stock_value_difference=-100)
+			for serial in ("S1", "S2")]
 		with (
 			patch.object(posting, "_voucher_rows", return_value=[sle]) as ledger,
 			patch.object(posting, "_lock_range", side_effect=lambda dt, *args: [frappe._dict()] if dt == "Serial and Batch Bundle" else entries),
@@ -176,7 +201,7 @@ class TestSerialReviewAndHandoff(unittest.TestCase):
 		from retailedge import stock_count_serial_posting as posting
 
 		target = {"item_code": "A", "qty": 0, "serial_no": "",
-			"current_serials": ["S1", "S2"], "valuation_rate": 100}
+			"current_serials": ["S1", "S2"], "valuation_rate": 100, "serial_rates": {"S1": 100, "S2": 100}}
 		snapshot = {"cutoff": "2026-12-29 08:00:00"}
 		with patch.object(posting, "_native_serial_rates", return_value={"S1": 100, "S2": 100}) as native:
 			posting._assert_costs(self.doc, [target], snapshot, posted=True)
@@ -227,7 +252,10 @@ class TestSerialReviewAndHandoff(unittest.TestCase):
 	def test_posted_cost_check_rejects_changed_retained_serial_cost(self):
 		from retailedge import stock_count_serial_posting as posting
 
-		with patch.object(handoff.frappe, "new_doc") as precision:
+		with (
+			patch.object(handoff.frappe, "new_doc") as precision,
+			patch.object(handoff.frappe, "get_precision", return_value=2),
+		):
 			precision.return_value.precision.return_value = 2
 			targets = handoff.approved_serial_rows(self.doc, self.costs)
 		snapshot = {"cutoff": "2026-12-29 08:00:00"}

@@ -64,7 +64,7 @@ def _assert_costs(count, expected, snapshot, *, posted):
 		if posted and source["qty"] == 0:
 			continue
 		actual = _native_serial_rates(count, source["item_code"], cutoff, serials)
-		if actual != {serial: source["valuation_rate"] for serial in serials}:
+		if actual != {serial: source["serial_rates"][serial] for serial in serials}:
 			frappe.throw(_("Native serial costs do not match the approved Stock Count."))
 
 
@@ -96,12 +96,13 @@ def _assert_posted_movements(doc, expected):
 			if assert_serial_bundle_movement(sle, parents, entries) != set(serials):
 				frappe.throw(_("Native stock movement used an unexpected serial number."))
 			rate_precision = row.precision("valuation_rate")
-			rate = source["valuation_rate"]
+			rates = source["serial_rates"]
 			if (
-				flt(sle.stock_value_difference, precision) != flt(qty * rate, precision)
-				or any(entry.incoming_rate is None or flt(entry.incoming_rate, rate_precision) != flt(rate, rate_precision)
+				flt(sle.stock_value_difference, precision) != flt(direction * sum(rates[serial] for serial in serials), precision)
+				or any(entry.incoming_rate is None
+					or flt(entry.incoming_rate, rate_precision) != flt(rates[entry.serial_no], rate_precision)
 					or entry.stock_value_difference is None
-					or flt(entry.stock_value_difference, precision) != flt(direction * rate, precision)
+					or flt(entry.stock_value_difference, precision) != flt(direction * rates[entry.serial_no], precision)
 					for entry in entries)
 			):
 				frappe.throw(_("Native serial stock value does not match the approved difference."))
