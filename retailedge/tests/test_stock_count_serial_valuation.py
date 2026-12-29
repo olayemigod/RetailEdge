@@ -45,13 +45,14 @@ class TestSerialReviewAndHandoff(unittest.TestCase):
 			self.assertEqual(valuation._native_serial_rates(self.doc, "A", cutoff, ["S1"]), {})
 			native.assert_not_called()
 
-	def test_draft_requires_complete_homogeneous_partial_serial_only_target(self):
+	def test_draft_requires_complete_homogeneous_serial_only_target(self):
 		with patch.object(handoff.frappe, "new_doc") as precision:
 			precision.return_value.precision.return_value = 2
 			rows = handoff.approved_serial_rows(self.doc, self.costs)
 			self.assertEqual(rows, [{"item_code": "A", "warehouse": "W", "qty": 1,
 				"system_qty": 2, "valuation_rate": 100, "serial_no": "S1",
-				"current_serials": ["S1", "S2"], "use_serial_batch_fields": 1}])
+				"current_serials": ["S1", "S2"], "use_serial_batch_fields": 1,
+				"reconcile_all_serial_batch": 0}])
 			self.costs["items"][0]["valuation_rate"] = 150
 			self.assertIsNone(handoff.serial_draft_targets(self.doc, self.costs))
 			self.costs["items"][0]["valuation_rate"] = 100
@@ -63,9 +64,125 @@ class TestSerialReviewAndHandoff(unittest.TestCase):
 			self.doc["items"][0].variance_qty = -1
 			self.costs["items"][0]["variance_value"] = -100
 			self.costs["net_variance_value"] = -200
+			self.assertEqual(handoff.approved_serial_rows(self.doc, self.costs), [{
+				"item_code": "A", "warehouse": "W", "qty": 0, "system_qty": 2,
+				"valuation_rate": 100, "serial_no": "", "current_serials": ["S1", "S2"],
+				"use_serial_batch_fields": 0, "reconcile_all_serial_batch": 1,
+			}])
+			self.costs["items"][0]["valuation_rate"] = 150
 			self.assertIsNone(handoff.serial_draft_targets(self.doc, self.costs))
+			self.costs["items"][0]["valuation_rate"] = 100
+			self.doc["items"][0].counted = 0
+			self.assertIsNone(handoff.serial_draft_targets(self.doc, self.costs))
+			self.doc["items"][0].counted = 1
 			self.costs["items"].pop()
 			self.assertIsNone(handoff.serial_draft_targets(self.doc, self.costs))
+
+	def test_zero_target_requires_exact_native_outward_draft_and_no_inward_bundle(self):
+		stamp = datetime(2026, 12, 29, 8)
+		self.doc.branch = "B"
+		self.doc["items"][0].physical_qty = 0
+		self.doc["items"][0].variance_qty = -1
+		self.costs["items"][0]["variance_value"] = -100
+		self.costs["net_variance_value"] = -200
+		with patch.object(handoff.frappe, "new_doc") as precision:
+			precision.return_value.precision.return_value = 2
+			targets = handoff.approved_serial_rows(self.doc, self.costs)
+		row = frappe._dict(name="ROW", item_code="A", warehouse="W", qty=0, current_qty=2,
+			valuation_rate=100, current_valuation_rate=100, use_serial_batch_fields=0,
+			reconcile_all_serial_batch=1, current_serial_and_batch_bundle="OUT",
+			precision=lambda field: 2)
+		doc = frappe._dict(name="SR", doctype="Stock Reconciliation", purpose="Stock Reconciliation",
+			company="C", retailedge_branch="B", set_warehouse="W", posting_date=stamp.date(),
+			posting_time=stamp.time(), difference_amount=-200, precision=lambda field: 2, items=[row])
+		bundle = frappe._dict(name="OUT", company="C", item_code="A", warehouse="W",
+			voucher_type="Stock Reconciliation", voucher_no="SR", voucher_detail_no="ROW",
+			posting_datetime=stamp, docstatus=0, has_serial_no=1, has_batch_no=0,
+			type_of_transaction="Outward", total_qty=-2, avg_rate=100)
+		entries = [
+			frappe._dict(parent="OUT", parenttype="Serial and Batch Bundle", parentfield="entries",
+				item_code="A", warehouse="W", voucher_type="Stock Reconciliation", serial_no=serial,
+				qty=-1, type_of_transaction="Outward", posting_datetime=stamp, docstatus=0, incoming_rate=100)
+			for serial in ("S1", "S2")
+		]
+		bundle.entries = entries
+		with patch.object(handoff.frappe, "get_doc", return_value=bundle):
+			handoff.assert_native_serial_payload(doc, self.doc, targets, self.costs)
+			row.serial_and_batch_bundle = "IN"
+			with self.assertRaises(frappe.ValidationError):
+				handoff.assert_native_serial_payload(doc, self.doc, targets, self.costs)
+			row.serial_and_batch_bundle = None
+			row.reconcile_all_serial_batch = 0
+			with self.assertRaises(frappe.ValidationError):
+				handoff.assert_native_serial_payload(doc, self.doc, targets, self.costs)
+			row.reconcile_all_serial_batch = 1
+			entries[1].serial_no = "S3"
+			with self.assertRaises(frappe.ValidationError):
+				handoff.assert_native_serial_payload(doc, self.doc, targets, self.costs)
+			entries[1].serial_no = "S2"
+			entries[1].voucher_no = "OTHER"
+			with self.assertRaises(frappe.ValidationError):
+				handoff.assert_native_serial_payload(doc, self.doc, targets, self.costs)
+			entries[1].voucher_no = None
+			entries[1].incoming_rate = 90
+			with self.assertRaises(frappe.ValidationError):
+				handoff.assert_native_serial_payload(doc, self.doc, targets, self.costs)
+			entries[1].incoming_rate = 100
+		# Native revalidation binds each child before submission.
+		with patch.object(handoff, "_lock_range", side_effect=[[bundle], entries]):
+			with self.assertRaises(frappe.ValidationError):
+				handoff.assert_native_serial_payload(doc, self.doc, targets, self.costs, locked=True)
+		for entry in entries:
+			entry.voucher_no = "SR"
+			entry.voucher_detail_no = "ROW"
+		with patch.object(handoff, "_lock_range", side_effect=[[bundle], entries]) as lock:
+			handoff.assert_native_serial_payload(doc, self.doc, targets, self.costs, locked=True)
+			self.assertEqual(lock.call_count, 2)
+		with patch.object(handoff, "_lock_range", side_effect=[[bundle], entries[:1]]):
+			with self.assertRaises(frappe.ValidationError):
+				handoff.assert_native_serial_payload(doc, self.doc, targets, self.costs, locked=True)
+
+	def test_zero_posting_rejects_offsetting_per_serial_cost_changes(self):
+		from retailedge import stock_count_serial_posting as posting
+
+		row = frappe._dict(name="ROW", item_code="A", warehouse="W",
+			current_serial_and_batch_bundle="OUT", precision=lambda field: 2)
+		# Document-like object with a child-table attribute, not dict.items.
+		from types import SimpleNamespace
+
+		doc = SimpleNamespace(company="C", items=[row], precision=lambda field: 2)
+		target = {"item_code": "A", "qty": 0, "valuation_rate": 100,
+			"serial_no": "", "current_serials": ["S1", "S2"]}
+		sle = frappe._dict(serial_and_batch_bundle="OUT", voucher_detail_no="ROW",
+			company="C", warehouse="W", item_code="A", actual_qty=-2, stock_value_difference=-200)
+		entries = [frappe._dict(incoming_rate=100, stock_value_difference=-100) for _ in range(2)]
+		with (
+			patch.object(posting, "_voucher_rows", return_value=[sle]) as ledger,
+			patch.object(posting, "_lock_range", side_effect=lambda dt, *args: [frappe._dict()] if dt == "Serial and Batch Bundle" else entries),
+			patch.object(posting, "assert_serial_bundle_movement", return_value={"S1", "S2"}),
+		):
+			posting._assert_posted_movements(doc, [target])
+			entries[0].incoming_rate, entries[0].stock_value_difference = 90, -90
+			entries[1].incoming_rate, entries[1].stock_value_difference = 110, -110
+			with self.assertRaises(frappe.ValidationError):
+				posting._assert_posted_movements(doc, [target])
+			entries[0].incoming_rate = entries[1].incoming_rate = 100
+			entries[0].stock_value_difference = entries[1].stock_value_difference = -100
+			ledger.return_value = [sle, frappe._dict(serial_and_batch_bundle="IN")]
+			with self.assertRaises(frappe.ValidationError):
+				posting._assert_posted_movements(doc, [target])
+
+	def test_zero_target_does_not_request_retained_serial_rates(self):
+		from retailedge import stock_count_serial_posting as posting
+
+		target = {"item_code": "A", "qty": 0, "serial_no": "",
+			"current_serials": ["S1", "S2"], "valuation_rate": 100}
+		snapshot = {"cutoff": "2026-12-29 08:00:00"}
+		with patch.object(posting, "_native_serial_rates", return_value={"S1": 100, "S2": 100}) as native:
+			posting._assert_costs(self.doc, [target], snapshot, posted=True)
+			native.assert_not_called()
+			posting._assert_costs(self.doc, [target], snapshot, posted=False)
+			self.assertEqual(native.call_args.args[-1], ["S1", "S2"])
 
 	def test_serial_linked_post_and_cancel_never_inherit_existing_gates(self):
 		with (

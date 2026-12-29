@@ -1,4 +1,4 @@
-"""Native serial-only partial shortage posting and verified reversal.
+"""Native serial-only shortage posting and verified reversal.
 
 No RetailEdge stock or accounting writes. The exact native document lifecycle
 and qualified serial locks are mandatory, and the gate is disabled by default.
@@ -37,7 +37,7 @@ def before_post(doc, count, expected, valuation):
 	if guard["later_movements"]:
 		frappe.throw(_("Stock moved after the count. Record a new count before reconciling."))
 	verify_current_serial_evidence(count, valuation)
-	assert_native_serial_payload(doc, count, expected, valuation)
+	assert_native_serial_payload(doc, count, expected, valuation, locked=True)
 
 
 def _current_snapshot(count, *, cutoff=None):
@@ -60,6 +60,9 @@ def _assert_costs(count, expected, snapshot, *, posted):
 	cutoff = get_datetime(snapshot["cutoff"])
 	for source in expected:
 		serials = get_serial_nos(source["serial_no"]) if posted else source["current_serials"]
+		# A verified zero target has no retained serial costs to query.
+		if posted and source["qty"] == 0:
+			continue
 		actual = _native_serial_rates(count, source["item_code"], cutoff, serials)
 		if actual != {serial: source["valuation_rate"] for serial in serials}:
 			frappe.throw(_("Native serial costs do not match the approved Stock Count."))
@@ -76,10 +79,10 @@ def _assert_posted_movements(doc, expected):
 	precision = doc.precision("difference_amount")
 	for source in expected:
 		row = rows[source["item_code"]]
-		for name, serials, direction in (
-			(row.current_serial_and_batch_bundle, source["current_serials"], -1),
-			(row.serial_and_batch_bundle, get_serial_nos(source["serial_no"]), 1),
-		):
+		movements = [(row.current_serial_and_batch_bundle, source["current_serials"], -1)]
+		if source["qty"]:
+			movements.append((row.serial_and_batch_bundle, get_serial_nos(source["serial_no"]), 1))
+		for name, serials, direction in movements:
 			sle = by_bundle.get(name)
 			qty = direction * len(serials)
 			if (
@@ -92,7 +95,15 @@ def _assert_posted_movements(doc, expected):
 			entries = _lock_range("Serial and Batch Entry", ("parent",), (name,), _ENTRY_FIELDS + ("docstatus",))
 			if assert_serial_bundle_movement(sle, parents, entries) != set(serials):
 				frappe.throw(_("Native stock movement used an unexpected serial number."))
-			if flt(sle.stock_value_difference, precision) != flt(qty * source["valuation_rate"], precision):
+			rate_precision = row.precision("valuation_rate")
+			rate = source["valuation_rate"]
+			if (
+				flt(sle.stock_value_difference, precision) != flt(qty * rate, precision)
+				or any(entry.incoming_rate is None or flt(entry.incoming_rate, rate_precision) != flt(rate, rate_precision)
+					or entry.stock_value_difference is None
+					or flt(entry.stock_value_difference, precision) != flt(direction * rate, precision)
+					for entry in entries)
+			):
 				frappe.throw(_("Native serial stock value does not match the approved difference."))
 			seen.add(name)
 	if len(seen) != len(ledger):

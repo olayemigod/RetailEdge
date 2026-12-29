@@ -174,7 +174,7 @@ def create_reconciliation_draft(stock_count: str) -> dict:
 	for row in expected:
 		fields = ("item_code", "warehouse", "qty", "valuation_rate")
 		if serial:
-			fields += ("serial_no", "use_serial_batch_fields")
+			fields += ("serial_no", "use_serial_batch_fields", "reconcile_all_serial_batch")
 		elif batch:
 			fields += ("batch_no", "use_serial_batch_fields")
 		doc.append("items", {key: row[key] for key in fields})
