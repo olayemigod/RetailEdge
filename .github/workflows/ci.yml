@@ -220,6 +220,12 @@ jobs:
           CI: "Yes"
         run: bench --site retail-ci.localhost execute retailedge.tests.stock_count_concurrency_probe.run
 
+      - name: Qualify large Stock Count native background posting
+        working-directory: frappe-bench
+        env:
+          CI: "Yes"
+        run: bench --site retail-ci.localhost execute retailedge.tests.stock_count_large_queue_probe.run
+
       - name: Preserve RetailEdge test failure log
         if: failure()
         uses: actions/upload-artifact@v4

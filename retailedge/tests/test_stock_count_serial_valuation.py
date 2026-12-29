@@ -121,6 +121,16 @@ class TestSerialReviewAndHandoff(unittest.TestCase):
 			self.doc["items"][1].batch_no = self.costs["items"][1]["batch_no"] = ""
 			self.assertIsNone(handoff.serial_draft_targets(self.doc, self.costs))
 
+	def test_retained_bundle_permission_is_required_only_for_mixed_partial_targets(self):
+		with patch.object(handoff.frappe, "has_permission", side_effect=lambda dt, action, **kwargs: action == "create") as native:
+			self.assertTrue(handoff.can_create_retained_serial_bundles([{"qty": 1}], user="reviewer"))
+			self.assertTrue(handoff.can_create_retained_serial_bundles(
+				[{"qty": 0, "serial_batches": {"S1": "B1"}}], user="reviewer"))
+			native.assert_not_called()
+			self.assertFalse(handoff.can_create_retained_serial_bundles(
+				[{"qty": 1, "serial_batches": {"S1": "B1"}}], user="reviewer"))
+			self.assertEqual([call.args[1] for call in native.call_args_list], ["create", "write"])
+
 	def test_create_retained_bundle_requires_native_permission_and_exact_identity(self):
 		stamp = datetime(2026, 12, 29, 8)
 		doc = frappe._dict(doctype="Stock Reconciliation", company="C", posting_date=stamp.date(),

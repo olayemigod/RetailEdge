@@ -156,11 +156,20 @@ def verify_current_serial_evidence(count, valuation):
 			frappe.throw(_("Serial valuation changed. Record a new count before reconciling."))
 
 
+def can_create_retained_serial_bundles(targets, user=None):
+	"""Match the action to native bundle create/write authority before insertion."""
+	if not any(source.get("serial_batches") and source["qty"] for source in targets):
+		return True
+	return all(frappe.has_permission("Serial and Batch Bundle", action,
+		user=user or frappe.session.user, ignore_share_permissions=True)
+		for action in ("create", "write"))
+
+
 def create_retained_serial_bundle(doc, source):
 	"""Native draft only, with ordinary Bundle create permission and exact identities."""
 	if not source.get("serial_batches") or not source["qty"]:
 		return None
-	if not frappe.has_permission("Serial and Batch Bundle", "create", ignore_share_permissions=True):
+	if not can_create_retained_serial_bundles([source]):
 		frappe.throw(_("You do not have permission to prepare the retained serial stock."), frappe.PermissionError)
 	bundle = frappe.get_doc({
 		"doctype": "Serial and Batch Bundle", "company": doc.company,

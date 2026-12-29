@@ -26,7 +26,9 @@ from retailedge.stock_count_serial_access import (
 	can_submit_serial_count, serial_review_context,
 )
 from retailedge.stock_count_serial_capture import identity
-from retailedge.stock_count_serial_reconciliation import can_prepare_serial_handoff, serial_draft_targets
+from retailedge.stock_count_serial_reconciliation import (
+	can_prepare_serial_handoff, serial_draft_targets, can_create_retained_serial_bundles,
+)
 from retailedge.stock_count_movement_guard import assert_unchanged, read_ledger_guard
 from retailedge.stock_count_reconciliation import HANDOFF, NATIVE, posting_enabled
 from retailedge.stock_count_batch_reconciliation import can_prepare_batch_handoff
@@ -696,10 +698,12 @@ def _serial_detail(doc):
 	show_costs = can_review_serial_counts(frappe.session.user)
 	valuation = get_approved_valuation(doc.name) if cint(doc.docstatus) == 1 and show_costs else None
 	can_approve = not closure and _can_approve(doc)
-	can_prepare = bool(not closure and not reconciliation and valuation
+	targets = serial_draft_targets(doc, valuation) if (
+		not closure and not reconciliation and valuation
 		and can_prepare_serial_handoff(frappe.session.user)
-		and serial_draft_targets(doc, valuation)
-		and frappe.has_permission(NATIVE, "create", ignore_share_permissions=True))
+		and frappe.has_permission(NATIVE, "create", ignore_share_permissions=True)
+	) else None
+	can_prepare = bool(targets and can_create_retained_serial_bundles(targets))
 	can_recount = can_start_recount(doc, basis=SERIAL_BASIS)
 	can_abandon = can_close_count(doc, basis=SERIAL_BASIS)
 	doc.apply_fieldlevel_read_permissions()

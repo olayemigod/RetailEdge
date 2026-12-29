@@ -17,6 +17,7 @@ from retailedge.stock_count_batch_posting import (
 from retailedge.stock_count_baseline import read_count_baseline
 from retailedge.stock_count_serial_reconciliation import (
 	approved_serial_rows, assert_native_serial_payload, can_prepare_serial_handoff, create_retained_serial_bundle,
+	can_create_retained_serial_bundles,
 	serial_handoff_context, verify_current_serial_evidence,
 )
 from retailedge.stock_count_serial_posting import (
@@ -155,6 +156,8 @@ def create_reconciliation_draft(stock_count: str) -> dict:
 	batch = count_basis(count) == BATCH_BASIS
 	serial = count_basis(count) == SERIAL_BASIS
 	if serial:
+		if not can_create_retained_serial_bundles(expected):
+			frappe.throw(_("You do not have permission to prepare the retained serial stock."), frappe.PermissionError)
 		verify_current_serial_evidence(count, valuation)
 	elif batch:
 		verify_current_batch_evidence(count, valuation)

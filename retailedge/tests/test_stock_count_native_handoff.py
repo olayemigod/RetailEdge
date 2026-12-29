@@ -425,6 +425,21 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 				lock_serial_posting_scope(snapshot)
 				self.assertEqual(read_serial_ledger_guard(snapshot, locked=True), frozen)
 				self.assertTrue(approved["can_prepare_reconciliation"])
+				permission = frappe.has_permission
+				def deny_bundle_write(doctype, ptype="read", *args, **kwargs):
+					if doctype == "Serial and Batch Bundle" and ptype == "write":
+						return False
+					return permission(doctype, ptype, *args, **kwargs)
+				before = frappe.db.count("Serial and Batch Bundle", {"item_code": values["items"][0]["item_code"]})
+				with patch.object(frappe, "has_permission", side_effect=deny_bundle_write):
+					self.assertFalse(workspace.get_serial_count(name)["can_prepare_reconciliation"])
+					# Full depletion does not require the additional retained-bundle permission.
+					self.assertTrue(workspace.get_serial_count(full["name"])["can_prepare_reconciliation"])
+					with self.assertRaises(frappe.PermissionError):
+						service.create_reconciliation_draft(name)
+				self.assertEqual(frappe.db.count("Serial and Batch Bundle",
+					{"item_code": values["items"][0]["item_code"]}), before)
+				self.assertFalse(frappe.db.exists(service.HANDOFF, {"stock_count": name}))
 				partial = service.create_reconciliation_draft(name)
 				self.assertEqual(service.create_reconciliation_draft(name)["name"], partial["name"])
 				partial_doc = frappe.get_doc(service.NATIVE, partial["name"])
