@@ -11,7 +11,7 @@ from frappe.utils import add_days, flt, get_first_day, getdate, nowdate
 from retailedge.bank_exception_summary import get_bank_exception_summary
 from retailedge.branch_context import user_has_global_branch_access
 from retailedge.cash_shift_verification import get_cash_shift_verification
-from retailedge.operating_context import get_operational_branch_scope, validate_operating_branch
+from retailedge.operating_context import company_wide_report_read, get_operational_branch_scope, validate_operating_branch
 from retailedge.owner_dashboard import get_owner_dashboard_data
 from retailedge.utils.settings import get_retailedge_settings
 
@@ -27,9 +27,19 @@ def get_business_hub_home_snapshot(
 	from_date: str = "",
 	to_date: str = "",
 	date_label: str = "",
+	reporting_scope: str = "",
 ) -> dict[str, Any]:
+	if reporting_scope:
+		if reporting_scope != "company" or branch or not company:
+			frappe.throw(_("Select a valid reporting scope."), frappe.ValidationError)
+		with company_wide_report_read(company):
+			return _business_hub_home_snapshot(company, "", date_preset, from_date, to_date, date_label, company_report=True)
+	return _business_hub_home_snapshot(company, branch, date_preset, from_date, to_date, date_label)
+
+
+def _business_hub_home_snapshot(company, branch, date_preset, from_date, to_date, date_label, *, company_report=False):
 	company = str(company or frappe.defaults.get_user_default("Company") or "").strip()
-	branch = str(
+	branch = "" if company_report else str(
 		branch
 		or frappe.defaults.get_user_default("RetailEdge Branch")
 		or frappe.defaults.get_user_default("Branch")

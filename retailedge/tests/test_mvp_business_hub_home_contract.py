@@ -133,3 +133,77 @@ def test_business_hub_keeps_existing_guided_entry_ownership():
 		"SimpleStockAdjustmentDialog",
 	):
 		assert token in source
+
+
+def test_company_reporting_scope_has_explicit_permission_and_restores_context():
+	import ast
+	from contextlib import contextmanager
+	from types import SimpleNamespace
+
+	def deny(message, exc):
+		raise exc(message)
+
+	path = ROOT / "operating_context.py"
+	node = next(n for n in ast.parse(path.read_text()).body if isinstance(n, ast.FunctionDef) and n.name == "company_wide_report_read")
+	frappe = SimpleNamespace(session=SimpleNamespace(user="manager"), flags=SimpleNamespace(), throw=deny, PermissionError=PermissionError)
+	ns = {
+		"frappe": frappe, "_": lambda value: value, "_clean": lambda value: str(value or "").strip(), "contextmanager": contextmanager,
+		"can_use_company_wide_branch_view": lambda company, user: company == "A" and user == "manager",
+	}
+	exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), "exec"), ns)
+	try:
+		with ns["company_wide_report_read"]("A"):
+			assert frappe.flags.retailedge_report_read_scope == ("manager", "A")
+			raise RuntimeError("test restoration")
+	except RuntimeError:
+		pass
+	assert frappe.flags.retailedge_report_read_scope is None
+	try:
+		with ns["company_wide_report_read"]("B"):
+			raise AssertionError("forged reporting scope granted")
+	except PermissionError:
+		pass
+	assert frappe.flags.retailedge_report_read_scope is None
+
+
+def test_hub_reporting_is_not_a_working_branch_switch():
+	source = BACKEND.read_text()
+	visuals = (ROOT / "business_hub_visuals.py").read_text()
+	frontend = FRONTEND.read_text()
+	assert "with company_wide_report_read(company):" in source
+	assert "with company_wide_report_read(company):" in visuals
+	assert "branch = \"\" if company_report else" in source
+	assert "if (this.reportingView) return;" in frontend
+	assert 'reporting_scope: reportingScope' in frontend
+	assert "branchSelectionRequired" in frontend
+
+
+def test_report_read_override_does_not_touch_working_session_and_denies_cross_company():
+	import ast
+	from contextlib import contextmanager
+	from types import SimpleNamespace
+	from unittest.mock import Mock
+
+	def deny(message, exc):
+		raise exc(message)
+
+	path = ROOT / "operating_context.py"
+	nodes = [n for n in ast.parse(path.read_text()).body if isinstance(n, ast.FunctionDef) and n.name in ("company_wide_report_read", "get_operating_context")]
+	f = SimpleNamespace(session=SimpleNamespace(user="manager"), flags=SimpleNamespace(), throw=deny, PermissionError=PermissionError, whitelist=lambda: (lambda fn: fn))
+	session_read = Mock(side_effect=AssertionError("report unexpectedly read/wrote the cached branch"))
+	ns = {
+		"frappe": f, "_": lambda value: value, "Any": object, "_clean": lambda value: str(value or "").strip(), "contextmanager": contextmanager,
+		"can_use_company_wide_branch_view": lambda company, user: company == "A" and user == "manager",
+		"_build_context": lambda **kwargs: kwargs, "_read_session_context": session_read,
+	}
+	exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"), ns)
+	with ns["company_wide_report_read"]("A"):
+		assert ns["get_operating_context"]()["company_wide"]
+		assert ns["get_operating_context"]()["branch"] == ""
+		try:
+			ns["get_operating_context"]("B")
+			raise AssertionError("report escaped company scope")
+		except PermissionError:
+			pass
+	session_read.assert_not_called()
+	assert f.flags.retailedge_report_read_scope is None

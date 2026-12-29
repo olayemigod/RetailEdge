@@ -24,7 +24,7 @@ class TestCreateVisibilityPermissions(unittest.TestCase):
 	def test_business_hub_does_not_render_create_control_without_permitted_actions(self):
 		component = (HUB_ROOT / "RetailEdgeBusinessHub.vue").read_text(encoding="utf-8")
 		host = (APP_ROOT / "public" / "js" / "retailedge_business_hub_page.js").read_text(encoding="utf-8")
-		self.assertIn('v-if="quickActions.length"', component)
+		self.assertIn('v-if="quickActions.length && !reportingView && !branchSelectionRequired"', component)
 		self.assertNotIn(':disabled="!quickActions.length"', component)
 		self.assertIn('v-for="action in quickActions"', component)
 		self.assertIn("enforceCreateVisibility", host)

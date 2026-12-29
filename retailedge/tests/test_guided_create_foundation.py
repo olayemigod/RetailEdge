@@ -39,7 +39,7 @@ class TestGuidedCreateFoundation(unittest.TestCase):
 			APP_ROOT / "public" / "js" / "retailedge_business_hub" / "RetailEdgeBusinessHub.vue"
 		).read_text(encoding="utf-8")
 		self.assertIn("+ Create", component)
-		self.assertIn('v-if="quickActions.length"', component)
+		self.assertIn('v-if="quickActions.length && !reportingView && !branchSelectionRequired"', component)
 		self.assertIn("EdgeModal: runtimeComponents.EdgeModal", component)
 		self.assertIn(':open="createPickerOpen"', component)
 		self.assertIn('title="Create"', component)
