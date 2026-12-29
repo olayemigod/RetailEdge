@@ -123,6 +123,31 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 			lookup["count_status"] = excluded
 			self.assertEqual(workspace.get_register(lookup)["rows"], [])
 
+	def test_warehouse_item_loader_uses_native_scope_and_saved_baseline(self):
+		with patch("retailedge.guided_entry_context.get_operating_context", return_value={"company": COMPANY}):
+			frappe.set_user(self.reviewer)
+			rows = workspace.get_warehouse_items(COMPANY, self.branch, self.warehouse, nowdate(), ITEM_GROUP)
+			self.assertIn(self.item, [row["item_code"] for row in rows])
+			self.assertTrue(all(set(row) == {"item_code", "item_name", "stock_uom"} for row in rows))
+			with self.assertRaises((frappe.PermissionError, frappe.ValidationError)):
+				workspace.get_warehouse_items(COMPANY, self.branch, "Does Not Exist", nowdate())
+			sheet = workspace.save_count({
+				"company": COMPANY, "branch": self.branch, "warehouse": self.warehouse,
+				"as_at_date": nowdate(), "items": [{"item_code": self.item, "counted": 0, "physical_qty": 0}],
+			})
+			self.assertEqual(sheet["items"][0]["system_qty"], 5)
+			self.assertEqual(sheet["items"][0]["counted"], 0)
+			updated = workspace.save_count({
+				"company": COMPANY, "branch": self.branch, "warehouse": self.warehouse,
+				"as_at_date": nowdate(), "items": [{"item_code": self.item, "counted": 1, "physical_qty": 0,
+					"reason": "No physical stock"}],
+			}, name=sheet["name"], modified=str(sheet["modified"]))
+			self.assertEqual(updated["items"][0]["physical_qty"], 0)
+			self.assertEqual(updated["items"][0]["counted"], 1)
+			with self.assertRaises(frappe.ValidationError):
+				workspace.get_warehouse_items(COMPANY, self.branch, self.warehouse, nowdate(), name=sheet["name"])
+
+
 	def test_http_write_responses_require_governed_count_entry_points(self):
 		from frappe.client import insert as native_insert, save as native_save, set_value
 		from frappe.desk.form.save import savedocs

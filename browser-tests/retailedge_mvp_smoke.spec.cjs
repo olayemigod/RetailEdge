@@ -1014,3 +1014,64 @@ test("serial counts retain exact identity and require an explicit presence choic
     await context.close().catch(()=>{});
   }
 });
+
+// The real native integration test covers the scoped loader. This mocked
+// browser contract exercises the full 500-row payload without posting stock.
+test("ordinary 500-row stock sheet preserves keyboard progression and explicit zero", async ({ browser }) => {
+  const { context, page } = await newPersona(browser, USERS.manager);
+  const items = Array.from({length:500}, (_,i)=>({
+    item_code:"COUNT-" + String(i+1).padStart(3,"0"), item_name:"Item " + (i+1),
+    stock_uom:"Nos", counted:0, system_qty:5, physical_qty:0, variance_qty:0,
+  }));
+  let sheet = {
+    name:"SC-QA-HIGH-VOLUME",count_basis:"Item",docstatus:0,count_status:"Counting",action_status:"Counting",
+    company:"Example Company",branch:"Example Branch",warehouse:"Example Warehouse",as_at_date:"2026-12-26",
+    modified:"saved",can_edit:true,can_approve:false,items_counted:0,variance_items:0,items,
+  };
+  let saved;
+  try {
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_register*", route =>
+      route.fulfill({json:{message:{rows:[sheet],page:1,has_next:false,has_previous:false}}}));
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_count*", route =>
+      route.fulfill({json:{message:sheet}}));
+    await page.route("**/api/method/retailedge.stock_count_workspace.save_count*", async route => {
+      let values = new URLSearchParams(route.request().postData() || "").get("values");
+      if(!values) values=route.request().postDataJSON().values;
+      saved=(typeof values==="string" ? JSON.parse(values) : values).items;
+      sheet={...sheet,items_counted:saved.filter(row=>row.counted).length,
+        items:items.map((row,i)=>({...row,...saved[i]}))};
+      await route.fulfill({json:{message:sheet}});
+    });
+    await openProductPage(page,"stock-count","Stock Count Register","Stock Count");
+    await page.getByText(sheet.name,{exact:true}).click();
+    const quantity = code => page.getByRole("spinbutton",{name:"Physical quantity: COUNT-"+code,exact:true});
+    await expect(quantity("001")).toHaveValue("");
+    await quantity("001").fill("0");
+    await quantity("001").press("Enter");
+    await expect(quantity("002")).toBeFocused();
+    await expect(quantity("002")).toHaveValue("");
+    await quantity("002").fill("5");
+    await quantity("050").fill("8");
+    await quantity("050").press("Enter");
+    await expect(quantity("051")).toBeFocused();
+    await quantity("051").fill("4");
+    await expect(page.getByText(/500 selected · 4 counted · 496 pending/)).toBeVisible();
+    await page.getByRole("button",{name:"Save Draft",exact:true}).click();
+    await expect.poll(()=>saved?.length).toBe(500);
+    expect(saved[0]).toMatchObject({item_code:"COUNT-001",counted:1});
+    expect(Number(saved[0].physical_qty)).toBe(0);
+    expect(saved[2]).toMatchObject({item_code:"COUNT-003",counted:0,physical_qty:0});
+    expect(saved[50]).toMatchObject({item_code:"COUNT-051",counted:1});
+    expect(Number(saved[50].physical_qty)).toBe(4);
+    await expect(quantity("051")).toHaveValue("4");
+    await page.getByRole("button",{name:"Previous items",exact:true}).click();
+    await expect(quantity("001")).toHaveValue("0");
+    await expect(quantity("003")).toHaveValue("");
+    await page.getByRole("button",{name:"Back to Register",exact:true}).click();
+    await page.getByText(sheet.name,{exact:true}).click();
+    await expect(quantity("001")).toHaveValue("0");
+    await expect(quantity("003")).toHaveValue("");
+  } finally {
+    await context.close().catch(()=>{});
+  }
+});

@@ -6,6 +6,7 @@ from decimal import Decimal
 
 import frappe
 from frappe import _
+from frappe.model import get_permitted_fields
 from frappe.utils import cint, get_datetime, nowdate
 
 from retailedge.guided_entry_context import (
@@ -20,7 +21,7 @@ from retailedge.stock_count_batch_access import (
 	batch_capture_context, batch_review_context, can_capture_batch_counts, can_edit_batch_count,
 	can_review_batch_counts, can_submit_batch_count,
 )
-from retailedge.stock_count_baseline import read_count_baseline, resolve_count_cutoff
+from retailedge.stock_count_baseline import _validate_location, read_count_baseline, resolve_count_cutoff
 from retailedge.stock_count_serial_access import (
 	can_read_serial_counts, can_read_mixed_serials, can_capture_serial_counts,
 	can_edit_serial_count, serial_capture_context, can_review_serial_counts,
@@ -221,7 +222,7 @@ def search_options(kind: str, txt: str = "", company: str = "", branch: str = ""
 			active = (get_operating_context() or {}).get("company")
 			if active:
 				filters["name"] = active
-	elif kind in {"branch", "warehouse", "item"}:
+	elif kind in {"branch", "warehouse", "item", "item_group"}:
 		if not company or not frappe.has_permission("Company", "read", doc=company, ignore_share_permissions=True):
 			return []
 		if not cint(register):
@@ -243,6 +244,10 @@ def search_options(kind: str, txt: str = "", company: str = "", branch: str = ""
 				locations = _scope_locations(company, frappe.session.user)
 				allowed = locations.get(branch, set()) if branch else set().union(*locations.values())
 				filters = {"company": company, "name": ["in", sorted(allowed)]}
+		elif kind == "item_group":
+			if cint(register) or not branch or count_basis != ITEM_BASIS:
+				return []
+			doctype, filters = "Item Group", {}
 		else:
 			if cint(register) or not branch:
 				return []
@@ -269,6 +274,66 @@ def search_options(kind: str, txt: str = "", company: str = "", branch: str = ""
 	ranked = rank_search_records(rows, txt, exact_fields=("name",), search_fields=("name", "item_name"), limit=20)
 	return [{"value": row["name"], "label": row.get("item_name") or row["name"],
 		"description": row.get("stock_uom") or ""} for row in ranked]
+
+
+@frappe.whitelist()
+def get_warehouse_items(company: str, branch: str, warehouse: str, as_at_date: str,
+	item_group: str = "", name: str = ""):
+	"""Select ordinary item identities with ledger history as at the date, not stock values.
+
+	This is a count-sheet convenience, not a complete inventory assertion.
+	The existing save controller still establishes and verifies the native balance.
+	"""
+	_require_access()
+	if name:
+		doc = _load(name)
+		if not _permission("write", doc) or cint(doc.docstatus) or get_recount(doc.name) or is_replacement(doc.name):
+			frappe.throw(_("You cannot change the selected items for this count."), frappe.PermissionError)
+		if any(row.counted for row in doc.get("items") or []):
+			frappe.throw(_("Start a recount before changing the selected items."))
+	elif not _permission("create"):
+		frappe.throw(_("You cannot create a Stock Count."), frappe.PermissionError)
+	if not all(isinstance(value, str) and value.strip() for value in (company, branch, warehouse)):
+		frappe.throw(_("Company, Branch and Warehouse are required."))
+	if not isinstance(item_group, str):
+		frappe.throw(_("Select a valid Item Group."))
+	cutoff = resolve_count_cutoff(as_at_date)
+	ledger_fields = _validate_location(company, branch, warehouse)
+	if "item_code" not in ledger_fields:
+		frappe.throw(_("You do not have permission to view stock item codes."), frappe.PermissionError)
+	if frappe.session.user != "Administrator" and warehouse not in _scope_locations(company, frappe.session.user).get(branch, set()):
+		frappe.throw(_("Select a permitted Warehouse for this Branch."), frappe.PermissionError)
+	if item_group and not frappe.has_permission("Item Group", "read", doc=item_group, ignore_share_permissions=True):
+		frappe.throw(_("You do not have permission to view this Item Group."), frappe.PermissionError)
+	if not {"item_name", "stock_uom"}.issubset(get_permitted_fields("Item", user=frappe.session.user, permission_type="read")):
+		frappe.throw(_("You do not have permission to view item names and stock units."), frappe.PermissionError)
+
+	# Keyset pagination across distinct native ledger item identities. Do not
+	# use current Bin quantities for a historical count or silently cap the sheet.
+	result = []
+	cursor = ""
+	while True:
+		ledger_rows = frappe.get_list("Stock Ledger Entry", fields=["item_code"], distinct=True,
+			filters={"company": company, "warehouse": warehouse, "posting_datetime": ["<=", cutoff],
+				"is_cancelled": 0, "item_code": [">", cursor]},
+			order_by="item_code asc", limit=200)
+		if not ledger_rows:
+			break
+		codes = [row["item_code"] for row in ledger_rows]
+		if not codes[-1] or codes[-1] == cursor:
+			frappe.throw(_("Unable to load the warehouse item list. Please retry."))
+		cursor = codes[-1]
+		filters = {"name": ["in", codes], "disabled": 0, "is_stock_item": 1,
+			"has_batch_no": 0, "has_serial_no": 0, "has_variants": 0}
+		if item_group:
+			filters["item_group"] = item_group
+		for row in frappe.get_list("Item", filters=filters, fields=["name", "item_name", "stock_uom"],
+			order_by="name asc", limit=len(codes)):
+			if row.stock_uom and frappe.has_permission("Item", "read", doc=row.name, ignore_share_permissions=True):
+				result.append({"item_code": row.name, "item_name": row.item_name or row.name, "stock_uom": row.stock_uom})
+		if len(ledger_rows) < 200:
+			break
+	return result
 
 
 def _status_condition(status):

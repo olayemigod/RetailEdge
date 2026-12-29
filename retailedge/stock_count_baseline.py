@@ -66,6 +66,11 @@ def _prepare_scope(company, branch, warehouse, as_at_date, item_codes, frozen_cu
 	if len(set(codes)) != len(codes):
 		frappe.throw(_("An item can appear only once in this count."))
 
+	ledger_fields = _validate_location(company, branch, warehouse)
+	return company, branch, warehouse, cutoff, codes, ledger_fields
+
+
+def _validate_location(company, branch, warehouse):
 	user = frappe.session.user
 	if resolve_guided_company(company, user=user) != company:
 		frappe.throw(_("Select your operating Company."), frappe.PermissionError)
@@ -83,7 +88,7 @@ def _prepare_scope(company, branch, warehouse, as_at_date, item_codes, frozen_cu
 		frappe.throw(_("You do not have permission to view stock quantities."), frappe.PermissionError)
 	if get_inventory_dimensions():
 		frappe.throw(_("Stock Count for configured inventory dimensions is not yet supported."))
-	return company, branch, warehouse, cutoff, codes, ledger_fields
+	return ledger_fields
 
 
 def _read_items(codes, *, batch_only=False, serial_only=False):

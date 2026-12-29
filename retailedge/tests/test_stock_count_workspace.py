@@ -99,6 +99,67 @@ class TestStockCountWorkspace(unittest.TestCase):
 			query.assert_not_called()
 			native.assert_not_called()
 
+	def test_warehouse_loader_checks_permissions_before_query(self):
+		with (
+			patch.object(workspace, "_require_access"),
+			patch.object(workspace, "_permission", return_value=False),
+			patch.object(workspace.frappe, "get_list") as query,
+			self.assertRaises(frappe.PermissionError),
+		):
+			workspace.get_warehouse_items("Company", "Branch", "Warehouse", "2026-12-25")
+		query.assert_not_called()
+
+	def test_warehouse_loader_returns_all_pages_and_only_item_identities(self):
+		codes = [f"ITEM-{index:04}" for index in range(501)]
+		calls = []
+
+		def get_list(doctype, **kwargs):
+			calls.append((doctype, kwargs))
+			if doctype == "Stock Ledger Entry":
+				self.assertTrue(kwargs["distinct"])
+				self.assertEqual(kwargs["filters"]["warehouse"], "Warehouse")
+				self.assertEqual(kwargs["filters"]["company"], "Company")
+				self.assertEqual(kwargs["filters"]["is_cancelled"], 0)
+				self.assertEqual(kwargs["filters"]["posting_datetime"], ["<=", "cutoff"])
+				return [
+					{"item_code": code} for code in codes
+					if code > kwargs["filters"]["item_code"][1]
+				][:kwargs["limit"]]
+			self.assertEqual(kwargs["filters"]["item_group"], "Group")
+			self.assertEqual(kwargs["filters"]["has_serial_no"], 0)
+			self.assertEqual(kwargs["filters"]["has_batch_no"], 0)
+			return [frappe._dict(name=code, item_name=code, stock_uom="Nos") for code in kwargs["filters"]["name"][1]]
+
+		with (
+			patch.object(workspace, "_require_access"),
+			patch.object(workspace, "_permission", return_value=True),
+			patch.object(workspace, "resolve_count_cutoff", return_value="cutoff"),
+			patch.object(workspace, "_validate_location", return_value={"item_code", "qty_after_transaction"}),
+			patch.object(workspace, "_scope_locations", return_value={"Branch": {"Warehouse"}}),
+			patch.object(workspace, "get_permitted_fields", return_value=["item_name", "stock_uom"]),
+			patch.object(workspace.frappe, "has_permission", side_effect=lambda dt, *a, **kw: kw.get("doc") != codes[250]),
+			patch.object(workspace.frappe, "get_list", side_effect=get_list),
+		):
+			rows = workspace.get_warehouse_items("Company", "Branch", "Warehouse", "2026-12-25", "Group")
+		self.assertEqual([row["item_code"] for row in rows], [code for code in codes if code != codes[250]])
+		self.assertTrue(all(set(row) == {"item_code", "item_name", "stock_uom"} for row in rows))
+		self.assertEqual(len([call for call in calls if call[0] == "Stock Ledger Entry"]), 3)
+
+	def test_warehouse_loader_does_not_change_saved_counts(self):
+		doc = frappe._dict(name="SC-1", docstatus=0, items=[frappe._dict(counted=1)])
+		with (
+			patch.object(workspace, "_require_access"),
+			patch.object(workspace, "_load", return_value=doc),
+			patch.object(workspace, "_permission", return_value=True),
+			patch.object(workspace, "get_recount", return_value=None),
+			patch.object(workspace, "is_replacement", return_value=False),
+			patch.object(workspace.frappe, "get_list") as query,
+			self.assertRaises(frappe.ValidationError),
+		):
+			workspace.get_warehouse_items("Company", "Branch", "Warehouse", "2026-12-25", name=doc.name)
+		query.assert_not_called()
+
+
 	def test_workspace_uses_shared_form_and_table(self):
 		source = (Path(__file__).resolve().parents[1] / "public/js/stock_count/StockCount.vue").read_text()
 		for token in ("EdgeAppShell", "EdgeDocumentForm", "EdgeDataTable", "EdgeLinkField", "EdgeCheckbox", "EdgeInput",

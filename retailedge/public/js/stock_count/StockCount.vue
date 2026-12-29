@@ -30,17 +30,54 @@
 				<template v-else>
 					<section class="count-card">
 						<div class="count-actions"><EdgeStatusBadge :label="draft.action_status || draft.count_status || 'Draft'" :status="draft.action_status || draft.count_status || 'Draft'" />
-							<span>{{ draft.items_counted || 0 }} {{ isSerial ? "serials" : isBatch ? "batches" : "items" }} counted · {{ draft.variance_items || 0 }} with differences</span></div>
+							<span>{{ isTracked || !canEdit ? draft.items_counted || 0 : liveCounted }} {{ isSerial ? "serials" : isBatch ? "batches" : "items" }} counted · {{ isTracked || !canEdit ? draft.variance_items || 0 : liveDifferences }} with differences</span></div>
 						<EdgeDocumentForm :schema="countSchema" :modelValue="draft" :readonly="!canEdit || busy" :linkSearcher="formSearch" @update:modelValue="updateHeader" />
 						<p v-if="needsBaseline">{{ isSerial ? "Save the selected items to establish the serial count sheet before recording presence." : isBatch ? "Save the selected items to establish the batch count sheet before recording physical quantities." : "Save the item selection to establish the system quantities before recording physical quantities." }}</p>
 						<p v-else-if="draft.later_movements">Stock moved after the count date. {{ isTracked ? (draft.can_recount ? "Start a recount to establish a new stock balance." : "The original count balance is retained.") : "Review the movements before preparing reconciliation." }}</p>
 					</section>
 					<section class="count-card">
-						<h3>{{ isSerial && draft.name ? "Serial numbers counted" : isBatch && draft.name ? "Batches counted" : "Items counted" }}</h3>
+						<h3>{{ isSerial && draft.name ? "Serial numbers counted" : isBatch && draft.name ? "Batches counted" : "Count sheet" }}</h3>
 						<div v-if="canChangeSelection" class="count-buttons">
 							<EdgeLinkField v-model="selectedItem" label="Add item" :searcher="itemSearch" :disabled="busy || !draft.warehouse" @select="addItem" />
+							<template v-if="!isTracked">
+								<EdgeLinkField v-model="loadGroup" label="Item Group (optional)" :searcher="groupSearch" :disabled="busy || !draft.warehouse" />
+								<button type="button" class="edge-button" :disabled="busy || !draft.warehouse || !draft.as_at_date" @click="loadWarehouseItems">Load Warehouse Items</button>
+							</template>
 						</div>
+						<p v-if="canChangeSelection && !isTracked">Load ordinary stock items with movement history as at the selected date. Tracked items have separate counts. Select an item group to load only that group, or add individual items.</p>
 						<EdgeDataTable v-if="!canEdit" :columns="itemColumns" :rows="displayItems" />
+						<div v-else-if="!isTracked" class="count-sheet">
+							<div v-if="draft.items.length" class="count-actions">
+								<strong>{{ draft.items.length }} selected · {{ liveCounted }} counted · {{ draft.items.length - liveCounted }} pending · {{ liveDifferences }} with differences</strong>
+								<div class="count-buttons">
+									<EdgeLinkField v-model="findItemKey" label="Find item on count sheet" :options="sheetOptions" :disabled="busy" @select="findItem" />
+									<EdgeDropdown v-model="sheetFilter" label="Show items" :options="sheetFilterOptions" :disabled="busy" @select="applySheetFilter" />
+									<button type="button" class="edge-button" :disabled="busy" @click="applySheetFilter()">Refresh Filter</button>
+								</div>
+							</div>
+							<p v-if="needsBaseline && draft.items.length">Save Draft to establish system quantities and start counting.</p>
+							<p v-else-if="draft.items.length">Enter physical quantities and press Enter to move to the next item. Leave uncounted quantities blank; enter 0 when no stock is found.</p>
+							<div v-if="pageItems.length" class="edge-data-table-card is-compact">
+								<div class="edge-data-table-scroll count-sheet-scroll">
+									<table ref="entryTable" class="edge-data-table count-entry-table" aria-label="Stock count sheet">
+										<thead><tr><th scope="col">Item</th><th scope="col">Stock unit</th><th scope="col">System quantity</th><th scope="col">Physical quantity</th><th scope="col">Difference</th><th scope="col">Status</th><th scope="col">Reason for difference</th><th v-if="canChangeSelection" scope="col">Actions</th></tr></thead>
+										<tbody><tr v-for="(item, index) in pageItems" :key="rowKey(item)">
+											<td data-label="Item"><strong>{{ item.item_name || item.item_code }}</strong><small class="count-code">{{ item.item_code }}</small><small v-if="item.counted_by" class="count-code">Recorded by {{ item.counted_by }} · {{ item.counted_on }}</small></td>
+											<td data-label="Stock unit">{{ item.stock_uom }}</td>
+											<td data-label="System quantity">{{ needsBaseline ? "—" : quantity(item.system_qty) }}</td>
+											<td data-label="Physical quantity"><EdgeInput :modelValue="Number(item.counted) ? item.physical_qty : ''" :aria-label="'Physical quantity: ' + item.item_code" :data-count-index="index" type="number" :min="0" step="any" inputmode="decimal" :disabled="busy || needsBaseline" @update:modelValue="value => updatePhysical(item, value)" @keydown.enter.prevent="nextQuantity(index)" /></td>
+											<td data-label="Difference">{{ difference(item) == null ? "—" : quantity(difference(item)) }}</td>
+											<td data-label="Status"><EdgeStatusBadge :label="itemStatus(item)" :status="itemStatus(item)" /></td>
+											<td data-label="Reason for difference"><EdgeTextarea v-model="item.reason" :aria-label="'Reason for difference: ' + item.item_code" :rows="1" :disabled="busy || needsBaseline" /></td>
+											<td v-if="canChangeSelection" data-label="Actions"><button type="button" class="edge-button edge-button--compact" :disabled="busy" :aria-label="'Remove ' + item.item_code" @click="removeItem(draft.items.indexOf(item))">Remove</button></td>
+										</tr></tbody>
+									</table>
+								</div>
+							</div>
+							<EdgeEmptyState v-else :title="draft.items.length ? 'No matching items' : 'No items selected'" :description="draft.items.length ? 'Change or refresh the filter to find more items.' : 'Add stock items or load the warehouse items to prepare the count sheet.'" />
+							<div v-if="filteredItems.length" class="count-actions"><span>{{ (sheetPage - 1) * sheetPageSize + 1 }}–{{ Math.min(sheetPage * sheetPageSize, filteredItems.length) }} of {{ filteredItems.length }} items</span>
+								<div class="count-buttons"><button type="button" class="edge-button" :disabled="busy || sheetPage <= 1" @click="sheetPage--">Previous items</button><button type="button" class="edge-button" :disabled="busy || sheetPage >= sheetPages" @click="sheetPage++">Next items</button></div></div>
+						</div>
 						<div v-else class="count-items">
 							<article v-for="(item, index) in draft.items" :key="rowKey(item)" class="count-item">
 								<div class="count-actions"><strong>{{ item.item_name || item.item_code }}</strong><button v-if="canChangeSelection" type="button" class="edge-button" :disabled="busy" @click="removeItem(index)">Remove</button></div>
@@ -127,7 +164,7 @@
 
 <script>
 const API = "retailedge.stock_count_workspace.";
-const COMPONENTS = ["EdgeAppShell", "EdgeDocumentForm", "EdgeDataTable", "EdgeLinkField", "EdgeCheckbox", "EdgeInput", "EdgeTextarea", "EdgeStatusBadge", "EdgeLoadingState", "EdgeErrorState", "EdgeEmptyState"];
+const COMPONENTS = ["EdgeAppShell", "EdgeDocumentForm", "EdgeDataTable", "EdgeLinkField", "EdgeDropdown", "EdgeCheckbox", "EdgeInput", "EdgeTextarea", "EdgeStatusBadge", "EdgeLoadingState", "EdgeErrorState", "EdgeEmptyState"];
 const clone = (value) => JSON.parse(JSON.stringify(value));
 function call(method, args = {}) {
 	return new Promise((resolve, reject) => frappe.call({method, args, callback: response => resolve(response.message), error: reject}));
@@ -152,6 +189,7 @@ export default {
 	data() {
 		return {context: {}, userName: "", menuItems: [], canUseNativeDesk: false, filters: {},
 			register: {rows: [], page: 1}, basis:"Item", draft: null, saved: "", needsBaseline: false, selectedItem: "", recountReason: "",
+			loadGroup: "", findItemKey: "", sheetFilter: "All", sheetFilterKeys: [], sheetPage: 1, sheetPageSize: 50,
 			initializing: true, startupError: "", busy: false, error: "", sequence: 0};
 	},
 	computed: {
@@ -178,6 +216,14 @@ export default {
 			shortage_qty: this.unitDifferences(row.quantity_differences, "shortage_qty"),
 			excess_qty: this.unitDifferences(row.quantity_differences, "excess_qty"),
 			shortage: this.money(row.shortage_value,row.currency),excess: this.money(row.excess_value,row.currency),net_value: this.money(row.net_variance_value,row.currency)})); },
+		liveCounted() { return (this.draft?.items || []).filter(row => Number(row.counted) && row.physical_qty !== "" && row.physical_qty != null).length; },
+		liveDifferences() { return (this.draft?.items || []).filter(row => this.difference(row) != null && this.difference(row) !== 0).length; },
+		sheetFilterOptions() { return ["All", "Pending", "Counted", "Differences"].map(value => ({value, label:value})); },
+		sheetOptions() { return (this.draft?.items || []).map(row => ({value:this.rowKey(row), label:row.item_name || row.item_code, description:row.item_code})); },
+		filteredItems() { const rows = this.draft?.items || []; if (this.sheetFilter === "All") return rows;
+			const keys = new Set(this.sheetFilterKeys); return rows.filter(row => keys.has(this.rowKey(row))); },
+		sheetPages() { return Math.max(1, Math.ceil(this.filteredItems.length / this.sheetPageSize)); },
+		pageItems() { const start = (this.sheetPage - 1) * this.sheetPageSize; return this.filteredItems.slice(start, start + this.sheetPageSize); },
 		itemColumns() { return [field("item_name","Item"),...(this.isTracked ? [field("batch_no","Batch")] : []),...(this.isSerial ? [field("serial_no","Serial Number")] : []),field("stock_uom","Stock Unit"),field("system_qty","System Quantity"),field("physical_qty","Physical Quantity"),field("variance_qty","Quantity Difference"),field("reason","Reason"),field("counted_by","Counted By"),field("counted_on","Counted On")]; },
 		displayItems() { return (this.draft?.items || []).map(row => ({...row, name: this.rowKey(row), system_qty: this.quantity(row.system_qty),
 			physical_qty: Number(row.counted) ? this.quantity(row.physical_qty) : "—", variance_qty: Number(row.counted) ? this.quantity(row.variance_qty) : "—"})); },
@@ -226,6 +272,46 @@ export default {
 		filterSearch(field, txt, values) { return this.options(field.fieldname,txt,values,true); },
 		formSearch(field, txt, values) { return this.options(field.fieldname,txt,values,false); },
 		itemSearch(txt) { return this.options("item",txt,this.draft,false); },
+		groupSearch(txt) { return this.options("item_group",txt,this.draft,false); },
+		async loadWarehouseItems() {
+			if(this.isTracked || !this.canChangeSelection || this.busy || !this.draft.warehouse || !this.draft.as_at_date)return;
+			this.busy=true;this.error="";
+			const {company,branch,warehouse,as_at_date,name}=this.draft;
+			try {
+				const rows=await call(API+"get_warehouse_items",{company,branch,warehouse,as_at_date,name:name||"",item_group:this.loadGroup||""});
+				const existing=new Set(this.draft.items.map(row=>row.item_code));let added=0;
+				for(const row of rows || [])if(!existing.has(row.item_code)){
+					this.draft.items.push({...row,counted:0,physical_qty:0,reason:""});existing.add(row.item_code);added++;
+				}
+				if(added){this.needsBaseline=true;this.sheetFilter="All";this.sheetPage=1;}
+				else this.error="No additional eligible items found for this warehouse and item group.";
+			} catch(error){this.error=this.message(error,"Unable to load warehouse items.");}
+			finally{this.busy=false;}
+		},
+		difference(row) { if(this.needsBaseline || !Number(row.counted) || row.physical_qty === "" || row.physical_qty == null)return null;
+			const difference=Number(row.physical_qty)-Number(row.system_qty);return Number.isFinite(difference) ? Number(difference.toFixed(9)) : null; },
+		itemStatus(row) { const value=this.difference(row);return value==null ? "Not counted" : value<0 ? "Shortage" : value>0 ? "Excess" : "Balanced"; },
+		updatePhysical(row,value) {
+			if(!this.canEdit || this.busy || this.needsBaseline || this.isTracked)return;
+			if(value === "" || value == null){row.counted=0;row.physical_qty=0;return;}
+			row.counted=1;row.physical_qty=value;
+		},
+		applySheetFilter() {
+			const rows=this.draft?.items || [];
+			this.sheetFilterKeys=rows.filter(row=>this.sheetFilter==="Pending" ? !Number(row.counted) : this.sheetFilter==="Counted" ? !!Number(row.counted) : this.sheetFilter==="Differences" ? this.difference(row)!=null && this.difference(row)!==0 : true).map(row=>this.rowKey(row));
+			this.sheetPage=1;
+		},
+		focusQuantity(index) { this.$nextTick(()=>{const input=this.$refs.entryTable?.querySelector('input[data-count-index="'+index+'"]');if(input){input.scrollIntoView({block:"nearest"});if(!input.disabled)input.focus();}}); },
+		nextQuantity(index) {
+			if(this.busy || this.needsBaseline)return;
+			if(index+1<this.pageItems.length)this.focusQuantity(index+1);
+			else if(this.sheetPage<this.sheetPages){this.sheetPage++;this.focusQuantity(0);}
+		},
+		findItem(option) {
+			this.sheetFilter="All";const index=this.draft.items.findIndex(row=>this.rowKey(row)===option.value);
+			if(index>=0){this.sheetPage=Math.floor(index/this.sheetPageSize)+1;this.focusQuantity(index%this.sheetPageSize);}
+		},
+
 		updateFilters(next) { if(next.company!==this.filters.company){next.branch="";next.warehouse="";} else if(next.branch!==this.filters.branch)next.warehouse="";this.filters=next; },
 		updateHeader(next) {
 			if(!this.canEdit || this.busy)return;
@@ -233,10 +319,10 @@ export default {
 			if(changed && (this.hasCounts || this.draft.is_recount || (this.isTracked && this.draft.name)))return;
 			if(next.company!==this.draft.company){next.branch="";next.warehouse="";}
 			else if(next.branch!==this.draft.branch)next.warehouse="";
-			if(changed){this.needsBaseline=true;next.valuation=null;}
+			if(changed){this.needsBaseline=true;next.valuation=null;this.loadGroup="";}
 			this.draft=next;
 		},
-		installDraft(doc) { this.draft=clone(doc);this.saved=JSON.stringify(editableData(this.draft));this.needsBaseline=!doc.name;this.selectedItem="";this.recountReason=""; },
+		installDraft(doc) { this.draft=clone(doc);this.saved=JSON.stringify(editableData(this.draft));this.needsBaseline=!doc.name;this.selectedItem="";this.recountReason="";this.loadGroup="";this.findItemKey="";this.sheetFilter="All";this.sheetFilterKeys=[];this.sheetPage=1; },
 		switchBasis(basis) {
 			if(this.busy || this.draft || !["Item","Batch","Serial"].includes(basis) || (basis==="Batch"&&!this.context.can_view_batch) || (basis==="Serial"&&!this.context.can_view_serial))return;
 			this.basis=basis;this.filters={...this.filters,count_status:"",reference:""};
@@ -248,16 +334,20 @@ export default {
 			try {this.installDraft(await call(API+(this.isSerial?"get_serial_count":this.isBatch?"get_batch_count":"get_count"),{name}));} catch(error){this.error=this.message(error,"Unable to open the count.");}
 			finally{this.busy=false;}
 		},
-		addItem(option) {if(!this.canChangeSelection || this.busy)return;const code=option.value;if(code && !this.draft.items.some(row=>row.item_code===code)){this.draft.items.push({item_code:code,item_name:option.label,stock_uom:option.description,counted:0,physical_qty:0,reason:""});this.needsBaseline=true;}this.selectedItem="";},
-		removeItem(index) {if(!this.canChangeSelection || this.busy)return;this.draft.items.splice(index,1);this.needsBaseline=true;},
+		addItem(option) {if(!this.canChangeSelection || this.busy)return;const code=option.value;if(code && !this.draft.items.some(row=>row.item_code===code)){this.draft.items.push({item_code:code,item_name:option.label,stock_uom:option.description,counted:0,physical_qty:0,reason:""});this.needsBaseline=true;this.sheetFilter="All";this.sheetPage=this.sheetPages;}this.selectedItem="";},
+		removeItem(index) {if(!this.canChangeSelection || this.busy)return;this.draft.items.splice(index,1);this.needsBaseline=true;this.sheetPage=Math.min(this.sheetPage,this.sheetPages);},
 		setCounted(row,value){if(!value && this.isTracked && this.wasCounted(row))return;row.counted=value?1:0;if(!value)row.physical_qty=0;else row.physical_qty="";},
 		setPresence(row,qty){if(!this.canEdit || this.busy || this.needsBaseline || ![0,1].includes(qty))return;row.counted=1;row.physical_qty=qty;},
 		clearCounts(){if(!window.confirm("Clear unsaved physical quantities? Saved counts must be replaced using Start Recount."))return;for(const row of this.draft.items){row.counted=0;row.physical_qty=0;row.reason="";}this.needsBaseline=true;},
 		async save() {
 			if(!this.canEdit || this.busy)return;
-			if(this.draft.items.some(row=>Number(row.counted)&&(row.physical_qty===""||row.physical_qty==null))){this.error=this.isSerial?"Mark every counted serial as present or missing.":this.isBatch?"Enter a physical quantity for every counted batch.":"Enter a physical quantity for every counted item.";return;}
+			if(this.draft.items.some(row=>Number(row.counted)&&(row.physical_qty===""||row.physical_qty==null||!Number.isFinite(Number(row.physical_qty))||Number(row.physical_qty)<0))){this.error=this.isSerial?"Mark every counted serial as present or missing.":this.isBatch?"Enter a physical quantity for every counted batch.":"Enter a physical quantity for every counted item.";return;}
 			this.busy=true;this.error="";
-			try{this.installDraft(await call(API+(this.isSerial?"save_serial_count":this.isBatch?"save_batch_count":"save_count"),{values:editableData(this.draft),name:this.draft.name||"",modified:this.draft.modified||""}));}
+			const currentPage=this.sheetPage,currentFilter=this.sheetFilter;
+			try {
+				this.installDraft(await call(API+(this.isSerial?"save_serial_count":this.isBatch?"save_batch_count":"save_count"),{values:editableData(this.draft),name:this.draft.name||"",modified:this.draft.modified||""}));
+				if(!this.isTracked){this.sheetFilter=currentFilter;this.applySheetFilter();this.sheetPage=Math.min(currentPage,this.sheetPages);}
+			}
 			catch(error){this.error=this.message(error,"Unable to save the count.");}finally{this.busy=false;}
 		},
 		async action(method, args = {}) { if(this.busy || this.dirty)return;this.busy=true;this.error="";
@@ -289,6 +379,13 @@ export default {
 .count-buttons { justify-content:flex-start; }
 .count-items { display:grid;gap:12px; }
 .count-item-grid { display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;align-items:center; }
+.count-sheet { display:grid;gap:12px; }
+.count-sheet-scroll { overflow-x:auto; }
+.count-entry-table { min-width:920px; }
+.count-entry-table th,.count-entry-table td { vertical-align:middle; }
+.count-entry-table td:nth-child(4) { min-width:120px; }
+.count-entry-table td:nth-child(7) { min-width:180px; }
+.count-code { display:block; }
 .count-error { color:var(--edge-danger); }
 small { color:var(--edge-text-muted); }
 h2,h3,p { margin:0; }
