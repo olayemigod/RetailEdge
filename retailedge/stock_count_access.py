@@ -13,6 +13,7 @@ from retailedge.branch_profile import get_enabled_branch_profiles
 from retailedge.cost_visibility import should_hide_cost_price
 from retailedge.operating_context import get_operational_branch_scope
 from retailedge.reporting_batches import iter_named_rows
+from retailedge.stock_count_versions import has_safe_count_history, safe_count_history_condition
 from retailedge.retailedge.report.retailedge_stock_movement_history.retailedge_stock_movement_history import (
 	get_branch_warehouses,
 )
@@ -187,6 +188,8 @@ def has_permission(doc, ptype=None, user=None, debug=False):
 		return False
 	if doc.warehouse not in _scope_locations(doc.company, user).get(doc.branch, set()):
 		return False
+	if ptype != "create" and not has_safe_count_history(doc.get("name")):
+		return False
 	if ptype in {"write", "submit"}:
 		from retailedge.stock_count_recount import get_recount
 
@@ -219,6 +222,7 @@ def get_permission_query_conditions(user=None, doctype=None):
 		return "1=0"
 	scope = "(" + " OR ".join(clauses) + ")"
 	ordinary = f"({table}.`count_basis` IS NULL OR {table}.`count_basis` IN ('', 'Item'))"
+	ordinary += f" AND {safe_count_history_condition()}"
 	if not can_view_valuation(user):
 		ordinary += f" AND {table}.`quantity_only` = 1"
 	from retailedge.stock_count_batch_access import can_read_batch_counts, readable_batch_names

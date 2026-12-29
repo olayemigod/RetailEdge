@@ -11,7 +11,7 @@ from frappe.permissions import get_user_permissions
 from frappe.utils import cint
 
 from retailedge.stock_count_access import COUNT, COUNT_ITEM, can_access, can_view_valuation
-from retailedge.stock_count_versions import _PRIVATE_FIELDS
+from retailedge.stock_count_versions import safe_count_history_condition
 
 # Until link-restricted identity and historical voucher parity is qualified,
 # accept only the existing operational location restrictions.
@@ -203,10 +203,6 @@ def readable_batch_names(user, scope_condition):
 	table = f"`tab{COUNT}`"
 	# Native Desk history reads Version.data without field-level filtering.
 	# Conservatively exclude legacy or malformed history instead of rewriting it.
-	unsafe_history = " OR ".join(
-		"LOCATE(" + frappe.db.escape('"' + field + '"') + ", audit.`data`) > 0"
-		for field in sorted(_PRIVATE_FIELDS)
-	)
 	rows = frappe.db.sql(
 		f"""
 		SELECT DISTINCT {table}.`name` AS count_name,
@@ -217,11 +213,7 @@ def readable_batch_names(user, scope_condition):
 		LEFT JOIN `tabBatch` batch ON batch.`name` = child.`batch_no`
 		WHERE ({scope_condition}) AND {table}.`count_basis` = 'Batch'
 			AND {table}.`quantity_only` = 1 AND {table}.`docstatus` IN (0, 1)
-			AND NOT EXISTS (
-				SELECT 1 FROM `tabVersion` audit
-				WHERE audit.`ref_doctype` = %(count)s AND audit.`docname` = {table}.`name`
-					AND (COALESCE(JSON_VALID(audit.`data`), 0) = 0 OR {unsafe_history})
-			)
+			AND {safe_count_history_condition()}
 		""",
 		{"count": COUNT}, as_dict=True,
 	)

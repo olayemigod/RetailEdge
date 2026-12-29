@@ -123,6 +123,57 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 			lookup["count_status"] = excluded
 			self.assertEqual(workspace.get_register(lookup)["rows"], [])
 
+	def test_ordinary_count_legacy_audit_is_excluded_from_native_and_workspace_access(self):
+		from frappe.client import get as native_get
+
+		with patch("retailedge.guided_entry_context.get_operating_context", return_value={"company": COMPANY}):
+			values = {"doctype": COUNT, "company": COMPANY, "branch": self.branch,
+				"warehouse": self.warehouse, "as_at_date": nowdate(),
+				"items": [{"item_code": self.item, "counted": 1, "physical_qty": 4, "reason": "Shortage"}]}
+			unsafe = frappe.get_doc(values).insert()
+			clean = frappe.get_doc(values).insert()
+			audit = frappe.get_doc({"doctype": "Version", "ref_doctype": COUNT, "docname": unsafe.name,
+				"data": '{"changed":[["notes","before","after"]]}'}).insert()
+			# Reproduce old audit rows only in the disposable integration fixture.
+			for payload in (
+				'{"changed":[["ledger_fingerprint","old-private","new-private"]]}',
+				'{"changed":[["net_variance_value",1,2]]}',
+				'{invalid json',
+			):
+				with self.subTest(payload=payload):
+					frappe.db.set_value("Version", audit.name, "data", payload)
+					frappe.set_user(self.reviewer)
+					try:
+						for hidden in (False, True):
+							with patch("retailedge.stock_count_access.should_hide_cost_price", return_value=hidden):
+								self.assertTrue(frappe.has_permission(COUNT, "read", doc=clean.name, ignore_share_permissions=True))
+								for action in ("read", "write", "submit"):
+									self.assertFalse(frappe.has_permission(COUNT, action, doc=unsafe.name, ignore_share_permissions=True))
+								self.assertEqual(frappe.get_list(COUNT, filters={"name": ["in", [unsafe.name, clean.name]]},
+									pluck="name"), [clean.name])
+								self.assertEqual(workspace.get_register({"reference": unsafe.name})["rows"], [])
+								self.assertEqual([row["name"] for row in workspace.get_register({"reference": clean.name})["rows"]], [clean.name])
+								for operation in (
+									lambda: native_get(COUNT, unsafe.name),
+									lambda: workspace.get_count(unsafe.name),
+									lambda: workspace.save_count(values, unsafe.name, str(unsafe.modified)),
+									lambda: frappe.get_doc(COUNT, unsafe.name).submit(),
+								):
+									with self.assertRaises(frappe.PermissionError):
+										operation()
+					finally:
+						frappe.set_user("Administrator")
+					self.assertEqual(frappe.db.get_value("Version", audit.name, "data"), payload)
+					self.assertTrue(frappe.has_permission(COUNT, "read", doc=unsafe.name, ignore_share_permissions=True))
+					self.assertEqual(frappe.db.get_value(COUNT, unsafe.name, "docstatus"), 0)
+			frappe.db.set_value("Version", audit.name, "data", '{"changed":[["notes","before","after"]]}')
+			frappe.set_user(self.reviewer)
+			try:
+				self.assertTrue(frappe.has_permission(COUNT, "read", doc=unsafe.name, ignore_share_permissions=True))
+				self.assertEqual(workspace.get_count(unsafe.name)["name"], unsafe.name)
+			finally:
+				frappe.set_user("Administrator")
+
 	def test_native_count_version_retains_business_changes_without_private_fingerprints(self):
 		from frappe.desk.form.load import get_versions
 		from frappe.model import get_permitted_fields

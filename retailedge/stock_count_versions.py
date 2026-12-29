@@ -22,6 +22,41 @@ _PRIVATE_FIELDS = frozenset({
 })
 
 
+def unsafe_count_version_condition():
+	"""Shared SQL predicate for native parent history (fixed audit alias).
+
+	Native Desk returns raw Version.data. Fail closed for older private
+	fields or malformed JSON without modifying the historical audit rows.
+	"""
+	private = " OR ".join(
+		"LOCATE(" + frappe.db.escape('"' + field + '"') + ", audit.`data`) > 0"
+		for field in sorted(_PRIVATE_FIELDS)
+	)
+	return f"(COALESCE(JSON_VALID(audit.`data`), 0) = 0 OR {private})"
+
+
+def safe_count_history_condition():
+	"""Same historical audit boundary for every Stock Count register."""
+	return f"""NOT EXISTS (
+		SELECT 1 FROM `tabVersion` audit
+		WHERE audit.`ref_doctype` = 'RetailEdge Stock Count'
+			AND audit.`docname` = `tabRetailEdge Stock Count`.`name`
+			AND {unsafe_count_version_condition()}
+	)"""
+
+
+def has_safe_count_history(name):
+	if not name:
+		return True
+	return not frappe.db.sql(
+		f"""SELECT 1 FROM `tabVersion` audit
+		WHERE audit.`ref_doctype` = 'RetailEdge Stock Count'
+			AND audit.`docname` = %s AND {unsafe_count_version_condition()}
+		LIMIT 1""",
+		(name,),
+	)
+
+
 def _business_changes(changes):
 	return [change for change in changes if change[0] not in _PRIVATE_FIELDS]
 

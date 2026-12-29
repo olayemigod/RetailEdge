@@ -11,7 +11,7 @@ from frappe.utils import cint
 from retailedge.stock_count_access import COUNT, COUNT_ITEM, SERIAL_BASIS, can_access, can_view_valuation, count_basis
 from retailedge.stock_count_batch_access import _has_items_table_access
 from retailedge.stock_count_serial_baseline import has_serial_scope_permissions
-from retailedge.stock_count_versions import _PRIVATE_FIELDS
+from retailedge.stock_count_versions import safe_count_history_condition
 
 
 def serial_capture_enabled():
@@ -161,10 +161,6 @@ def readable_serial_names(user, scope_condition):
 	the native master item/company and the historical row's Batch master.
 	"""
 	table = f"`tab{COUNT}`"
-	unsafe = " OR ".join(
-		"LOCATE(" + frappe.db.escape('"' + field + '"') + ", audit.`data`) > 0"
-		for field in sorted(_PRIVATE_FIELDS)
-	)
 	rows = frappe.db.sql(
 		f"""
 		SELECT DISTINCT {table}.`name` AS count_name, {table}.`company`,
@@ -178,11 +174,7 @@ def readable_serial_names(user, scope_condition):
 		LEFT JOIN `tabBatch` batch ON batch.`name` = child.`batch_no`
 		WHERE ({scope_condition}) AND {table}.`count_basis` = 'Serial'
 			AND {table}.`quantity_only` = 1 AND {table}.`docstatus` IN (0, 1)
-			AND NOT EXISTS (
-				SELECT 1 FROM `tabVersion` audit
-				WHERE audit.`ref_doctype` = %(count)s AND audit.`docname` = {table}.`name`
-					AND (COALESCE(JSON_VALID(audit.`data`), 0) = 0 OR {unsafe})
-			)
+			AND {safe_count_history_condition()}
 		""", {"count": COUNT}, as_dict=True,
 	)
 	allowed, denied = set(), set()

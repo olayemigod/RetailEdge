@@ -28,6 +28,21 @@ class TestStockCountVersionBoundary(unittest.TestCase):
 		self.assertEqual(actual["row_changed"], [["items", 1, "row", [["physical_qty", 1, 2]]]])
 		self.assertEqual(actual["updater_reference"], "Native test")
 
+	def test_common_unsafe_history_predicate_and_exact_name_binding(self):
+		condition = versions.safe_count_history_condition()
+		for token in ("NOT EXISTS", "JSON_VALID", "ledger_fingerprint", "evidence_sha256",
+			"valuation_rate", "net_variance_value", "`tabRetailEdge Stock Count`.`name`"):
+			self.assertIn(token, condition)
+		with patch.object(frappe.db, "sql", return_value=[]) as query:
+			self.assertTrue(versions.has_safe_count_history("COUNT-1"))
+			self.assertEqual(query.call_args.args[1], ("COUNT-1",))
+			self.assertIn(versions.unsafe_count_version_condition(), query.call_args.args[0])
+			query.return_value = [(1,)]
+			self.assertFalse(versions.has_safe_count_history("COUNT-1"))
+			query.reset_mock()
+			self.assertTrue(versions.has_safe_count_history(None))
+			query.assert_not_called()
+
 	def test_unrelated_versions_are_not_changed(self):
 		doc = frappe._dict(ref_doctype="Item", data='{"changed":[["valuation_rate",1,2]]}')
 		original = doc.data
