@@ -199,14 +199,24 @@ def run():
 			code = f"COUNT-LARGE-{suffix}-{index:03d}"
 			codes.append(frappe.get_doc({"doctype": "Item", "item_code": code, "item_name": code,
 				"item_group": ITEM_GROUP, "stock_uom": "Nos", "is_stock_item": 1}).insert().name)
-		receipt = make_stock_entry(item_code=codes[0], to_warehouse=warehouse, qty=5, rate=100,
-			company=COMPANY, do_not_save=True)
-		for code in codes[1:]:
+		# Native make_stock_entry unconditionally reloads the document, even
+		# with do_not_save=True. Build the complete receipt using its native
+		# document interface instead of reloading an unrelated/unsaved entry.
+		company = frappe.get_doc("Company", COMPANY)
+		receipt = frappe.get_doc({
+			"doctype": "Stock Entry", "company": COMPANY,
+			"purpose": "Material Receipt", "posting_date": nowdate(), "is_opening": "No",
+		})
+		receipt.set_stock_entry_type()
+		for code in codes:
 			receipt.append("items", {"item_code": code, "t_warehouse": warehouse, "qty": 5,
 				"basic_rate": 100, "conversion_factor": 1, "transfer_qty": 5,
-				"cost_center": receipt.items[0].cost_center, "expense_account": receipt.items[0].expense_account})
+				"cost_center": company.cost_center, "expense_account": company.stock_adjustment_account})
 		receipt.insert()
+		_check(len(receipt.items) == ROWS and {row.item_code for row in receipt.items} == set(codes),
+			"Native receipt did not preserve the exact 101-item fixture")
 		receipt.submit()
+		_check(receipt.docstatus == 1, "Native fixture receipt was not submitted")
 		frappe.db.commit()
 		_assert_balances(codes, warehouse, 5)
 		count_name, draft_name = _new_count(codes, branch, warehouse, reviewer)
