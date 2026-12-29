@@ -123,6 +123,74 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 			lookup["count_status"] = excluded
 			self.assertEqual(workspace.get_register(lookup)["rows"], [])
 
+	def test_http_write_responses_require_governed_count_entry_points(self):
+		from frappe.client import insert as native_insert, save as native_save, set_value
+		from retailedge.stock_count_write_guard import require_safe_item_count_write, savedocs
+
+		values = {
+			"company": COMPANY, "branch": self.branch, "warehouse": self.warehouse,
+			"as_at_date": nowdate(), "items": [{"item_code": self.item, "counted": 1, "physical_qty": 5}],
+		}
+		with patch("retailedge.guided_entry_context.get_operating_context", return_value={"company": COMPANY}), patch(
+			"retailedge.stock_count_write_guard._http_request_active", return_value=True,
+		):
+			frappe.set_user(self.reviewer)
+			with self.assertRaises(frappe.PermissionError):
+				native_insert({"doctype": COUNT, **values})
+			sheet = workspace.save_count(values)
+			self.assertTrue(sheet["can_edit"])
+			self.assertNotIn("ledger_fingerprint", sheet)
+			self.assertNotIn("evidence_sha256", sheet)
+			self.assertTrue(frappe.db.get_value(COUNT, sheet["name"], "ledger_fingerprint"))
+			doc = frappe.get_doc(COUNT, sheet["name"])
+			doc.notes = "Unauthorized generic response"
+			with self.assertRaises(frappe.PermissionError):
+				native_save(doc.as_dict())
+			with self.assertRaises(frappe.PermissionError):
+				set_value(COUNT, sheet["name"], "notes", "Unauthorized generic update")
+			self.assertNotEqual(frappe.db.get_value(COUNT, sheet["name"], "notes"), doc.notes)
+			values["notes"] = "Governed quantity update"
+			saved = workspace.save_count(values, name=sheet["name"], modified=str(sheet["modified"]))
+			self.assertEqual(saved["notes"], values["notes"])
+			self.assertNotIn("ledger_fingerprint", saved)
+			# The native Desk wrapper delegates to the framework's masked
+			# savedocs response, and the permission marker is never retained.
+			with patch("frappe.desk.form.save.savedocs", side_effect=lambda *args: require_safe_item_count_write()) as native:
+				savedocs("{}", "Save")
+				native.assert_called_once_with("{}", "Save")
+			with self.assertRaises(frappe.PermissionError):
+				require_safe_item_count_write()
+			frappe.set_user(self.batch_reviewer)
+			approved = workspace.approve_count(saved["name"], str(saved["modified"]))
+			self.assertEqual(approved["docstatus"], 1)
+			self.assertEqual(approved["count_status"], "Balanced")
+			self.assertNotIn("ledger_fingerprint", approved)
+
+	def test_legacy_count_shares_preflight_detects_existing_records_without_mutating(self):
+		from retailedge.stock_count_access import check_legacy_count_shares
+
+		with patch("retailedge.guided_entry_context.get_operating_context", return_value={"company": COMPANY}):
+			sheet = workspace.save_count({
+				"company": COMPANY, "branch": self.branch, "warehouse": self.warehouse,
+				"as_at_date": nowdate(), "items": [{"item_code": self.item, "counted": 0, "physical_qty": 0}],
+			})
+		before = check_legacy_count_shares()
+		# Simulate a legacy share created before the current validation hook.
+		# No new share is permitted through the supported native API.
+		share = frappe.get_doc({
+			"doctype": "DocShare", "name": f"legacy-count-qa-{uuid4().hex}",
+			"share_doctype": COUNT, "share_name": sheet["name"], "user": self.reviewer, "read": 1,
+		})
+		share.db_insert()
+		try:
+			result = check_legacy_count_shares()
+			self.assertEqual(result["status"], "blocked")
+			self.assertEqual(result["count"], before["count"] + 1)
+			self.assertTrue(frappe.db.exists("DocShare", share.name))
+		finally:
+			frappe.db.delete("DocShare", {"name": share.name})
+		self.assertEqual(check_legacy_count_shares(), before)
+
 	def test_ordinary_count_legacy_audit_is_excluded_from_native_and_workspace_access(self):
 		from frappe.client import get as native_get
 

@@ -14,6 +14,7 @@ from retailedge.guided_entry_context import (
 	resolve_guided_company,
 )
 from retailedge.operating_context import get_operating_context
+from retailedge.stock_count_write_guard import safe_count_write
 from retailedge.stock_count_access import BATCH_BASIS, COUNT, COUNT_VALUATION, ITEM_BASIS, SERIAL_BASIS, _scope_locations, can_access, can_view_valuation, count_basis, is_item_count
 from retailedge.stock_count_batch_access import (
 	batch_capture_context, batch_review_context, can_capture_batch_counts, can_edit_batch_count,
@@ -427,6 +428,7 @@ def get_count(name: str):
 
 
 @frappe.whitelist(methods=["POST"])
+@safe_count_write()
 def save_count(values, name: str = "", modified: str = ""):
 	_require_access()
 	values = _object(values)
@@ -602,6 +604,7 @@ def preview_batch_valuation(name: str):
 
 
 @frappe.whitelist(methods=["POST"])
+@safe_count_write()
 def approve_count(name: str, modified: str):
 	doc = _load(name, lock=True)
 	_assert_revision(doc, modified)
@@ -634,6 +637,7 @@ def preview_valuation(name: str):
 
 
 @frappe.whitelist(methods=["POST"])
+@safe_count_write()
 def attach_evidence(name: str, modified: str, file_url: str):
 	doc = _load(name, lock=True)
 	_assert_revision(doc, modified)
@@ -653,6 +657,7 @@ def attach_evidence(name: str, modified: str, file_url: str):
 
 
 @frappe.whitelist(methods=["POST"])
+@safe_count_write()
 def start_recount(name: str, modified: str, reason: str):
 	doc = _load(name, lock=True)
 	_assert_revision(doc, modified)

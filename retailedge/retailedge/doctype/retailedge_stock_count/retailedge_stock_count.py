@@ -16,6 +16,7 @@ from retailedge.stock_count_movement_guard import assert_unchanged, read_ledger_
 from retailedge.stock_count_review import approve_saved_count
 from retailedge.stock_count_recount import assert_not_superseded, get_recount, validate_replacement_scope
 from retailedge.stock_count_valuation import COUNT_VALUATION, calculate_valuation, persist_approved_valuation
+from retailedge.stock_count_write_guard import require_safe_item_count_write
 
 
 class RetailEdgeStockCount(Document):
@@ -32,6 +33,8 @@ class RetailEdgeStockCount(Document):
 				("Recounted" if closure.replacement_count else "Abandoned") if closure else "")
 
 	def validate(self):
+		if count_basis(self) == ITEM_BASIS:
+			require_safe_item_count_write()
 		previous = self.get_doc_before_save()
 		if previous:
 			assert_not_superseded(previous.get("name"), lock=True)

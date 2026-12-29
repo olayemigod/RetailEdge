@@ -248,17 +248,48 @@ def get_child_permission_query_conditions(user=None, doctype=None):
 	return "" if (user or frappe.session.user) == "Administrator" else "1=0"
 
 
-def reject_count_share(doc, method=None):
-	if doc.get("share_doctype") == "Version" and doc.get("share_name"):
+_COUNT_SHARE_TYPES = frozenset({COUNT, COUNT_ITEM, COUNT_VALUATION, "RetailEdge Stock Count Handoff", "RetailEdge Stock Count Recount"})
+
+
+def _protected_share_kind(doc):
+	doctype = doc.get("share_doctype")
+	name = doc.get("share_name")
+	if doctype in _COUNT_SHARE_TYPES:
+		return "count"
+	if doctype == "Version" and name:
 		from retailedge.stock_count_versions import COUNT_VERSION_TYPES
 
-		if frappe.db.get_value("Version", doc.share_name, "ref_doctype") in COUNT_VERSION_TYPES:
-			frappe.throw(_("Stock Count history cannot be shared separately from its Stock Count."))
-	if doc.get("share_doctype") == "File" and doc.get("share_name"):
+		if frappe.db.get_value("Version", name, "ref_doctype") in COUNT_VERSION_TYPES:
+			return "history"
+	if doctype == "File" and name:
 		from retailedge.stock_count_attachments import is_count_file
 
-		file = frappe.db.get_value("File", doc.share_name, ["attached_to_doctype", "file_url"], as_dict=True)
+		file = frappe.db.get_value("File", name, ["attached_to_doctype", "file_url"], as_dict=True)
 		if file and is_count_file(file):
-			frappe.throw(_("Count sheets cannot be shared separately from their Stock Count."))
-	if doc.get("share_doctype") in {COUNT, COUNT_ITEM, COUNT_VALUATION, "RetailEdge Stock Count Handoff", "RetailEdge Stock Count Recount"}:
+			return "file"
+	return None
+
+
+def reject_count_share(doc, method=None):
+	kind = _protected_share_kind(doc)
+	if kind == "history":
+		frappe.throw(_("Stock Count history cannot be shared separately from its Stock Count."))
+	if kind == "file":
+		frappe.throw(_("Count sheets cannot be shared separately from their Stock Count."))
+	if kind == "count":
 		frappe.throw(_("Stock Count access is governed by role and branch permissions; sharing is not available."))
+
+
+def check_legacy_count_shares():
+	"""Read-only deployment preflight; never delete historical share records."""
+	frappe.only_for("System Manager")
+	counts = {"count": 0, "history": 0, "file": 0}
+	for row in iter_named_rows(
+		lambda **kwargs: frappe.get_all("DocShare", **kwargs),
+		filters={"share_doctype": ["in", sorted(_COUNT_SHARE_TYPES | {"Version", "File"})]},
+		fields=["name", "share_doctype", "share_name"],
+	):
+		kind = _protected_share_kind(row)
+		if kind:
+			counts[kind] += 1
+	return {"status": "blocked" if any(counts.values()) else "clear", **counts}
