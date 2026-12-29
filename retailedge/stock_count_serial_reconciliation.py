@@ -5,7 +5,7 @@ Partial shortages use native legacy fields; a completely missing item uses the
 native reconcile-all outward bundle, with no incoming bundle. Both require
 verified individual historical costs. Retained serials must share one rate
 because the native inward row applies one rate. Combined serial/batch stock
-is supported only for complete depletion, with exact historical lot identity.
+uses native full-scope outward and exact retained-identity inward bundles.
 Posting and cancellation require a separate native transaction gate.
 """
 from __future__ import annotations
@@ -94,7 +94,7 @@ def serial_draft_targets(count, valuation):
 			continue
 		retained = sorted(row.serial_no for row in group if row.physical_qty == 1)
 		mixed = any(row.batch_no for row in group)
-		if mixed and (retained or not all(row.batch_no for row in group)):
+		if mixed and not all(row.batch_no for row in group):
 			return None
 		rates = [costs[identity(row)].get("valuation_rate") for row in group]
 		if any(not isinstance(rate, (int, float)) or isinstance(rate, bool)
@@ -131,8 +131,8 @@ def serial_draft_targets(count, valuation):
 			"serial_no": "\n".join(retained), "current_serials": sorted(row.serial_no for row in group),
 			# Native supports zeroing an entire tracked item only in bundle
 			# mode. The approved evidence covers every identity in this scope.
-			"use_serial_batch_fields": int(bool(retained)),
-			"reconcile_all_serial_batch": int(not retained),
+			"use_serial_batch_fields": int(bool(retained) and not mixed),
+			"reconcile_all_serial_batch": int(not retained or mixed),
 		})
 	if not targets or valuation.get("net_variance_value") is None or flt(total, precision) != flt(valuation["net_variance_value"], precision):
 		return None
@@ -156,14 +156,33 @@ def verify_current_serial_evidence(count, valuation):
 			frappe.throw(_("Serial valuation changed. Record a new count before reconciling."))
 
 
-def _assert_zero_draft_bundle(doc, row, source, *, locked):
-	"""Verify native-generated zero-target outward draft; never create a bundle.
+def create_retained_serial_bundle(doc, source):
+	"""Native draft only, with ordinary Bundle create permission and exact identities."""
+	if not source.get("serial_batches") or not source["qty"]:
+		return None
+	if not frappe.has_permission("Serial and Batch Bundle", "create", ignore_share_permissions=True):
+		frappe.throw(_("You do not have permission to prepare the retained serial stock."), frappe.PermissionError)
+	bundle = frappe.get_doc({
+		"doctype": "Serial and Batch Bundle", "company": doc.company,
+		"item_code": source["item_code"], "warehouse": source["warehouse"],
+		"posting_datetime": get_combine_datetime(doc.posting_date, doc.posting_time),
+		"voucher_type": doc.doctype, "type_of_transaction": "Inward",
+		"has_serial_no": 1, "has_batch_no": 1,
+		"entries": [{"serial_no": serial, "batch_no": source["serial_batches"][serial],
+			"qty": 1, "warehouse": source["warehouse"]}
+			for serial in get_serial_nos(source["serial_no"])],
+	})
+	bundle.insert()
+	return bundle.name
 
-	The native initial insert binds the parent voucher before its children
-	are saved again. Blank child voucher links are valid only while draft;
-	submitted movement verification requires exact links on every child.
-	"""
-	name = row.current_serial_and_batch_bundle
+
+def _assert_draft_bundle(doc, row, source, *, locked, inward=False):
+	"""Verify exact native draft movement scope, identities, rates and direction."""
+	name = row.serial_and_batch_bundle if inward else row.current_serial_and_batch_bundle
+	direction = "Inward" if inward else "Outward"
+	sign = 1 if inward else -1
+	expected_serials = get_serial_nos(source["serial_no"]) if inward else source["current_serials"]
+	expected_rate = source["valuation_rate"] if inward else source["current_valuation_rate"]
 	if not name:
 		frappe.throw(_("The reconciliation is missing the expected serial stock."))
 	if locked:
@@ -182,12 +201,12 @@ def _assert_zero_draft_bundle(doc, row, source, *, locked):
 	if (
 		bundle.name != name or cint(bundle.docstatus) != 0 or cint(bundle.is_cancelled)
 		or not cint(bundle.has_serial_no) or bool(cint(bundle.has_batch_no)) != bool(source.get("serial_batches"))
-		or bundle.type_of_transaction != "Outward" or bundle.total_qty != -source["system_qty"]
+		or bundle.type_of_transaction != direction or bundle.total_qty != sign * len(expected_serials)
 		or not bundle.posting_datetime or get_datetime(bundle.posting_datetime) != stamp
 		or any(bundle.get(field) != value for field, value in scope.items())
-		or bundle.avg_rate is None or flt(bundle.avg_rate, precision) != flt(source["current_valuation_rate"], precision)
+		or bundle.avg_rate is None or flt(bundle.avg_rate, precision) != flt(expected_rate, precision)
 	):
-		frappe.throw(_("The reconciliation must remove exactly the approved missing serials."))
+		frappe.throw(_("The reconciliation bundles must match the approved serial stock."))
 	serials = set()
 	for entry in entries:
 		if (
@@ -195,7 +214,7 @@ def _assert_zero_draft_bundle(doc, row, source, *, locked):
 			or cint(entry.docstatus) != 0 or cint(entry.is_cancelled)
 			or not entry.serial_no or entry.serial_no in serials
 			or (entry.batch_no or "") != source.get("serial_batches", {}).get(entry.serial_no, "")
-			or entry.qty != -1 or entry.type_of_transaction != "Outward"
+			or entry.qty != sign or entry.type_of_transaction != direction
 			or not entry.posting_datetime or get_datetime(entry.posting_datetime) != stamp
 			or any(entry.get(field) != scope[field] for field in ("item_code", "warehouse", "voucher_type"))
 			or any((locked or entry.get(field)) and entry.get(field) != scope[field]
@@ -204,10 +223,10 @@ def _assert_zero_draft_bundle(doc, row, source, *, locked):
 			or entry.incoming_rate is None
 			or flt(entry.incoming_rate, precision) != flt(source["serial_rates"][entry.serial_no], precision)
 		):
-			frappe.throw(_("The reconciliation must remove exactly the approved missing serials."))
+			frappe.throw(_("The reconciliation bundles must match the approved serial stock."))
 		serials.add(entry.serial_no)
-	if serials != set(source["current_serials"]):
-		frappe.throw(_("The reconciliation must remove exactly the approved missing serials."))
+	if serials != set(expected_serials):
+		frappe.throw(_("The reconciliation bundles must match the approved serial stock."))
 
 
 def assert_native_serial_payload(doc, count, expected, valuation, *, posted=False, locked=False):
@@ -225,6 +244,7 @@ def assert_native_serial_payload(doc, count, expected, valuation, *, posted=Fals
 		row = by_item[source["item_code"]]
 		precision = row.precision("valuation_rate")
 		zero = source["qty"] == 0
+		bundle_mode = bool(source["reconcile_all_serial_batch"])
 		if (
 			row.warehouse != source["warehouse"] or row.qty != source["qty"]
 			or row.current_qty != source["system_qty"]
@@ -238,17 +258,21 @@ def assert_native_serial_payload(doc, count, expected, valuation, *, posted=Fals
 			or (row.current_serial_no and sorted(get_serial_nos(row.current_serial_no)) != source["current_serials"])
 			or (zero and (row.serial_no or row.serial_and_batch_bundle or not row.current_serial_and_batch_bundle))
 			or (not zero and (
-				(posted and (not row.serial_and_batch_bundle or not row.current_serial_and_batch_bundle))
-				or (not posted and (
+				((posted or bundle_mode) and (not row.serial_and_batch_bundle or not row.current_serial_and_batch_bundle))
+				or (not posted and not bundle_mode and (
 					sorted(get_serial_nos(row.serial_no)) != get_serial_nos(source["serial_no"])
 					or sorted(get_serial_nos(row.current_serial_no)) != source["current_serials"]
 					or row.serial_and_batch_bundle or row.current_serial_and_batch_bundle
 				))
+				or (not posted and bundle_mode and (row.serial_no or row.current_serial_no))
+				or (row.serial_and_batch_bundle and row.serial_and_batch_bundle == row.current_serial_and_batch_bundle)
 			))
 		):
 			frappe.throw(_("Reconciliation serial identities, quantities and costs must match the approved count."))
-		if zero and not posted:
-			_assert_zero_draft_bundle(doc, row, source, locked=locked)
+		if bundle_mode and not posted:
+			_assert_draft_bundle(doc, row, source, locked=locked)
+			if not zero:
+				_assert_draft_bundle(doc, row, source, locked=locked, inward=True)
 	precision = doc.precision("difference_amount")
 	if flt(doc.difference_amount, precision) != flt(valuation["net_variance_value"], precision):
 		frappe.throw(_("The reconciliation value does not match the approved Stock Count."))

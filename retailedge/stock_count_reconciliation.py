@@ -16,7 +16,7 @@ from retailedge.stock_count_batch_posting import (
 )
 from retailedge.stock_count_baseline import read_count_baseline
 from retailedge.stock_count_serial_reconciliation import (
-	approved_serial_rows, assert_native_serial_payload, can_prepare_serial_handoff,
+	approved_serial_rows, assert_native_serial_payload, can_prepare_serial_handoff, create_retained_serial_bundle,
 	serial_handoff_context, verify_current_serial_evidence,
 )
 from retailedge.stock_count_serial_posting import (
@@ -171,18 +171,37 @@ def create_reconciliation_draft(stock_count: str) -> dict:
 	doc.set_posting_time = 1
 	doc.posting_date = now.date()
 	doc.posting_time = now.time()
+	retained_bundles = {}
 	for row in expected:
 		fields = ("item_code", "warehouse", "qty", "valuation_rate")
 		if serial:
 			fields += ("serial_no", "use_serial_batch_fields", "reconcile_all_serial_batch")
 		elif batch:
 			fields += ("batch_no", "use_serial_batch_fields")
-		doc.append("items", {key: row[key] for key in fields})
+		values = {key: row[key] for key in fields}
+		if serial and row.get("serial_batches") and row["qty"]:
+			values["serial_no"] = ""
+			values["serial_and_batch_bundle"] = create_retained_serial_bundle(doc, row)
+			retained_bundles[row["item_code"]] = values["serial_and_batch_bundle"]
+		doc.append("items", values)
 	# Native permissions, stock validation, account defaults and reservation
 	# governance are not overridden. Both inserts share the request transaction.
 	doc.insert()
 	if serial:
 		assert_native_serial_payload(doc, count, expected, valuation)
+		# Native on_update binds the draft bundle parent and row valuation.
+		# Save only the exact newly created bundles, not a substituted reference.
+		for row in doc.get("items"):
+			if row.item_code in retained_bundles:
+				name = retained_bundles[row.item_code]
+				if row.serial_and_batch_bundle != name:
+					frappe.throw(_("The retained serial stock reference changed."))
+				bundle = frappe.get_doc("Serial and Batch Bundle", name)
+				if not frappe.has_permission(bundle.doctype, "write", doc=bundle, ignore_share_permissions=True):
+					frappe.throw(_("You do not have permission to prepare the retained serial stock."), frappe.PermissionError)
+				bundle.save()
+		if retained_bundles:
+			assert_native_serial_payload(doc, count, expected, valuation)
 		verify_current_serial_evidence(count, valuation)
 	elif batch:
 		assert_native_batch_payload(doc, count, expected, valuation)

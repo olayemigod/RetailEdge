@@ -99,7 +99,7 @@ class TestSerialReviewAndHandoff(unittest.TestCase):
 			self.costs["items"].pop()
 			self.assertIsNone(handoff.serial_draft_targets(self.doc, self.costs))
 
-	def test_mixed_full_depletion_requires_complete_serial_batch_map(self):
+	def test_mixed_partial_and_full_depletion_require_complete_serial_batch_map(self):
 		with (
 			patch.object(handoff.frappe, "new_doc") as precision,
 			patch.object(handoff.frappe, "get_precision", return_value=2),
@@ -107,7 +107,10 @@ class TestSerialReviewAndHandoff(unittest.TestCase):
 			precision.return_value.precision.return_value = 2
 			for row, cost, batch in zip(self.doc["items"], self.costs["items"], ("B1", "B2")):
 				row.batch_no = cost["batch_no"] = batch
-			self.assertIsNone(handoff.serial_draft_targets(self.doc, self.costs))
+			partial = handoff.approved_serial_rows(self.doc, self.costs)[0]
+			self.assertEqual(partial["serial_batches"], {"S1": "B1", "S2": "B2"})
+			self.assertEqual((partial["qty"], partial["serial_no"], partial["use_serial_batch_fields"],
+				partial["reconcile_all_serial_batch"]), (1, "S1", 0, 1))
 			self.doc["items"][0].physical_qty = 0
 			self.doc["items"][0].variance_qty = -1
 			self.costs["items"][0]["variance_value"] = -100
@@ -117,6 +120,68 @@ class TestSerialReviewAndHandoff(unittest.TestCase):
 			self.assertEqual((target["qty"], target["reconcile_all_serial_batch"]), (0, 1))
 			self.doc["items"][1].batch_no = self.costs["items"][1]["batch_no"] = ""
 			self.assertIsNone(handoff.serial_draft_targets(self.doc, self.costs))
+
+	def test_create_retained_bundle_requires_native_permission_and_exact_identity(self):
+		stamp = datetime(2026, 12, 29, 8)
+		doc = frappe._dict(doctype="Stock Reconciliation", company="C", posting_date=stamp.date(),
+			posting_time=stamp.time())
+		source = {"item_code": "A", "warehouse": "W", "qty": 1, "serial_no": "S1",
+			"serial_batches": {"S1": "B1", "S2": "B2"}}
+		with (
+			patch.object(handoff.frappe, "has_permission", return_value=False) as permission,
+			patch.object(handoff.frappe, "get_doc") as native,
+		):
+			with self.assertRaises(frappe.PermissionError):
+				handoff.create_retained_serial_bundle(doc, source)
+			native.assert_not_called()
+			permission.return_value = True
+			native.return_value.name = "IN"
+			self.assertEqual(handoff.create_retained_serial_bundle(doc, source), "IN")
+			payload = native.call_args.args[0]
+			self.assertEqual(payload["entries"], [{"serial_no": "S1", "batch_no": "B1", "qty": 1, "warehouse": "W"}])
+			self.assertEqual(payload["type_of_transaction"], "Inward")
+			native.return_value.insert.assert_called_once_with()
+
+	def test_mixed_partial_bundle_rejects_retained_batch_substitution(self):
+		stamp = datetime(2026, 12, 29, 8)
+		self.doc.branch = "B"
+		for row, cost, batch in zip(self.doc["items"], self.costs["items"], ("B1", "B2")):
+			row.batch_no = cost["batch_no"] = batch
+		with (
+			patch.object(handoff.frappe, "new_doc") as precision,
+			patch.object(handoff.frappe, "get_precision", return_value=2),
+		):
+			precision.return_value.precision.return_value = 2
+			targets = handoff.approved_serial_rows(self.doc, self.costs)
+		row = frappe._dict(name="ROW", item_code="A", warehouse="W", qty=1, current_qty=2,
+			valuation_rate=100, current_valuation_rate=100, use_serial_batch_fields=0,
+			reconcile_all_serial_batch=1, current_serial_and_batch_bundle="OUT",
+			serial_and_batch_bundle="IN", precision=lambda field: 2)
+		doc = frappe._dict(name="SR", doctype="Stock Reconciliation", purpose="Stock Reconciliation",
+			company="C", retailedge_branch="B", set_warehouse="W", posting_date=stamp.date(),
+			posting_time=stamp.time(), difference_amount=-100, precision=lambda field: 2, items=[row])
+		bundles = {}
+		for name, direction, serials, sign in (("OUT", "Outward", ("S1", "S2"), -1),
+			("IN", "Inward", ("S1",), 1)):
+			bundle = frappe._dict(name=name, company="C", item_code="A", warehouse="W",
+				voucher_type="Stock Reconciliation", voucher_no="SR", voucher_detail_no="ROW",
+				posting_datetime=stamp, docstatus=0, has_serial_no=1, has_batch_no=1,
+				type_of_transaction=direction, total_qty=sign * len(serials), avg_rate=100)
+			bundle.entries = [frappe._dict(parent=name, parenttype="Serial and Batch Bundle", parentfield="entries",
+				item_code="A", warehouse="W", voucher_type="Stock Reconciliation", voucher_no="SR",
+				voucher_detail_no="ROW", serial_no=serial, batch_no={"S1": "B1", "S2": "B2"}[serial],
+				qty=sign, type_of_transaction=direction, posting_datetime=stamp, docstatus=0,
+				incoming_rate=100) for serial in serials]
+			bundles[name] = bundle
+		with patch.object(handoff.frappe, "get_doc", side_effect=lambda dt, name: bundles[name]):
+			handoff.assert_native_serial_payload(doc, self.doc, targets, self.costs)
+			bundles["IN"].entries[0].batch_no = "B2"
+			with self.assertRaises(frappe.ValidationError):
+				handoff.assert_native_serial_payload(doc, self.doc, targets, self.costs)
+			bundles["IN"].entries[0].batch_no = "B1"
+			bundles["IN"].entries[0].incoming_rate = 101
+			with self.assertRaises(frappe.ValidationError):
+				handoff.assert_native_serial_payload(doc, self.doc, targets, self.costs)
 
 	def test_zero_target_requires_exact_native_outward_draft_and_no_inward_bundle(self):
 		stamp = datetime(2026, 12, 29, 8)
