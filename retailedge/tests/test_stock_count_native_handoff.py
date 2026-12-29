@@ -454,12 +454,91 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 					tampered.save()
 				with patch.object(service, "posting_enabled", return_value=True), patch.object(
 					service, "batch_posting_enabled", return_value=True,
-				):
+				), patch.object(service, "serial_posting_enabled", return_value=False):
 					with self.assertRaises(frappe.ValidationError):
 						frappe.get_doc(service.NATIVE, draft.name).submit()
 				for doctype in ("Stock Ledger Entry", "GL Entry"):
 					self.assertFalse(frappe.db.exists(doctype, {"voucher_type": service.NATIVE, "voucher_no": draft.name}))
+				self._assert_serial_post_and_reverse(values["items"][0]["item_code"], serials, draft.name, name)
 			self.assertEqual(get_stock_balance(values["items"][0]["item_code"], self.warehouse), 2)
+
+
+	def _assert_serial_post_and_reverse(self, item, serials, draft_name, count_name):
+		from retailedge import stock_count_serial_posting as posting
+		from retailedge.stock_count_serial_valuation import _native_serial_rates
+
+		count = frappe.get_doc(COUNT, count_name)
+		def present():
+			return {row["serial_no"] for source in posting._current_snapshot(count)["items"]
+				for row in source["serials"]}
+
+		with (
+			patch.object(service, "posting_enabled", return_value=True),
+			patch.object(service, "serial_posting_enabled", return_value=True),
+			stock_fixture.TestQARuntimeSupplierStockAcceptance._temporary_perpetual_inventory(self),
+		):
+			self.assertEqual(present(), {serials[0], serials[2]})
+			# Force failure after the real native stock/GL write and explicitly
+			# roll back the test transaction to verify atomicity.
+			frappe.db.savepoint("serial_count_postcondition")
+			try:
+				with patch.object(posting, "_assert_gl", side_effect=frappe.ValidationError("Injected serial GL failure")):
+					with self.assertRaisesRegex(frappe.ValidationError, "Injected serial GL failure"):
+						frappe.get_doc(service.NATIVE, draft_name).submit()
+			finally:
+				frappe.db.rollback(save_point="serial_count_postcondition")
+				frappe.clear_document_cache(service.NATIVE, draft_name)
+			self.assertEqual(frappe.db.get_value(service.NATIVE, draft_name, "docstatus"), 0)
+			self.assertEqual(present(), {serials[0], serials[2]})
+			for doctype in ("Stock Ledger Entry", "GL Entry"):
+				self.assertFalse(frappe.db.exists(doctype, {"voucher_type": service.NATIVE, "voucher_no": draft_name}))
+			self.assertFalse(frappe.db.get_value(service.HANDOFF, {"stock_count": count_name}, "serial_posted_fingerprint"))
+			draft = frappe.get_doc(service.NATIVE, draft_name)
+			draft.submit()
+			self.assertEqual(draft.docstatus, 1)
+			self.assertEqual(present(), {serials[0]})
+			self.assertEqual(get_stock_balance(item, self.warehouse), 1)
+			self.assertEqual(workspace.get_serial_count(count_name)["action_status"], "Reconciled")
+			self.assertEqual(frappe.db.get_value("Serial No", serials[0], "warehouse"), self.warehouse)
+			self.assertFalse(frappe.db.get_value("Serial No", serials[2], "warehouse"))
+			self.assertEqual(_native_serial_rates(count, item, frappe.utils.now_datetime(), [serials[0]]), {serials[0]: 100})
+			link = frappe.db.get_value(service.HANDOFF, {"stock_count": count_name},
+				["serial_posted_cutoff", "serial_posted_fingerprint"], as_dict=True)
+			self.assertTrue(link.serial_posted_cutoff)
+			self.assertTrue(link.serial_posted_fingerprint)
+			ledger = frappe.get_all("Stock Ledger Entry", filters={
+				"voucher_type": service.NATIVE, "voucher_no": draft.name, "is_cancelled": 0,
+			}, fields=["actual_qty", "stock_value_difference", "serial_and_batch_bundle"])
+			self.assertEqual(len(ledger), 2)
+			self.assertEqual(sum(row.actual_qty for row in ledger), -1)
+			self.assertAlmostEqual(sum(row.stock_value_difference for row in ledger), -100)
+			self.assertEqual(len({row.serial_and_batch_bundle for row in ledger}), 2)
+			gl = frappe.get_all("GL Entry", filters={"voucher_type": service.NATIVE,
+				"voucher_no": draft.name, "is_cancelled": 0}, fields=["debit", "credit", "account"])
+			self.assertTrue(gl)
+			self.assertAlmostEqual(sum(row.debit - row.credit for row in gl), 0)
+			self.assertAlmostEqual(sum(row.debit - row.credit for row in gl if row.account == draft.expense_account), 100)
+			self.assertFalse(recount.can_start_recount(count, basis="Serial"))
+			with patch.object(service, "serial_posting_enabled", return_value=False):
+				with self.assertRaises(frappe.ValidationError):
+					frappe.get_doc(service.NATIVE, draft.name).cancel()
+			with patch.object(posting, "_record", return_value=frappe._dict(
+				serial_posted_cutoff=link.serial_posted_cutoff, serial_posted_fingerprint="changed",
+			)):
+				with self.assertRaises(frappe.ValidationError):
+					frappe.get_doc(service.NATIVE, draft.name).cancel()
+			draft.reload()
+			draft.cancel()
+			self.assertEqual(draft.docstatus, 2)
+			self.assertEqual(present(), {serials[0], serials[2]})
+			self.assertEqual(get_stock_balance(item, self.warehouse), 2)
+			self.assertEqual(_native_serial_rates(count, item, frappe.utils.now_datetime(),
+				[serials[0], serials[2]]), {serials[0]: 100, serials[2]: 100})
+			self.assertEqual(workspace.get_serial_count(count_name)["action_status"], "Reconciliation Cancelled")
+			self.assertEqual(service.create_reconciliation_draft(count_name)["docstatus"], 2)
+			self.assertEqual(get_approved_valuation(count_name)["net_variance_value"], -100)
+			self.assertEqual(frappe.db.get_value(service.HANDOFF, {"stock_count": count_name},
+				"serial_posted_fingerprint"), link.serial_posted_fingerprint)
 
 	def test_batch_only_history_uses_native_cutoff_and_preserves_zero_identity(self):
 		# Batch/serial capability is opt-in on the pinned ERPNext test site.
