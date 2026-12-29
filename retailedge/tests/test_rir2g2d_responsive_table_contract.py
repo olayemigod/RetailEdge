@@ -33,6 +33,7 @@ LOCAL_OVERFLOW_WRAPPERS = {
 	"project_operations/ProjectOperations.vue": "table-wrap",
 	"retailedge_setup/ExpenseCategoryManager.vue": "manager-table-wrap",
 	"selling/InvoicePaymentSummary.vue": "invoice-payment-table-wrap",
+	"stock_count/StockCount.vue": "count-sheet-scroll",
 	"stock_movement_history/StockMovementHistory.vue": "movement-table-wrap",
 	"supplier_document_review/SupplierDocumentReview.vue": "supplier-review-table-wrap",
 }

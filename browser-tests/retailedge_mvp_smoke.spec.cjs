@@ -1075,3 +1075,61 @@ test("ordinary 500-row stock sheet preserves keyboard progression and explicit z
     await context.close().catch(()=>{});
   }
 });
+
+test("stock count spreadsheet preview and barcode scan update only the editable draft", async ({browser})=>{
+  const {context,page}=await newPersona(browser,USERS.manager);
+  let sheet={name:"SC-CAPTURE-QA",count_basis:"Item",docstatus:0,count_status:"Counting",action_status:"Counting",
+    company:"Example Company",branch:"Example Branch",warehouse:"Example Warehouse",as_at_date:"2026-12-26",
+    modified:"saved",can_edit:true,can_approve:false,items_counted:0,variance_items:0,items:[
+      {item_code:"CAP-1",item_name:"Widget",stock_uom:"Nos",counted:0,physical_qty:0,system_qty:5},
+      {item_code:"CAP-2",item_name:"Gadget",stock_uom:"Nos",counted:0,physical_qty:0,system_qty:2},
+    ]};
+  let saves=0;
+  try {
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_register*",route=>
+      route.fulfill({json:{message:{rows:[sheet],page:1}}}));
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_count*",route=>
+      route.fulfill({json:{message:sheet}}));
+    await page.route("**/api/method/retailedge.stock_count_capture.resolve_barcode*",route=>
+      route.fulfill({json:{message:{item_code:"CAP-2",stock_uom:"Nos",scan_uom:"Box",increment:12}}}));
+    await page.route("**/api/method/retailedge.stock_count_workspace.save_count*",route=>{
+      saves++;
+      const raw=new URLSearchParams(route.request().postData()||"").get("values")||route.request().postDataJSON().values;
+      const values=typeof raw==="string"?JSON.parse(raw):raw;
+      sheet={...sheet,items:sheet.items.map((row,i)=>({...row,...values.items[i]})),items_counted:2};
+      return route.fulfill({json:{message:sheet}});
+    });
+    await openProductPage(page,"stock-count","Stock Count Register","Stock Count");
+    await page.getByText(sheet.name,{exact:true}).click();
+    const first=page.getByRole("spinbutton",{name:"Physical quantity: CAP-1",exact:true});
+    const second=page.getByRole("spinbutton",{name:"Physical quantity: CAP-2",exact:true});
+    await expect(first).toHaveValue("");
+    await page.evaluate(()=>{window.frappe.ui.FileUploader=function(options){window.__stockImport=options;};});
+    await page.getByRole("button",{name:"Import Excel / CSV",exact:true}).click();
+    await page.waitForFunction(()=>!!window.__stockImport);
+    await page.evaluate(()=>{
+      window.__stockImport.on_success(null,{message:{name:"SC-CAPTURE-QA",modified:"saved",rows:[
+        {item_code:"CAP-1",item_name:"Widget",stock_uom:"Nos",physical_qty:0,previous_qty:null,reason:"No stock"},
+      ]}});
+    });
+    await expect(page.getByRole("heading",{name:"Review imported quantities",exact:true})).toBeVisible();
+    await expect(first).toHaveValue("");
+    await page.getByRole("button",{name:"Apply Quantities",exact:true}).click();
+    await expect(first).toHaveValue("0");
+    await expect(second).toHaveValue("");
+    await page.getByRole("button",{name:"Barcode action"}).click();
+    await page.getByRole("option",{name:"Add scanned unit to count",exact:true}).click();
+    const barcode=page.getByLabel("Item barcode",{exact:true});
+    await barcode.fill("0123456789");
+    await barcode.press("Enter");
+    await expect(second).toHaveValue("12");
+    await barcode.fill("0123456789");
+    await barcode.press("Enter");
+    await expect(second).toHaveValue("24");
+    expect(saves).toBe(0);
+    await page.getByRole("button",{name:"Save Draft",exact:true}).click();
+    await expect.poll(()=>saves).toBe(1);
+    await expect(first).toHaveValue("0");
+    await expect(second).toHaveValue("24");
+  }finally{await context.close().catch(()=>{});}
+});

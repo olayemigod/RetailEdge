@@ -55,6 +55,29 @@
 									<button type="button" class="edge-button" :disabled="busy" @click="applySheetFilter()">Refresh Filter</button>
 								</div>
 							</div>
+							<div v-if="captureReady" class="count-capture">
+								<div class="count-buttons">
+									<button type="button" class="edge-button" :disabled="busy || dirty" @click="downloadCountTemplate">Download Excel Template</button>
+									<button type="button" class="edge-button" :disabled="busy || dirty" @click="importCountSheet">Import Excel / CSV</button>
+								</div>
+								<small>Use the template for this saved count. Blank quantities are skipped; type 0 for no stock. Save changes before importing.</small>
+								<div class="count-buttons">
+									<EdgeDropdown v-model="scanMode" label="Barcode action" :options="scanModes" :disabled="busy" />
+									<EdgeInput id="stock-count-barcode" v-model="scanValue" label="Item barcode" placeholder="Scan or enter barcode" autocomplete="off" :disabled="busy && !scanning" @keydown.enter.prevent="queueBarcode" />
+									<button type="button" class="edge-button" :disabled="(busy && !scanning) || !scanValue.trim()" @click="queueBarcode">Scan</button>
+								</div>
+								<small>{{ scanMode === "count" ? "Each scan adds the registered barcode unit to the physical quantity. Review and save when finished." : "Find an item by scanning its registered barcode, then enter the physical quantity." }}</small>
+								<p v-if="scanning" role="status">Processing scans · {{ scanQueue.length }} waiting</p>
+								<p v-if="scanMessage" role="status">{{ scanMessage }}</p>
+								<p v-if="scanError" role="alert" class="count-error">{{ scanError }}</p>
+							</div>
+							<section v-if="importPreview" class="count-capture">
+								<h4>Review imported quantities</h4>
+								<p>{{ importPreview.rows.length }} item quantities ready to apply. Existing values for these items will be replaced; blank spreadsheet quantities were skipped.</p>
+								<EdgeDataTable :columns="importColumns" :rows="importPageRows" rowKey="item_code" compact />
+								<div v-if="importPreview.rows.length > sheetPageSize" class="count-buttons"><button type="button" class="edge-button" :disabled="importPage <= 1" @click="importPage--">Previous preview items</button><span>Page {{ importPage }} of {{ importPages }}</span><button type="button" class="edge-button" :disabled="importPage >= importPages" @click="importPage++">Next preview items</button></div>
+								<div class="count-buttons"><button type="button" class="edge-button edge-button--primary" :disabled="busy || dirty" @click="applyCountImport">Apply Quantities</button><button type="button" class="edge-button" :disabled="busy" @click="importPreview=null">Discard Preview</button></div>
+							</section>
 							<p v-if="needsBaseline && draft.items.length">Save Draft to establish system quantities and start counting.</p>
 							<p v-else-if="draft.items.length">Enter physical quantities and press Enter to move to the next item. Leave uncounted quantities blank; enter 0 when no stock is found.</p>
 							<div v-if="pageItems.length" class="edge-data-table-card is-compact">
@@ -164,6 +187,7 @@
 
 <script>
 const API = "retailedge.stock_count_workspace.";
+const CAPTURE_API = "retailedge.stock_count_capture.";
 const COMPONENTS = ["EdgeAppShell", "EdgeDocumentForm", "EdgeDataTable", "EdgeLinkField", "EdgeDropdown", "EdgeCheckbox", "EdgeInput", "EdgeTextarea", "EdgeStatusBadge", "EdgeLoadingState", "EdgeErrorState", "EdgeEmptyState"];
 const clone = (value) => JSON.parse(JSON.stringify(value));
 function call(method, args = {}) {
@@ -189,6 +213,7 @@ export default {
 	data() {
 		return {context: {}, userName: "", menuItems: [], canUseNativeDesk: false, filters: {},
 			register: {rows: [], page: 1}, basis:"Item", draft: null, saved: "", needsBaseline: false, selectedItem: "", recountReason: "",
+			importPreview:null, importPage:1, scanMode:"find", scanValue:"", scanQueue:[], scanning:false, scanMessage:"", scanError:"",
 			loadGroup: "", findItemKey: "", sheetFilter: "All", sheetFilterKeys: [], sheetPage: 1, sheetPageSize: 50,
 			initializing: true, startupError: "", busy: false, error: "", sequence: 0};
 	},
@@ -216,6 +241,11 @@ export default {
 			shortage_qty: this.unitDifferences(row.quantity_differences, "shortage_qty"),
 			excess_qty: this.unitDifferences(row.quantity_differences, "excess_qty"),
 			shortage: this.money(row.shortage_value,row.currency),excess: this.money(row.excess_value,row.currency),net_value: this.money(row.net_variance_value,row.currency)})); },
+		captureReady() { return this.canEdit && !this.isTracked && !!this.draft?.name && !this.needsBaseline; },
+		scanModes() { return [{value:"find",label:"Find item"},{value:"count",label:"Add scanned unit to count"}]; },
+		importColumns() { return [field("item_name","Item"),field("item_code","Item Code"),field("stock_uom","Stock Unit"),field("previous_qty","Previous Quantity"),field("physical_qty","Imported Quantity"),field("reason","Reason for Difference")]; },
+		importPages() { return Math.max(1,Math.ceil((this.importPreview?.rows.length || 0)/this.sheetPageSize)); },
+		importPageRows() { const start=(this.importPage-1)*this.sheetPageSize;return (this.importPreview?.rows || []).slice(start,start+this.sheetPageSize); },
 		liveCounted() { return (this.draft?.items || []).filter(row => Number(row.counted) && row.physical_qty !== "" && row.physical_qty != null).length; },
 		liveDifferences() { return (this.draft?.items || []).filter(row => this.difference(row) != null && this.difference(row) !== 0).length; },
 		sheetFilterOptions() { return ["All", "Pending", "Counted", "Differences"].map(value => ({value, label:value})); },
@@ -272,6 +302,74 @@ export default {
 		filterSearch(field, txt, values) { return this.options(field.fieldname,txt,values,true); },
 		formSearch(field, txt, values) { return this.options(field.fieldname,txt,values,false); },
 		itemSearch(txt) { return this.options("item",txt,this.draft,false); },
+		downloadCountTemplate() {
+			if(!this.captureReady || this.busy || this.dirty)return;
+			const query=new URLSearchParams({name:this.draft.name,modified:this.draft.modified});
+			window.open("/api/method/"+CAPTURE_API+"download_template?"+query.toString(), "_blank", "noopener,noreferrer");
+		},
+		async ensureFileUploader() {
+			if(!frappe.ui?.FileUploader)await new Promise((resolve,reject)=>{try{const pending=frappe.require("file_uploader.bundle.js",resolve);if(pending?.then)pending.then(resolve).catch(reject);}catch(error){reject(error);}});
+		},
+		async importCountSheet() {
+			if(!this.captureReady || this.busy || this.dirty)return;
+			const name=this.draft.name, modified=String(this.draft.modified);
+			try {
+				await this.ensureFileUploader();
+				if(!this.captureReady || this.draft.name!==name || String(this.draft.modified)!==modified || this.dirty || this.busy)return;
+				new frappe.ui.FileUploader({
+					doctype:"RetailEdge Stock Count",docname:name,method:CAPTURE_API+"preview_import",
+					allow_multiple:false,make_attachments_public:false,allow_toggle_private:false,allow_toggle_optimize:false,
+					allow_web_link:false,allow_take_photo:false,allow_google_drive:false,disable_file_browser:true,
+					restrictions:{allowed_file_types:[".csv",".xlsx"],max_file_size:5*1024*1024,max_number_of_files:1},
+					on_success:(_file,response)=>{
+						const preview=response?.message;
+						if(!this.captureReady || this.busy || this.dirty || this.draft.name!==name || String(this.draft.modified)!==modified || preview?.name!==name || String(preview?.modified)!==modified || !Array.isArray(preview?.rows)){
+							this.error="The count changed or the spreadsheet could not be previewed. Save and try importing again.";return;
+						}
+						this.importPreview=preview;this.importPage=1;this.error="";
+					},
+				});
+			} catch(error){this.error=this.message(error,"Unable to open the spreadsheet uploader.");}
+		},
+		applyCountImport() {
+			const preview=this.importPreview;
+			if(!preview || !this.captureReady || this.busy || this.dirty || this.draft.name!==preview.name || String(this.draft.modified)!==String(preview.modified))return;
+			const rows=new Map(this.draft.items.map(row=>[row.item_code,row]));
+			if(preview.rows.some(value=>!rows.has(value.item_code) || rows.get(value.item_code).stock_uom!==value.stock_uom || value.physical_qty===null || value.physical_qty==="" || !Number.isFinite(Number(value.physical_qty)) || Number(value.physical_qty)<0)){
+				this.error="The imported quantities no longer match the count sheet.";return;
+			}
+			for(const value of preview.rows){const row=rows.get(value.item_code);this.updatePhysical(row,value.physical_qty);row.reason=value.reason||"";}
+			this.importPreview=null;this.sheetFilter="All";this.sheetPage=1;this.error="";
+		},
+		queueBarcode() {
+			if(!this.captureReady || (this.busy && !this.scanning) || !this.scanValue.trim())return;
+			this.scanQueue.push({barcode:this.scanValue.trim(),mode:this.scanMode,name:this.draft.name,modified:String(this.draft.modified)});
+			this.scanValue="";
+			if(!this.scanning)this.processBarcodeQueue();
+		},
+		async processBarcodeQueue() {
+			if(this.scanning)return;
+			this.scanning=true;this.busy=true;this.scanError="";this.scanMessage="";
+			let found=null;
+			try {
+				while(this.scanQueue.length){
+					const job=this.scanQueue.shift();
+					try {
+						const result=await call(CAPTURE_API+"resolve_barcode",job);
+						if(!this.captureReady || this.draft.name!==job.name || String(this.draft.modified)!==job.modified)throw Error("Count changed");
+						const row=this.draft.items.find(item=>item.item_code===result.item_code && item.stock_uom===result.stock_uom);
+						if(!row)throw Error("Item not on sheet");
+						if(job.mode==="count"){
+							const increment=Number(result.increment),previous=Number(row.counted)?Number(row.physical_qty):0;
+							const next=Number((previous+increment).toFixed(9));
+							if(!Number.isFinite(next)||!Number.isFinite(increment)||increment<=0||previous<0||next<=previous)throw Error("Invalid scanned quantity");
+							row.counted=1;row.physical_qty=next;
+							this.scanMessage=(row.item_name||row.item_code)+": added "+this.quantity(increment)+" "+row.stock_uom+"; physical quantity "+this.quantity(next)+".";
+						}else{found=this.rowKey(row);this.scanMessage="Found "+(row.item_name||row.item_code)+".";}
+					}catch(error){this.scanError+=(this.scanError?" · ":"")+job.barcode+": "+this.message(error,"Barcode not counted. Check the item and stock unit.");}
+				}
+			}finally{this.busy=false;this.scanning=false;if(found)this.findItem({value:found});else this.$nextTick(()=>document.getElementById("stock-count-barcode")?.focus());}
+		},
 		groupSearch(txt) { return this.options("item_group",txt,this.draft,false); },
 		async loadWarehouseItems() {
 			if(this.isTracked || !this.canChangeSelection || this.busy || !this.draft.warehouse || !this.draft.as_at_date)return;
@@ -322,7 +420,7 @@ export default {
 			if(changed){this.needsBaseline=true;next.valuation=null;this.loadGroup="";}
 			this.draft=next;
 		},
-		installDraft(doc) { this.draft=clone(doc);this.saved=JSON.stringify(editableData(this.draft));this.needsBaseline=!doc.name;this.selectedItem="";this.recountReason="";this.loadGroup="";this.findItemKey="";this.sheetFilter="All";this.sheetFilterKeys=[];this.sheetPage=1; },
+		installDraft(doc) { this.draft=clone(doc);this.saved=JSON.stringify(editableData(this.draft));this.needsBaseline=!doc.name;this.selectedItem="";this.recountReason="";this.loadGroup="";this.findItemKey="";this.sheetFilter="All";this.sheetFilterKeys=[];this.sheetPage=1;this.importPreview=null;this.importPage=1;this.scanMode="find";this.scanValue="";this.scanQueue=[];this.scanning=false;this.scanMessage="";this.scanError=""; },
 		switchBasis(basis) {
 			if(this.busy || this.draft || !["Item","Batch","Serial"].includes(basis) || (basis==="Batch"&&!this.context.can_view_batch) || (basis==="Serial"&&!this.context.can_view_serial))return;
 			this.basis=basis;this.filters={...this.filters,count_status:"",reference:""};
@@ -343,10 +441,10 @@ export default {
 			if(!this.canEdit || this.busy)return;
 			if(this.draft.items.some(row=>Number(row.counted)&&(row.physical_qty===""||row.physical_qty==null||!Number.isFinite(Number(row.physical_qty))||Number(row.physical_qty)<0))){this.error=this.isSerial?"Mark every counted serial as present or missing.":this.isBatch?"Enter a physical quantity for every counted batch.":"Enter a physical quantity for every counted item.";return;}
 			this.busy=true;this.error="";
-			const currentPage=this.sheetPage,currentFilter=this.sheetFilter;
+			const currentPage=this.sheetPage,currentFilter=this.sheetFilter,currentScanMode=this.scanMode;
 			try {
 				this.installDraft(await call(API+(this.isSerial?"save_serial_count":this.isBatch?"save_batch_count":"save_count"),{values:editableData(this.draft),name:this.draft.name||"",modified:this.draft.modified||""}));
-				if(!this.isTracked){this.sheetFilter=currentFilter;this.applySheetFilter();this.sheetPage=Math.min(currentPage,this.sheetPages);}
+				if(!this.isTracked){this.sheetFilter=currentFilter;this.applySheetFilter();this.sheetPage=Math.min(currentPage,this.sheetPages);this.scanMode=currentScanMode;}
 			}
 			catch(error){this.error=this.message(error,"Unable to save the count.");}finally{this.busy=false;}
 		},
@@ -360,11 +458,11 @@ export default {
 		async prepare(){if(this.busy||this.dirty||!window.confirm("Prepare a native stock reconciliation draft from these approved differences?"))return;this.busy=true;this.error="";try{await call("retailedge.stock_count_reconciliation.create_reconciliation_draft",{stock_count:this.draft.name});this.installDraft(await call(API+(this.isSerial?"get_serial_count":this.isBatch?"get_batch_count":"get_count"),{name:this.draft.name}));}catch(error){this.error=this.message(error,"Unable to prepare reconciliation.");}finally{this.busy=false;}},
 		async uploadEvidence(){
 			if(this.busy||this.dirty||!this.canEdit)return;const name=this.draft.name,modified=this.draft.modified;
-			try{if(!frappe.ui?.FileUploader)await new Promise((resolve,reject)=>{try{const pending=frappe.require("file_uploader.bundle.js",resolve);if(pending?.then)pending.then(resolve).catch(reject);}catch(error){reject(error);}});new frappe.ui.FileUploader({doctype:"RetailEdge Stock Count",docname:name,fieldname:"evidence",allow_multiple:false,make_attachments_public:false,on_success:async file=>{if(this.draft?.name!==name||this.dirty)return;await this.action("attach_evidence",{modified,file_url:file.file_url});}});}
+			try{await this.ensureFileUploader();new frappe.ui.FileUploader({doctype:"RetailEdge Stock Count",docname:name,fieldname:"evidence",allow_multiple:false,make_attachments_public:false,on_success:async file=>{if(this.draft?.name!==name||this.dirty)return;await this.action("attach_evidence",{modified,file_url:file.file_url});}});}
 			catch(error){this.error=this.message(error,"Unable to open the count sheet uploader.");}
 		},
 		allowLeave(){return !this.busy&&(!this.dirty||window.confirm("Discard unsaved changes to this count?"));},
-		beforeUnload(event){if(this.dirty){event.preventDefault();event.returnValue="";}},
+		beforeUnload(event){if(this.dirty||this.scanning){event.preventDefault();event.returnValue="";}},
 		returnToRegister(){if(!this.allowLeave())return;this.draft=null;this.saved="";this.error="";return this.loadRegister(this.register.page||1);},
 		advancedCount(){if(this.canUseNativeDesk&&this.allowLeave())frappe.set_route("Form","RetailEdge Stock Count",this.draft.name);},
 		advancedReconciliation(){if(this.canUseNativeDesk&&this.draft.reconciliation?.name&&this.allowLeave())frappe.set_route("Form","Stock Reconciliation",this.draft.reconciliation.name);},
@@ -380,6 +478,7 @@ export default {
 .count-items { display:grid;gap:12px; }
 .count-item-grid { display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;align-items:center; }
 .count-sheet { display:grid;gap:12px; }
+.count-capture { display:grid;gap:8px; }
 .count-sheet-scroll { overflow-x:auto; }
 .count-entry-table { min-width:920px; }
 .count-entry-table th,.count-entry-table td { vertical-align:middle; }

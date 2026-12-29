@@ -123,6 +123,39 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 			lookup["count_status"] = excluded
 			self.assertEqual(workspace.get_register(lookup)["rows"], [])
 
+	def test_scoped_import_and_registered_barcode_are_read_only_capture(self):
+		import csv
+		from io import StringIO
+		from retailedge import stock_count_capture as capture
+		from retailedge.stock_count_sheet_import import HEADERS
+
+		barcode = f"QA{uuid4().hex[:12]}"
+		item = frappe.get_doc("Item", self.item)
+		item.append("barcodes", {"barcode": barcode, "uom": "Nos"})
+		item.save()
+		with patch("retailedge.guided_entry_context.get_operating_context", return_value={"company": COMPANY}):
+			frappe.set_user(self.reviewer)
+			sheet = workspace.save_count({
+				"company": COMPANY, "branch": self.branch, "warehouse": self.warehouse,
+				"as_at_date": nowdate(), "items": [{"item_code": self.item, "counted": 0, "physical_qty": 0}],
+			})
+			name, modified = sheet["name"], str(sheet["modified"])
+			buffer = StringIO(newline="")
+			csv.writer(buffer).writerows([HEADERS, [name, self.item, item.item_name, "Nos", 0, "No stock"]])
+			with (
+				patch.object(frappe.local, "uploaded_file", buffer.getvalue().encode(), create=True),
+				patch.object(frappe.local, "uploaded_filename", "count.csv", create=True),
+				patch.object(frappe.local, "form_dict", frappe._dict(doctype=COUNT, docname=name), create=True),
+			):
+				preview = capture.preview_import()
+			self.assertEqual(preview["rows"][0]["physical_qty"], 0)
+			self.assertEqual(preview["modified"], modified)
+			self.assertEqual(capture.resolve_barcode(name, modified, barcode, "count")["increment"], 1)
+			self.assertEqual(workspace.get_count(name)["items"][0]["counted"], 0)
+			self.assertEqual(str(frappe.db.get_value(COUNT, name, "modified")), modified)
+			self.assertEqual(get_stock_balance(self.item, self.warehouse), 5)
+
+
 	def test_warehouse_item_loader_uses_native_scope_and_saved_baseline(self):
 		with patch("retailedge.guided_entry_context.get_operating_context", return_value={"company": COMPANY}):
 			frappe.set_user(self.reviewer)
