@@ -1,3 +1,5 @@
+from retailedge.asset_urls import version_desk_assets as _version_desk_assets
+
 app_name = "retailedge"
 app_title = "PEdge Retail"
 app_publisher = "ProcessEdge Solutions"
@@ -60,6 +62,11 @@ app_include_js = [
 	"/assets/retailedge/js/retailedge_query_report_smart_date.js",
 	"/assets/retailedge/js/new_document_operating_defaults.js",
 ]
+
+# Plain public URLs are cached as immutable by Frappe Cloud. Their byte-derived
+# query version changes on deployment; existing hashed bundle keys stay intact.
+app_include_css = _version_desk_assets(app_include_css)
+app_include_js = _version_desk_assets(app_include_js)
 
 # include js, css files in web template
 # web_include_css = "/assets/retailedge/css/retailedge.css"
