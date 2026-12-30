@@ -129,3 +129,17 @@ class TestIntelligenceReportSorting(TestCase):
 			self.assertIn("filters: { ...this.appliedFilters }, sort: this.reportSort", source, relative)
 			self.assertIn("request !== this.requestSequence", source, relative)
 			self.assertNotIn("sortable: false", source, relative)
+
+	def test_customer_drilldowns_preserve_displayed_report_scope(self):
+		for relative in (
+			"customer_sales_intelligence/CustomerSalesIntelligence.vue",
+			"customer_opportunity_intelligence/CustomerOpportunityIntelligence.vue",
+		):
+			source = (ROOT / "public/js" / relative).read_text(encoding="utf-8")
+			drilldown = source.split("openReportCell({ column, row }) {", 1)[1].split("formatCell(", 1)[0]
+			self.assertIn("this.loading || !this.appliedFilters.company", drilldown, relative)
+			self.assertIn("this.scope.company || this.appliedFilters.company", drilldown, relative)
+			self.assertIn("this.scope.branch ?? this.appliedFilters.branch", drilldown, relative)
+			self.assertIn("this.appliedFilters.from_date", drilldown, relative)
+			self.assertIn("this.appliedFilters.to_date", drilldown, relative)
+			self.assertNotIn("this.filters.", drilldown, relative)

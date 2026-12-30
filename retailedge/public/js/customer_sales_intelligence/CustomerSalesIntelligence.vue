@@ -354,14 +354,14 @@ export default {
 			return callMethod(this.exportMethod, { filters: { ...this.appliedFilters }, sort: this.reportSort });
 		},
 		openReportCell({ column, row }) {
-			if (column?.fieldname !== "customer" || !row?.customer) return;
+			if (this.loading || !this.appliedFilters.company || column?.fieldname !== "customer" || !row?.customer) return;
 			frappe.route_options = {
 				customer: row.customer,
 				customer_name: row.customer_name || row.customer,
-				company: this.filters.company,
-				branch: this.filters.branch,
-				from_date: this.filters.from_date,
-				to_date: this.filters.to_date,
+				company: this.scope.company || this.appliedFilters.company,
+				branch: this.scope.branch ?? this.appliedFilters.branch,
+				from_date: this.scope.from_date || this.appliedFilters.from_date,
+				to_date: this.scope.to_date || this.appliedFilters.to_date,
 			};
 			frappe.set_route("customer-360");
 		},
