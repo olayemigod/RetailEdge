@@ -104,7 +104,7 @@
 					<div v-else class="metric-grid compact"><div v-for="card in budgetSummary" :key="card.key || card.label" class="metric-card"><span>{{ card.label }}</span><strong>{{ formatCard(card) }}</strong></div></div>
 				</section>
 
-				<section class="panel">
+				<section class="panel inventory-panel">
 					<div class="panel-heading"><div><p class="eyebrow">Inventory Planning</p><h3>Cumulative demand vs projected stock</h3></div><span class="muted" v-if="domains.inventory?.metadata?.lookback_days">Based on {{ domains.inventory.metadata.lookback_days }} days of observed demand. No stock requests are created.</span></div>
 					<div v-if="inventoryReason" class="empty">{{ inventoryReason }}</div>
 					<template v-else-if="inventoryRows.length">
@@ -112,12 +112,12 @@
 							<EdgeLinkField :modelValue="inventoryItem" :options="inventoryItemOptions" label="Find item" placeholder="Search item name or code" @update:modelValue="filterInventoryItem" />
 							<EdgeDropdown :modelValue="inventoryRisk" :options="inventoryRiskOptions" label="Coverage" @update:modelValue="filterInventoryRisk" />
 						</div>
-						<EdgeDataTable :columns="inventoryColumns" :rows="inventoryPageRows" rowKey="row_key" compact emptyTitle="No matching coverage records" emptyDescription="Change the item or coverage filter." />
-						<div class="inventory-navigation">
+						<div class="inventory-navigation" role="group" aria-label="Inventory coverage pages">
 							<span role="status">{{ filteredInventoryRows.length ? inventoryStart + 1 : 0 }}–{{ Math.min(inventoryStart + inventoryPageSize, filteredInventoryRows.length) }} of {{ filteredInventoryRows.length }} item-month records</span>
 							<button class="edge-button" type="button" :disabled="inventoryPage <= 1" @click="inventoryPage--">Previous</button>
 							<button class="edge-button" type="button" :disabled="inventoryStart + inventoryPageSize >= filteredInventoryRows.length" @click="inventoryPage++">Next</button>
 						</div>
+						<EdgeDataTable :columns="inventoryColumns" :rows="inventoryPageRows" rowKey="row_key" compact emptyTitle="No matching coverage records" emptyDescription="Change the item or coverage filter." />
 						<p class="muted" v-if="inventoryItem || inventoryRisk !== 'all'">Downloads include all records in the applied plan.</p>
 					</template>
 					<div v-else class="empty">No observed inventory demand is available for this scope.</div>
@@ -422,25 +422,28 @@ export default {
 </script>
 
 <style scoped>
-.planning-page { display:grid; gap:1rem; padding:1rem; }
+.planning-page { display:grid; grid-template-columns:minmax(0,1fr); min-width:0; max-width:100%; gap:1rem; padding:1rem; }
 .planning-header,.panel-heading,.header-actions { display:flex; align-items:flex-start; justify-content:space-between; gap:1rem; }
+.planning-header > div,.panel-heading > div,.panel-heading > span { min-width:0; overflow-wrap:anywhere; }
 .planning-header h2,.panel-heading h3 { margin:.15rem 0; }
 .eyebrow { margin:0; font-size:.72rem; font-weight:700; text-transform:uppercase; letter-spacing:.08em; opacity:.7; }
 .muted { opacity:.72; }
-.panel { border:1px solid var(--border-color,#dfe3e8); border-radius:12px; padding:1rem; background:var(--card-bg,var(--fg-color,#fff)); }
-.filter-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:.8rem; align-items:end; }
+.panel { min-width:0; border:1px solid var(--border-color,#dfe3e8); border-radius:12px; padding:1rem; background:var(--card-bg,var(--fg-color,#fff)); }
+.filter-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr)); gap:.8rem; align-items:end; }
 .filter-action { display:flex; align-items:end; margin-top:.75rem; }
-.inventory-navigation { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; margin-top:.75rem; }
-.inventory-navigation span { margin-right:auto; }
+.inventory-navigation { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; margin-block:.75rem; }
+.inventory-navigation span { flex:1 1 13rem; min-width:0; }
+.inventory-panel :deep(.edge-data-table-card) { max-width:100%; }
+.inventory-panel :deep(.edge-data-table-scroll) { max-height:min(60vh,36rem); }
 .edge-button { min-height:38px; border:1px solid var(--border-color,#dfe3e8); border-radius:8px; padding:.45rem .8rem; background:var(--control-bg,transparent); color:inherit; font-weight:600; }
 .edge-button.primary { width:100%; background:var(--primary,#171717); color:var(--primary-foreground,#fff); border-color:transparent; }
 .edge-button:disabled { opacity:.55; cursor:not-allowed; }
-.metric-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:.75rem; }
+.metric-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr)); gap:.75rem; }
 .metric-grid.compact { margin-top:.75rem; }
 .metric-card { border:1px solid var(--border-color,#dfe3e8); border-radius:10px; padding:.8rem; display:grid; gap:.3rem; }
 .metric-card span { font-size:.76rem; opacity:.7; } .metric-card strong { font-size:1.05rem; }
-.table-wrap { overflow:auto; margin-top:.75rem; } table { width:100%; border-collapse:collapse; min-width:760px; } th,td { padding:.65rem; border-bottom:1px solid var(--border-color,#e8ebee); text-align:left; vertical-align:top; } th { font-size:.74rem; text-transform:uppercase; letter-spacing:.04em; } .num { text-align:right; font-variant-numeric:tabular-nums; } td small { display:block; opacity:.65; margin-top:.1rem; }
-.warning-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:.75rem; margin-top:.75rem; }
+.table-wrap { min-width:0; max-width:100%; overflow:auto; margin-top:.75rem; } table { width:100%; border-collapse:collapse; min-width:760px; } th,td { padding:.65rem; border-bottom:1px solid var(--border-color,#e8ebee); text-align:left; vertical-align:top; } th { font-size:.74rem; text-transform:uppercase; letter-spacing:.04em; } .num { text-align:right; font-variant-numeric:tabular-nums; } td small { display:block; opacity:.65; margin-top:.1rem; }
+.warning-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr)); gap:.75rem; margin-top:.75rem; }
 .warning-card,.setup-message { border:1px solid var(--border-color,#dfe3e8); border-radius:10px; padding:.8rem; display:grid; gap:.4rem; }
 .warning-card small,.setup-message small { opacity:.72; line-height:1.45; }
 .setup-message { margin-top:.75rem; }

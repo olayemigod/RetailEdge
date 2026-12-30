@@ -1349,13 +1349,28 @@ test("Planning workspace separates applied assumptions and supports a 500-item c
     await planning.getByRole("button", { name: "Apply Plan", exact: true }).click();
     await expect.poll(() => Number(applied.sales_adjustment_percent)).toBe(25);
     await expect(planning.getByText(/Changes have not been applied/)).toHaveCount(0);
-    await planning.getByRole("button", { name: "Next", exact: true }).click();
+    // The wide ten-column table must not expand the whole page beyond the clipped shell.
+    await expect.poll(() => planning.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    const next = planning.getByRole("button", { name: "Next", exact: true });
+    await next.scrollIntoViewIfNeeded();
+    await expect(next).toBeInViewport();
+    await next.click();
     await expect(planning.getByText("51–100 of 6000 item-month records", { exact: true })).toBeVisible();
     await planning.getByRole("combobox", { name: "Find item", exact: true }).fill("Planning Product 499");
     await page.getByRole("option", { name: /Planning Product 499/ }).first().click();
     await expect(planning.getByText("1–12 of 12 item-month records", { exact: true })).toBeVisible();
     await expect(planning.getByText("PLAN-499", { exact: true }).first()).toBeVisible();
     await expect(planning.getByText("Nos", { exact: true }).first()).toBeVisible();
+
+    // The shared table switches to a card-like layout on narrow screens;
+    // the outer page and paging controls must remain within the viewport.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect.poll(() => planning.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    const previous = planning.getByRole("button", { name: "Previous", exact: true });
+    await previous.scrollIntoViewIfNeeded();
+    await expect(previous).toBeInViewport();
+    await expect(previous).toBeDisabled();
+    await expect(next).toBeDisabled();
   } finally {
     await context.close().catch(() => {});
   }
