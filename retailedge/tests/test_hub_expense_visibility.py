@@ -97,6 +97,7 @@ class TestHubExpenseVisibility(unittest.TestCase):
 		self.assertEqual(combined["unposted_cashier_total"], 1010)
 		self.assertEqual(combined["submitted_count"], 1)
 		self.assertEqual(combined["posting_blocked_count"], 2)
+		self.assertEqual(combined["posting_not_ready_count"], 3)
 		self.assertEqual(global_totals["unposted_cashier_total"], 6010)
 		self.assertEqual(
 			{r["source_reference"] for r in rows},
@@ -180,3 +181,40 @@ class TestHubExpenseVisibility(unittest.TestCase):
 			{row["source_type"] for row in rows if row["is_posted_expense"]},
 			{"Cashier / POS", "Business Expense", "Business Expense Reversal", "Supplier / Business"},
 		)
+
+	def test_neotex_observed_totals_awaiting_review_not_already_posting_blocked(self):
+		# Synthetic amounts reproduce only the aggregate evidence, not any real record.
+		self.db.execute("DELETE FROM `tabRetailEdge Cashier Expense`")
+		for idx in range(217):
+			self.db.execute(
+				"INSERT INTO `tabRetailEdge Cashier Expense` VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+				(
+					str(idx),
+					"Demo",
+					"HQ",
+					"2026-12-30",
+					"Transport",
+					14000 if idx < 216 else 212000,
+					"Submitted",
+					"Not Applicable",
+					"",
+					int(idx >= 158),
+					1,
+					"synthetic",
+					"",
+					"",
+					"",
+					"",
+					"2026-12-30",
+				),
+			)
+		with patch.object(register.frappe, "db", SimpleNamespace(sql=self.sql)):
+			summary = register._query_summary(self.query(True))
+			posted_only = register._query_summary(self.query(False))
+		self.assertEqual(summary["count"], 217)
+		self.assertEqual(summary["unposted_cashier_total"], 3236000)
+		self.assertEqual(summary["posted_expense_total"], 0)
+		self.assertEqual(summary["submitted_count"], 217)
+		self.assertEqual(summary["posting_not_ready_count"], 158)
+		self.assertEqual(summary["posting_blocked_count"], 0)
+		self.assertEqual(posted_only["count"], 0)

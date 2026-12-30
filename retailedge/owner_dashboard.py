@@ -152,6 +152,7 @@ def _attention_items(sections: dict[str, dict[str, Any]]) -> list[dict[str, Any]
 		("profitability", "Items Missing Recorded Cost", "warning", "Sold items have no recorded item cost", "/app/profitability-intelligence"),
 		("expenses", "Posting Blocked", "danger", "Expense posting is blocked", "/app/expense-register"),
 		("expenses", "Submitted for Review", "warning", "Expenses are awaiting review", "/app/expense-register"),
+		("expenses", "Posting Not Ready", "warning", "Cashier expenses are not posting-ready (may include submitted records)", "/app/expense-register"),
 		("receivables", "Over 90 Days", "danger", "Receivables are over 90 days overdue", "/app/customer-receivables"),
 		("receivables", "Overdue", "warning", "Customer balances are overdue", "/app/customer-receivables"),
 		("payables", "Over 90 Days", "danger", "Supplier balances are over 90 days overdue", "/app/supplier-payables"),

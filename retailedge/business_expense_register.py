@@ -363,6 +363,7 @@ def _query_summary(query: dict[str, Any]) -> dict[str, Any]:
 			"business_credits": 0,
 			"submitted_count": 0,
 			"posting_blocked_count": 0,
+			"posting_not_ready_count": 0,
 		}
 	rows = frappe.db.sql(
 		f"""
@@ -418,7 +419,17 @@ def _query_summary(query: dict[str, Any]) -> dict[str, Any]:
 						THEN 1
 						ELSE 0
 					END
-				), 0) AS posting_blocked_count
+				), 0) AS posting_blocked_count,
+				COALESCE(SUM(
+					CASE
+						WHEN expense_rows.source_type = 'Cashier / POS'
+							AND expense_rows.is_posted_expense = 0
+							AND expense_rows.expense_status IN ('Submitted', 'Pending Ledger', 'Posted')
+							AND expense_rows.posting_ready = 0
+						THEN 1
+						ELSE 0
+					END
+				), 0) AS posting_not_ready_count
 			FROM ({union_sql}) expense_rows
 		""",
 		values=values,
@@ -1125,6 +1136,11 @@ def _summary_cards(summary: dict[str, Any]) -> list[dict[str, Any]]:
 		{
 			"label": _("Posting Blocked"),
 			"value": cint(summary.get("posting_blocked_count")),
+			"type": "Int",
+		},
+		{
+			"label": _("Posting Not Ready"),
+			"value": cint(summary.get("posting_not_ready_count")),
 			"type": "Int",
 		},
 	]
