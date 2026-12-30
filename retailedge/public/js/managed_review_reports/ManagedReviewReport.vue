@@ -21,6 +21,7 @@
 			:subtitle="subtitle"
 			:columns="reportColumns"
 			:rows="visibleRows"
+			:sort="sort"
 			:summary="summary"
 			:pagination="pagination"
 			:loading="loading || metadataLoading"
@@ -153,7 +154,7 @@
 				<span>{{ rows.length.toLocaleString() }} matching row{{ rows.length === 1 ? "" : "s" }}</span>
 				<span v-if="filters.branch">Branch: {{ filters.branch }}</span>
 				<span v-else-if="filters.company">Company: {{ filters.company }}</span>
-				<span v-if="truncated">Showing the first {{ maxVisibleRows.toLocaleString() }} rows. Narrow the filters for a complete review.</span>
+				<span v-if="truncated">Showing the first {{ maxVisibleRows.toLocaleString() }} rows. Narrow the filters to sort and review all matching records.</span>
 			</template>
 		</EdgeReportShell>
 
@@ -261,21 +262,13 @@ export default {
 				...column,
 				fieldtype: column.fieldtype || column.type || "Data",
 				clickable: shiftLinks.has(column.fieldname),
+				sortable: !this.truncated && column.sortable !== false,
 			}));
 		},
 		sortedRows() {
-			if (!this.sort?.field) return this.rows;
-			const direction = this.sort.direction === "desc" ? -1 : 1;
-			const field = this.sort.field;
-			return [...this.rows].sort((left, right) => {
-				const a = left?.[field];
-				const b = right?.[field];
-				if (a === b) return 0;
-				if (a === null || a === undefined || a === "") return 1;
-				if (b === null || b === undefined || b === "") return -1;
-				if (typeof a === "number" && typeof b === "number") return (a - b) * direction;
-				return String(a).localeCompare(String(b), undefined, { numeric: true }) * direction;
-			});
+			if (!this.sort?.field || this.truncated) return this.rows;
+			const reports = window.EdgeSuiteReports || window.EdgeSuiteUI?.reports;
+			return reports?.sortMaterializedRows?.(this.rows, this.reportColumns, this.sort) || this.rows;
 		},
 		visibleRows() {
 			const start = (this.currentPage - 1) * this.pageSize;
@@ -352,6 +345,7 @@ export default {
 				this.summary = result.summary || [];
 				this.message = result.message || "";
 				this.truncated = Boolean(result.truncated);
+				if (this.truncated) this.sort = null;
 				this.maxVisibleRows = Number(result.max_visible_rows || this.maxVisibleRows || 1000);
 				this.currentPage = 1;
 			} catch (error) {
@@ -488,6 +482,7 @@ export default {
 			this.fetchData();
 		},
 		handleSortChange(sort) {
+			if (this.truncated) return;
 			this.sort = sort || null;
 			this.currentPage = 1;
 		},

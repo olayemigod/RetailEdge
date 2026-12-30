@@ -66,7 +66,7 @@ def get_consolidated_expense_register(
 	page_size: int | str = DEFAULT_PAGE_SIZE,
 	sort: dict[str, Any] | str | None = None,
 ) -> dict[str, Any]:
-	from retailedge.report_sorting import build_report_order_by, mark_report_columns
+	from retailedge.report_sorting import mark_report_columns
 
 	query = _prepare_query(_coerce_filters(filters))
 	page = max(1, cint(page) or 1)
@@ -77,29 +77,7 @@ def get_consolidated_expense_register(
 	total_pages = max(1, ceil(total_rows / page_size)) if total_rows else 1
 	if page > total_pages:
 		page = total_pages
-	normalized_sort, order_by = build_report_order_by(
-		sort,
-		"expense-register",
-		{
-			"name": "expense_rows.name",
-			"expense_date": "expense_rows.expense_date",
-			"branch": "expense_rows.branch",
-			"cashier": "expense_rows.cashier",
-			"expense_category": "expense_rows.expense_category",
-			"amount": "expense_rows.amount",
-			"expense_status": "expense_rows.expense_status",
-			"ledger_status": "expense_rows.ledger_status",
-			"posting_ready": "expense_rows.posting_ready",
-			"description": "expense_rows.description",
-			"source_type": "expense_rows.source_type",
-			"source_reference": "expense_rows.source_reference",
-			"expense_account": "expense_rows.expense_account",
-			"cost_center": "expense_rows.cost_center",
-			"payment_account": "expense_rows.payment_account",
-		},
-		default_order="expense_rows.expense_date DESC, expense_rows.sort_creation DESC, expense_rows.name DESC",
-		tie_breakers=("expense_rows.sort_creation DESC", "expense_rows.name DESC"),
-	)
+	normalized_sort, order_by = _consolidated_expense_sort(sort)
 	rows = _query_rows(query, limit=page_size, offset=(page - 1) * page_size, order_by=order_by)
 	rows = _map_account_categories(rows, company=query["company"])
 	return {
@@ -136,11 +114,42 @@ def get_consolidated_expense_register(
 	}
 
 
+def _consolidated_expense_sort(sort: dict[str, Any] | str | None):
+	from retailedge.report_sorting import build_report_order_by
+
+	return build_report_order_by(
+		sort,
+		"expense-register",
+		{
+			"name": "expense_rows.name",
+			"expense_date": "expense_rows.expense_date",
+			"branch": "expense_rows.branch",
+			"cashier": "expense_rows.cashier",
+			"expense_category": "expense_rows.expense_category",
+			"amount": "expense_rows.amount",
+			"expense_status": "expense_rows.expense_status",
+			"ledger_status": "expense_rows.ledger_status",
+			"posting_ready": "expense_rows.posting_ready",
+			"description": "expense_rows.description",
+			"source_type": "expense_rows.source_type",
+			"source_reference": "expense_rows.source_reference",
+			"expense_account": "expense_rows.expense_account",
+			"cost_center": "expense_rows.cost_center",
+			"payment_account": "expense_rows.payment_account",
+		},
+		default_order="expense_rows.expense_date DESC, expense_rows.sort_creation DESC, expense_rows.name DESC",
+		tie_breakers=("expense_rows.sort_creation DESC", "expense_rows.name DESC"),
+	)
+
+
 def get_consolidated_expense_export(
 	filters: dict[str, Any] | frappe._dict,
+	*,
+	sort: dict[str, Any] | str | None = None,
 ) -> dict[str, Any]:
 	query = _prepare_query(_coerce_filters(filters))
-	rows = _query_rows(query, limit=MAX_EXPORT_ROWS + 1, offset=0)
+	normalized_sort, order_by = _consolidated_expense_sort(sort)
+	rows = _query_rows(query, limit=MAX_EXPORT_ROWS + 1, offset=0, order_by=order_by)
 	if len(rows) > MAX_EXPORT_ROWS:
 		frappe.throw(
 			_(
@@ -152,6 +161,7 @@ def get_consolidated_expense_export(
 	summary = _query_summary(query)
 	return {
 		"columns": _columns(),
+		"sort": normalized_sort,
 		"rows": rows,
 		"summary": _summary_cards(summary),
 		"scope": {

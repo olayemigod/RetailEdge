@@ -74,7 +74,7 @@ export default {
 			error: "",
 			rows: [],
 			columns: [],
-			summary: [], reportSort: null,
+			summary: [], reportSort: null, appliedFilters: {}, requestSequence: 0,
 			menuItems: [],
 			tenantName: "",
 			branchName: "",
@@ -174,16 +174,20 @@ export default {
 			this.branchName = "";
 		},
 		applyFilters() { return this.fetchData(); },
-		async fetchData() {
-			if (!this.filters.company) return;
+		async fetchData(useApplied = false) {
+			const filters = useApplied === true ? { ...this.appliedFilters } : { ...this.filters };
+			if (!filters.company) return;
 			if (!this.reportProvider?.load) {
 				this.error = "The 13-Week Cash Commitments reporting service is unavailable.";
 				return;
 			}
+			const request = ++this.requestSequence;
 			this.loading = true;
 			this.error = "";
 			try {
-				const result = await this.reportProvider.load({ filters: { ...this.filters }, start: 0, page_length: 25, sort: this.reportSort });
+				const result = await this.reportProvider.load({ filters, start: 0, page_length: 25, sort: this.reportSort });
+				if (request !== this.requestSequence) return;
+				this.appliedFilters = filters;
 				this.rows = result.rows || [];
 				this.columns = result.columns || [];
 				this.summary = result.summary || []; this.reportSort = result.sort || null;
@@ -191,15 +195,17 @@ export default {
 				this.asOfDate = result.metadata?.as_of_date || this.asOfDate;
 				this.horizonWeeks = Number(result.metadata?.horizon_weeks || this.horizonWeeks || 13);
 			} catch (error) {
+				if (request !== this.requestSequence) return;
+				this.appliedFilters = {};
 				this.rows = [];
 				this.columns = [];
 				this.summary = [];
 				this.error = errorMessage(error, "13-Week Cash Commitments failed to load.");
 			} finally {
-				this.loading = false;
+				if (request === this.requestSequence) this.loading = false;
 			}
 		},
-		handleSortChange(sort) { this.reportSort = sort || null; return this.fetchData(); },
+		handleSortChange(sort) { this.reportSort = sort || null; return this.fetchData(true); },
 		rowKey(row, index) { return row.bucket || `cash-flow-outlook:${index}`; },
 		formatCell(value, column) { return this.formatValue(value, column.fieldtype, column.options || this.companyCurrency); },
 		formatValue(value, fieldtype, currency) {

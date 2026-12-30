@@ -160,7 +160,7 @@ def get_expense_register(
 	page_size: int | str = DEFAULT_PAGE_SIZE,
 	sort: dict[str, Any] | str | None = None,
 ) -> dict[str, Any]:
-	from retailedge.report_sorting import build_report_order_by, mark_report_columns
+	from retailedge.report_sorting import mark_report_columns
 
 	filters = _apply_operating_context_filters(_coerce_filters(filters))
 	if _use_consolidated_view(filters):
@@ -186,24 +186,7 @@ def get_expense_register(
 	fields = list(_BASE_ROW_FIELDS)
 	if show_cashier:
 		fields.insert(3, "cashier")
-	normalized_sort, order_by = build_report_order_by(
-		sort,
-		"expense-register",
-		{
-			"name": "name",
-			"expense_date": "expense_date",
-			"branch": "branch",
-			"cashier": "cashier",
-			"expense_category": "expense_category",
-			"amount": "amount",
-			"expense_status": "expense_status",
-			"ledger_status": "ledger_status",
-			"posting_ready": "posting_ready",
-			"description": "description",
-		},
-		default_order="expense_date desc, creation desc",
-		tie_breakers=("creation DESC", "name DESC"),
-	)
+	normalized_sort, order_by = _cashier_expense_sort(sort, show_cashier=show_cashier)
 	rows = frappe.get_list(
 		EXPENSE_DOCTYPE,
 		filters=query_filters,
@@ -234,21 +217,54 @@ def get_expense_register(
 	}
 
 
+def _cashier_expense_sort(sort: dict[str, Any] | str | None, *, show_cashier: bool):
+	from retailedge.report_sorting import build_report_order_by
+	if not show_cashier:
+		from retailedge.report_sorting import normalise_report_sort
+
+		normalized = normalise_report_sort(sort, "expense-register")
+		if normalized and normalized["field"] == "cashier":
+			sort = None
+
+	return build_report_order_by(
+		sort,
+		"expense-register",
+		{
+			"name": "name",
+			"expense_date": "expense_date",
+			"branch": "branch",
+			"cashier": "cashier",
+			"expense_category": "expense_category",
+			"amount": "amount",
+			"expense_status": "expense_status",
+			"ledger_status": "ledger_status",
+			"posting_ready": "posting_ready",
+			"description": "description",
+		},
+		default_order="expense_date desc, creation desc",
+		tie_breakers=("creation DESC", "name DESC"),
+	)
+
+
 @frappe.whitelist()
-def get_expense_register_export(filters: dict[str, Any] | str | None = None) -> dict[str, Any]:
+def get_expense_register_export(
+	filters: dict[str, Any] | str | None = None,
+	sort: dict[str, Any] | str | None = None,
+) -> dict[str, Any]:
 	filters = _apply_operating_context_filters(_coerce_filters(filters))
 	if _use_consolidated_view(filters):
-		return get_consolidated_expense_export(filters)
+		return get_consolidated_expense_export(filters, sort=sort)
 	query_filters = _build_query_filters(filters)
 	show_cashier = _can_view_other_cashiers()
 	fields = list(_BASE_ROW_FIELDS)
 	if show_cashier:
 		fields.insert(3, "cashier")
+	normalized_sort, order_by = _cashier_expense_sort(sort, show_cashier=show_cashier)
 	rows = frappe.get_list(
 		EXPENSE_DOCTYPE,
 		filters=query_filters,
 		fields=fields,
-		order_by="expense_date desc, creation desc",
+		order_by=order_by,
 		limit_page_length=MAX_EXPORT_ROWS + 1,
 	)
 	if len(rows) > MAX_EXPORT_ROWS:
@@ -260,6 +276,7 @@ def get_expense_register_export(filters: dict[str, Any] | str | None = None) -> 
 	summary = _get_summary(query_filters)
 	return {
 		"columns": _columns(show_cashier=show_cashier),
+		"sort": normalized_sort,
 		"rows": [_serialise_row(row, show_cashier=show_cashier) for row in rows],
 		"summary": _summary_cards(summary),
 	}

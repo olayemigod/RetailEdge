@@ -118,7 +118,7 @@ def mark_report_columns(columns: Iterable[Mapping[str, Any]], report_key: str) -
 	for raw in columns or []:
 		column = dict(raw or {})
 		field = str(column.get("fieldname") or column.get("key") or "").strip()
-		column["sortable"] = bool(field and field in allowed and column.get("sortable") is not False)
+		column["sortable"] = bool(field and field in allowed and not column.get("hidden") and column.get("sortable") is not False)
 		result.append(column)
 	return result
 
@@ -128,7 +128,7 @@ def apply_materialized_report_sort(
 	sort: Mapping[str, Any] | str | None,
 	report_key: str,
 	*,
-	visible_only: bool = False,
+	visible_only: bool = True,
 ) -> dict[str, str] | None:
 	columns = mark_report_columns(dataset.get("columns") or [], report_key)
 	if visible_only:

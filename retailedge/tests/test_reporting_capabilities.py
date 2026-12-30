@@ -120,7 +120,7 @@ def test_report_file_service_keeps_print_and_export_permissions_independent():
 	source = _read(FILES)
 	assert 'require_report_action(report_key, action="export"' in source
 	assert 'require_report_action(report_key, action="print"' in source
-	assert "get_report_dataset(report_key, filters)" in source
+	assert "get_report_dataset(report_key, filters, sort=sort)" in source
 	assert "get_report_export_data" not in source
 	for expected in (
 		'"xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"',

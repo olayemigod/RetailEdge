@@ -214,7 +214,7 @@ export default {
 			error: "",
 			rows: [],
 			columns: [],
-			summary: [], reportSort: null,
+			summary: [], reportSort: null, appliedFilters: {}, requestSequence: 0,
 			pagination: {},
 			scope: {},
 			menuItems: [],
@@ -519,22 +519,26 @@ export default {
 			else delete filters.group_by;
 			return filters;
 		},
-		async fetchData() {
-			if (!this.filters.company) return;
+		async fetchData(useApplied = false) {
+			const filters = useApplied === true ? { ...this.appliedFilters } : this.providerFilters();
+			if (!filters.company) return;
 			if (!this.reportProvider?.load) {
 				this.error = `The ${this.config.title} reporting service is unavailable.`;
 				return;
 			}
+			const request = ++this.requestSequence;
 			this.loading = true;
 			this.error = "";
 			try {
 				const pageSize = Number(this.filters.page_size || 50);
 				const start = Math.max(0, (this.currentPage - 1) * pageSize);
 				const result = await this.reportProvider.load({
-					filters: this.providerFilters(),
+					filters,
 					start,
 					page_length: pageSize, sort: this.reportSort,
 				});
+				if (request !== this.requestSequence) return;
+				this.appliedFilters = filters;
 				this.rows = result.rows || [];
 				this.columns = result.columns || [];
 				this.summary = result.summary || []; this.reportSort = result.sort || null;
@@ -551,17 +555,19 @@ export default {
 					has_next: this.currentPage < totalPages,
 				};
 			} catch (error) {
+				if (request !== this.requestSequence) return;
+				this.appliedFilters = {};
 				this.rows = [];
 				this.columns = [];
 				this.summary = [];
 				this.error = errorMessage(error, `${this.config.title} failed to load.`);
 			} finally {
-				this.loading = false;
+				if (request === this.requestSequence) this.loading = false;
 			}
 		},
 		async loadExportDataset() {
 			if (this.reportProvider?.exportReport) {
-				const result = await this.reportProvider.exportReport({ filters: this.providerFilters() });
+				const result = await this.reportProvider.exportReport({ filters: { ...this.appliedFilters }, sort: this.reportSort });
 				return {
 					columns: this.exportColumns(result.columns || this.columns),
 					rows: result.rows || [],
@@ -569,11 +575,10 @@ export default {
 					metadata: this.exportMetadata,
 				};
 			}
-			const fallbackMethod = this.config.analysis
-				? "retailedge.expense_analysis.get_expense_analysis_export"
-				: "retailedge.expense_register.get_expense_register_export";
+			const fallbackMethod = "retailedge.reporting_actions.get_report_export_data";
 			const result = await callMethod(fallbackMethod, {
-				filters: this.providerFilters(),
+				report_key: this.config.analysis ? "expense-analysis" : "expense-register",
+				filters: { ...this.appliedFilters }, sort: this.reportSort,
 			});
 			return {
 				columns: this.exportColumns(result.columns || this.columns),
@@ -595,17 +600,17 @@ export default {
 				datatype: card.datatype || card.type || "Data",
 			}));
 		},
-		handleSortChange(sort) { this.reportSort = sort || null; this.currentPage = 1; return this.fetchData(); },
+		handleSortChange(sort) { this.reportSort = sort || null; this.currentPage = 1; return this.fetchData(true); },
 		goToPage(page) {
 			const next = Math.max(1, Number(page || 1));
-			if (next === this.currentPage) return;
+			if (next === Number(this.pagination?.page || this.currentPage)) return;
 			this.currentPage = next;
-			this.fetchData();
+			this.fetchData(true);
 		},
 		setPageSize(pageSize) {
 			this.filters.page_size = Number(pageSize || 50);
 			this.currentPage = 1;
-			this.fetchData();
+			this.fetchData(true);
 		},
 		rowKey(row, index) {
 			return row?.group_key || row?.name || `${this.reportType}:${index}`;

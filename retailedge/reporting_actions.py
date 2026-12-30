@@ -7,6 +7,7 @@ import frappe
 from frappe import _
 from frappe.utils import cstr
 
+from retailedge.report_sorting import apply_materialized_report_sort, normalise_report_sort
 from retailedge.reporting_capabilities import require_report_action
 from retailedge.reporting_scope import constrain_report_filters
 
@@ -98,15 +99,34 @@ def _export_handler(report_key: str) -> Callable[..., dict[str, Any]]:
 	frappe.throw(_("Unsupported RetailEdge report export scope."))
 
 
-def get_report_dataset(report_key: str, filters: dict[str, Any] | str | None = None) -> dict[str, Any]:
+def get_report_dataset(
+	report_key: str,
+	filters: dict[str, Any] | str | None = None,
+	sort: dict[str, Any] | str | None = None,
+) -> dict[str, Any]:
 	"""Return the existing report-owned bounded dataset after caller authorization."""
 	resolved_filters = _coerce_filters(filters)
 	handler = _export_handler(report_key)
-	return handler(filters=resolved_filters)
+	key = cstr(report_key or "").strip().lower()
+	normalized = normalise_report_sort(sort, key)
+	if not normalized:
+		return handler(filters=resolved_filters)
+	# Query-paginated reports must use exactly the same database ordering as
+	# the visible page (including tie-breakers); materialized reports reuse
+	# their existing complete-dataset ordering and visible-column allowlist.
+	if key in {"cash-movement", "expense-register"}:
+		return handler(filters=resolved_filters, sort=normalized)
+	dataset = handler(filters=resolved_filters)
+	apply_materialized_report_sort(dataset, normalized, key, visible_only=True)
+	return dataset
 
 
 @frappe.whitelist()
-def get_report_export_data(report_key: str, filters: dict[str, Any] | str | None = None) -> dict[str, Any]:
+def get_report_export_data(
+	report_key: str,
+	filters: dict[str, Any] | str | None = None,
+	sort: dict[str, Any] | str | None = None,
+) -> dict[str, Any]:
 	"""Return a permission-checked bounded export dataset for one RetailEdge report."""
 	resolved_filters = frappe._dict(
 		constrain_report_filters(
@@ -117,7 +137,7 @@ def get_report_export_data(report_key: str, filters: dict[str, Any] | str | None
 	company = cstr(resolved_filters.get("company") or "").strip()
 	branch = cstr(resolved_filters.get("branch") or "").strip()
 	require_report_action(report_key, action="export", company=company, branch=branch)
-	return get_report_dataset(report_key, resolved_filters)
+	return get_report_dataset(report_key, resolved_filters, sort=sort)
 
 
 @frappe.whitelist()

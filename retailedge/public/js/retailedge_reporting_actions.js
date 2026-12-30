@@ -78,11 +78,13 @@
 
 	function reportParentFilters(component) {
 		const parent = component?.$parent;
+		if (parent?.appliedFilters?.company) return { ...parent.appliedFilters };
 		if (typeof parent?.providerFilters === "function") return parent.providerFilters() || {};
 		const filters = { ...(parent?.filters || {}) }; delete filters.page_size; return filters;
 	}
 	function reportParentPageState(component) {
-		const parent = component?.$parent; const pageLength = Math.max(1, Number(parent?.filters?.page_size || 50)); const page = Math.max(1, Number(parent?.currentPage || parent?.pagination?.page || 1));
+		const parent = component?.$parent; const pagination = component?.$attrs?.pagination || parent?.pagination || {};
+		const pageLength = Math.max(1, Number(pagination.page_size || parent?.filters?.page_size || component?.$attrs?.rows?.length || 50)); const page = Math.max(1, Number(pagination.page || parent?.currentPage || 1));
 		return { pageLength, start: Math.max(0, (page - 1) * pageLength) };
 	}
 	function reportActionError(error, fallback) {
@@ -93,9 +95,9 @@
 	async function getCapabilities(reportKey, company = "", branch = "") {
 		return callMethod("retailedge.reporting_capabilities.get_shell_capabilities", { report_key: reportKey, scope_type: "report", company, branch });
 	}
-	async function exportReport({ reportKey, filters = {}, options = {}, start = 0, pageLength = 50 } = {}) {
+	async function exportReport({ reportKey, filters = {}, options = {}, start = 0, pageLength = 50, sort = null } = {}) {
 		const format = String(options.format || "xlsx").toLowerCase();
-		const body = new URLSearchParams({ report_key: reportKey, filters: JSON.stringify(filters || {}), options: JSON.stringify(options || {}), start: String(Math.max(0, Number(start || 0))), page_length: String(Math.max(1, Number(pageLength || 50))) });
+		const body = new URLSearchParams({ report_key: reportKey, filters: JSON.stringify(filters || {}), options: JSON.stringify(options || {}), sort: JSON.stringify(sort), start: String(Math.max(0, Number(start || 0))), page_length: String(Math.max(1, Number(pageLength || 50))) });
 		const response = await fetch("/api/method/retailedge.reporting_files.download_report", { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8", "X-Frappe-CSRF-Token": csrfToken() }, credentials: "same-origin", body: body.toString() });
 		if (!response.ok) {
 			let message = `Report export failed (${response.status}).`;
@@ -107,8 +109,8 @@
 		if (!exportRuntime?.downloadVerified) throw new Error("The EdgeSuite verified-download runtime is unavailable.");
 		exportRuntime.downloadVerified({ bytes, format, mime, filename }, window); return true;
 	}
-	async function printReport({ reportKey, filters = {} } = {}) {
-		const result = await callMethod("retailedge.reporting_files.get_report_print_html", { report_key: reportKey, filters });
+	async function printReport({ reportKey, filters = {}, sort = null } = {}) {
+		const result = await callMethod("retailedge.reporting_files.get_report_print_html", { report_key: reportKey, filters, sort });
 		if (!result?.html) throw new Error("The report print view is empty.");
 		const popup = window.open("", "_blank"); if (!popup) throw new Error("The browser blocked the report print window.");
 		try { popup.opener = null; } catch (_error) { /* Best-effort isolation. */ }
@@ -139,7 +141,7 @@
 		filters[toKey] = "";
 		if (typeof parent.page === "number") parent.page = 1;
 		if (typeof parent.currentPage === "number") parent.currentPage = 1;
-		if (parent.pagination && typeof parent.pagination === "object" && "page" in parent.pagination) parent.pagination.page = 1;
+		if (!parent.appliedFilters?.company && parent.pagination && typeof parent.pagination === "object" && "page" in parent.pagination) parent.pagination.page = 1;
 		return true;
 	}
 	function installSmartDatePolicy(runtime = window.EdgeSuiteUI) {
@@ -187,12 +189,12 @@
 			mounted() { this.refreshCapabilities(); },
 			methods: {
 				async refreshCapabilities() { const reportKey = activeReportKey(); if (!reportKey) return; try { this.capabilities = await getCapabilities(reportKey); } catch (error) { this.capabilities = { can_view: true, can_print: false, can_export: false }; console.warn("RetailEdge report capabilities unavailable", error); } },
-				async handleExport(options) { const reportKey = activeReportKey(); if (!reportKey || !this.capabilities.can_export) return; const { start, pageLength } = reportParentPageState(this); this.exportBusy = true; try { await exportReport({ reportKey, filters: reportParentFilters(this), options, start, pageLength }); } catch (error) { reportActionError(error, "The report could not be exported."); } finally { this.exportBusy = false; } },
-				async handlePrint() { const reportKey = activeReportKey(); if (!reportKey || !this.capabilities.can_print) return; this.printBusy = true; try { await printReport({ reportKey, filters: reportParentFilters(this) }); } catch (error) { reportActionError(error, "The report print view could not be prepared."); } finally { this.printBusy = false; } },
+				async handleExport(options) { const reportKey = activeReportKey(); if (!reportKey || !this.capabilities.can_export || this.$attrs.loading) return; const { start, pageLength } = reportParentPageState(this); this.exportBusy = true; try { await exportReport({ reportKey, filters: reportParentFilters(this), sort: this.$attrs.sort || null, options, start, pageLength }); } catch (error) { reportActionError(error, "The report could not be exported."); } finally { this.exportBusy = false; } },
+				async handlePrint() { const reportKey = activeReportKey(); if (!reportKey || !this.capabilities.can_print || this.$attrs.loading) return; this.printBusy = true; try { await printReport({ reportKey, filters: reportParentFilters(this), sort: this.$attrs.sort || null }); } catch (error) { reportActionError(error, "The report print view could not be prepared."); } finally { this.printBusy = false; } },
 			},
 			render() {
 				const reportKey = activeReportKey(); if (!reportKey) return h(baseReportShell, this.$attrs, this.$slots); const rows = Array.isArray(this.$attrs.rows) ? this.$attrs.rows : [];
-				return h(baseReportShell, { ...this.$attrs, exportEnabled: Boolean(rows.length && this.capabilities.can_export), printEnabled: Boolean(rows.length && this.capabilities.can_print), exportBusy: this.exportBusy, printBusy: this.printBusy, exportInitialOptions: { scope: "all_filtered", include_summary: true, include_filters: true, include_charts: false, include_letterhead: false, include_title: true, include_generated_metadata: true, include_totals: false }, onExport: this.handleExport, onPrint: this.handlePrint }, this.$slots);
+				return h(baseReportShell, { ...this.$attrs, exportEnabled: Boolean(rows.length && !this.$attrs.loading && this.capabilities.can_export), printEnabled: Boolean(rows.length && !this.$attrs.loading && this.capabilities.can_print), exportBusy: this.exportBusy, printBusy: this.printBusy, exportInitialOptions: { scope: "all_filtered", include_summary: true, include_filters: true, include_charts: false, include_letterhead: false, include_title: true, include_generated_metadata: true, include_totals: false }, onExport: this.handleExport, onPrint: this.handlePrint }, this.$slots);
 			},
 		});
 		const GovernedLegacyExportMenu = defineComponent({ name: "RetailEdgeGovernedLegacyExportMenu", inheritAttrs: false, render() { if (activeReportKey()) return null; return h(baseExportMenu, this.$attrs, this.$slots); } });

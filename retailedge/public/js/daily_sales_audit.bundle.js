@@ -32,7 +32,7 @@ function registerDailySalesAuditProvider(target = window) {
 				metadata: { ...(result.metadata || {}), scan: result.scan || {} },
 			};
 		},
-		exportReport: async ({ filters = {} } = {}) => callMethod(EXPORT_METHOD, { report_key: REPORT_KEY, filters: { ...filters } }),
+		exportReport: async ({ filters = {}, sort = null } = {}) => callMethod(EXPORT_METHOD, { report_key: REPORT_KEY, filters: { ...filters }, sort }),
 	});
 	reports.registerProvider(REPORT_PRODUCT, REPORT_KEY, provider);
 	return provider;

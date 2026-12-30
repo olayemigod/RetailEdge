@@ -165,7 +165,7 @@ def get_cash_movement(
 	page_size: int | str = DEFAULT_PAGE_SIZE,
 	sort: dict[str, Any] | str | None = None,
 ) -> dict[str, Any]:
-	from retailedge.report_sorting import build_report_order_by, mark_report_columns
+	from retailedge.report_sorting import mark_report_columns
 
 	filters = _coerce_filters(filters)
 	query = _prepare_query(filters)
@@ -180,24 +180,7 @@ def get_cash_movement(
 	total_pages = max(1, ceil(total_rows / page_size)) if total_rows else 1
 	if page > total_pages:
 		page = total_pages
-	normalized_sort, order_by = build_report_order_by(
-		sort,
-		"cash-movement",
-		{
-			"posting_date": "gle.posting_date",
-			"account": "gle.account",
-			"branch": "branch",
-			"movement_type": "movement_type",
-			"payment_method": "payment_method",
-			"money_in": "gle.debit",
-			"money_out": "gle.credit",
-			"net_change": "(gle.debit - gle.credit)",
-			"voucher_type": "gle.voucher_type",
-			"voucher_no": "gle.voucher_no",
-		},
-		default_order="gle.posting_date DESC, gle.creation DESC, gle.name DESC",
-		tie_breakers=("gle.posting_date DESC", "gle.creation DESC", "gle.name DESC"),
-	)
+	normalized_sort, order_by = _cash_movement_sort(sort)
 	rows = _query_rows(query, limit=page_size, offset=(page - 1) * page_size, order_by=order_by)
 	return {
 		"columns": mark_report_columns(_columns(), "cash-movement"),
@@ -222,10 +205,37 @@ def get_cash_movement(
 	}
 
 
+def _cash_movement_sort(sort: dict[str, Any] | str | None):
+	from retailedge.report_sorting import build_report_order_by
+
+	return build_report_order_by(
+		sort,
+		"cash-movement",
+		{
+			"posting_date": "gle.posting_date",
+			"account": "gle.account",
+			"branch": "branch",
+			"movement_type": "movement_type",
+			"payment_method": "payment_method",
+			"money_in": "gle.debit",
+			"money_out": "gle.credit",
+			"net_change": "(gle.debit - gle.credit)",
+			"voucher_type": "gle.voucher_type",
+			"voucher_no": "gle.voucher_no",
+		},
+		default_order="gle.posting_date DESC, gle.creation DESC, gle.name DESC",
+		tie_breakers=("gle.posting_date DESC", "gle.creation DESC", "gle.name DESC"),
+	)
+
+
 @frappe.whitelist()
-def get_cash_movement_export(filters: dict[str, Any] | str | None = None) -> dict[str, Any]:
+def get_cash_movement_export(
+	filters: dict[str, Any] | str | None = None,
+	sort: dict[str, Any] | str | None = None,
+) -> dict[str, Any]:
 	query = _prepare_query(_coerce_filters(filters))
-	rows = _query_rows(query, limit=MAX_EXPORT_ROWS + 1, offset=0)
+	normalized_sort, order_by = _cash_movement_sort(sort)
+	rows = _query_rows(query, limit=MAX_EXPORT_ROWS + 1, offset=0, order_by=order_by)
 	if len(rows) > MAX_EXPORT_ROWS:
 		frappe.throw(
 			_(
@@ -236,6 +246,7 @@ def get_cash_movement_export(filters: dict[str, Any] | str | None = None) -> dic
 	summary = _query_summary(query)
 	return {
 		"columns": _columns(),
+		"sort": normalized_sort,
 		"rows": rows,
 		"summary": _summary_cards(summary, currency=query["currency"]),
 		"scope": {

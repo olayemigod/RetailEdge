@@ -150,7 +150,7 @@ export default {
 			error: "",
 			rows: [],
 			columns: [],
-			summary: [], reportSort: null,
+			summary: [], reportSort: null, appliedFilters: {},
 			pagination: {},
 			scan: {},
 			scope: {},
@@ -351,8 +351,9 @@ export default {
 			const { page_size: _pageSize, ...filters } = this.filters;
 			return filters;
 		},
-		async fetchData() {
-			if (!this.filters.company || !this.filters.from_date || !this.filters.as_on_date) return;
+		async fetchData(useApplied = false) {
+			const filters = useApplied === true ? { ...this.appliedFilters } : this.providerFilters();
+			if (!filters.company || !filters.from_date || !filters.as_on_date) return;
 			if (!this.reportProvider?.load) {
 				this.error = "The Stock & Accounting Integrity reporting service is unavailable.";
 				return;
@@ -365,11 +366,12 @@ export default {
 				const pageSize = Number(this.filters.page_size || 50);
 				const start = Math.max(0, (this.currentPage - 1) * pageSize);
 				const result = await this.reportProvider.load({
-					filters: this.providerFilters(),
+					filters,
 					start,
 					page_length: pageSize, sort: this.reportSort,
 				});
 				if (requestToken !== this.loadToken) return;
+				this.appliedFilters = filters;
 				this.rows = result.rows || [];
 				this.columns = result.columns || [];
 				this.summary = result.summary || []; this.reportSort = result.sort || null;
@@ -390,6 +392,7 @@ export default {
 				};
 			} catch (error) {
 				if (requestToken !== this.loadToken) return;
+				this.appliedFilters = {};
 				this.rows = [];
 				this.columns = [];
 				this.summary = [];
@@ -401,7 +404,7 @@ export default {
 		},
 		async loadExportDataset() {
 			const result = this.reportProvider?.export
-				? await this.reportProvider.export({ filters: this.providerFilters() })
+				? await this.reportProvider.export({ filters: { ...this.appliedFilters }, sort: this.reportSort })
 				: {};
 			return {
 				columns: result.columns || this.columns,
@@ -414,17 +417,17 @@ export default {
 				].concat(result.company_currency ? [{ label: "Company Currency", value: result.company_currency }] : []),
 			};
 		},
-		handleSortChange(sort) { this.reportSort = sort || null; this.currentPage = 1; return this.fetchData(); },
+		handleSortChange(sort) { this.reportSort = sort || null; this.currentPage = 1; return this.fetchData(true); },
 		goToPage(page) {
 			const next = Math.max(1, Number(page || 1));
-			if (next === this.currentPage) return;
+			if (next === Number(this.pagination?.page || this.currentPage)) return;
 			this.currentPage = next;
-			this.fetchData();
+			this.fetchData(true);
 		},
 		setPageSize(pageSize) {
 			this.filters.page_size = Number(pageSize || 50);
 			this.currentPage = 1;
-			this.fetchData();
+			this.fetchData(true);
 		},
 		openReportCell(payload) {
 			if (!this.canUseNativeDesk) return;
