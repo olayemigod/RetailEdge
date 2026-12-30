@@ -58,10 +58,22 @@ class RetailEdgePlanningScenario(Document):
 				frappe.throw(_("{0} must be between {1}% and {2}%.").format(label, minimum, maximum))
 			self.set(fieldname, value)
 
-		forecast_inputs_changed = self.is_new() or any(self.has_value_changed(fieldname) for fieldname in _FORECAST_DEFINING_FIELDS)
+		previous = self.get_doc_before_save() if not self.is_new() else None
+		# A blank Link may be read from storage as NULL or an empty string.
+		branch_changed = previous is not None and str(previous.get("branch") or "") != str(self.branch or "")
+		forecast_inputs_changed = self.is_new() or branch_changed or any(
+			self.has_value_changed(fieldname) for fieldname in _FORECAST_DEFINING_FIELDS if fieldname != "branch"
+		)
 		if not self.is_new() and self.status in {"Active", "Archived"} and forecast_inputs_changed:
 			frappe.throw(_("Return this Planning Scenario to Draft before changing its forecast scope or assumptions."))
-		self.flags.refresh_forecast_snapshot = bool(forecast_inputs_changed or not self.forecast_snapshot_json)
+		# Read-only UI metadata does not by itself protect document API writes.
+		# Restore the persisted server-owned baseline on an ordinary save.
+		if previous and not forecast_inputs_changed:
+			for fieldname in ("forecast_snapshot_json", "snapshot_version", "snapshot_generated_at"):
+				self.set(fieldname, previous.get(fieldname))
+		self.flags.refresh_forecast_snapshot = bool(
+			forecast_inputs_changed or (self.status == "Draft" and not self.forecast_snapshot_json)
+		)
 
 	def before_save(self):
 		if self.flags.get("refresh_forecast_snapshot"):

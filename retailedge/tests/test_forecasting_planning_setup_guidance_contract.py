@@ -39,7 +39,8 @@ def test_budget_remediation_uses_only_existing_permission_aware_destinations():
 def test_planning_setup_guidance_preserves_accounting_and_scenario_boundaries():
 	source = _source()
 	assert "Forecast and Plan are analytical only and do not create transactions." in source
-	assert ':disabled="!filters.company || !canCreateScenario || !canUseNativeDesk"' in source
+	assert 'v-if="canUseNativeDesk && canCreateScenario"' in source
+	assert ':disabled="!canSaveScenario"' in source
 	assert "window.EdgeSuiteUI?.openCreateSurface" in source
 	assert "customerFacingCopy(d.reason" in source
 	assert "customerFacingCopy(meta.reason" in source

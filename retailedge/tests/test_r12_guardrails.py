@@ -72,7 +72,7 @@ class TestR12AccountingTruth(FrappeTestCase):
 	@patch("retailedge.planning_intelligence.frappe.has_permission", return_value=True)
 	@patch("retailedge.planning_intelligence.frappe.get_list")
 	def test_gl_forecast_excludes_period_closing_vouchers(self, get_list, has_permission):
-		get_list.side_effect = [["Income - TC"], []]
+		get_list.side_effect = [[{"name": "Income - TC"}], []]
 		rows = _monthly_gl_actuals("Test Company", "2026-06-01", "2026-06-30", root_type="Income")
 		self.assertEqual(rows, [{"period_start": "2026-06-01", "actual": 0.0}])
 		gl_filters = get_list.call_args_list[1].kwargs["filters"]
@@ -200,15 +200,19 @@ class TestR12PlanningExport(FrappeTestCase):
 			"domains": {
 				"sales": {"available": True},
 				"cash": {"available": True, "commitment_rows": [{"period_start": "2026-09-01", "receivables_due": 50, "payables_due": 20, "net_known_due": 30}]},
-				"inventory": {"available": True, "rows": [{"period_start": "2026-09-01", "item_code": "ITEM-A", "stock_uom": "Nos", "forecast_demand_qty": 5, "planned_demand_qty": 6, "cumulative_planned_demand_qty": 6, "current_projected_qty": 4, "coverage_shortfall_qty": 2, "coverage_risk": True, "replenishment_status": "Below reorder"}]},
+				"inventory": {"available": True, "rows": [{"period_start": "2026-09-01", "item_code": "ITEM-A", "item_name": "Solar Generator", "stock_uom": "Nos", "forecast_demand_qty": 5, "planned_demand_qty": 6, "cumulative_planned_demand_qty": 6, "current_projected_qty": 4, "coverage_shortfall_qty": 2, "coverage_risk": True, "replenishment_status": "Below reorder"}]},
 				"budget": {"available": True, "summary": [{"key": "remaining_budget", "label": "Remaining Budget", "value": 1000, "datatype": "Currency", "available": True}], "controls": [{"family": "Budget", "label": "Budget pressure", "value": 90, "datatype": "Percent", "severity": "warning"}]},
 				"expenses": {"available": False, "title": "Accounting Expenses", "reason": "Not available"},
 			},
 		}
 		export = _build_planning_export(dataset)
 		sections = {row["section"] for row in export["rows"]}
+		coverage = [row for row in export["rows"] if row["section"] == "Inventory Coverage"]
+		self.assertEqual(len(coverage), 5)
+		self.assertTrue(all(row["item_name"] == "Solar Generator" and row["reference"] == "ITEM-A" and row["unit"] == "Nos" for row in coverage))
+		self.assertEqual(export["assumptions"], dataset["assumptions"])
 		self.assertTrue({"Planning Timeline", "Known Due Commitments", "Inventory Coverage", "Budget Summary", "Budget Controls", "Assumptions", "Availability"}.issubset(sections))
-		self.assertEqual([column["fieldname"] for column in export["columns"]], ["domain", "section", "period_start", "reference", "metric", "value", "unit", "status", "notes"])
+		self.assertEqual([column["fieldname"] for column in export["columns"]], ["domain", "section", "period_start", "item_name", "reference", "metric", "value", "unit", "status", "notes"])
 
 
 class TestR12NumericHardening(FrappeTestCase):

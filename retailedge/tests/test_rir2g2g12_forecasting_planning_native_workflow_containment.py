@@ -22,10 +22,11 @@ def test_planning_scenario_native_form_actions_are_explicitly_contained():
 	source = PLANNING.read_text(encoding="utf-8")
 	assert "Advanced: Save Scenario" in source
 	assert "Advanced: Open Scenario" in source
-	assert ':disabled="!filters.company || !canCreateScenario || !canUseNativeDesk"' in source
-	assert ':disabled="!canUseNativeDesk"' in source
-	assert "if (!this.canUseNativeDesk || !this.canCreateScenario || !this.filters.company) return" in source
-	assert 'if (this.canUseNativeDesk && this.scenarioName) frappe.set_route("Form", "RetailEdge Planning Scenario", this.scenarioName)' in source
+	assert 'v-if="canUseNativeDesk && canCreateScenario"' in source
+	assert ':disabled="!canSaveScenario"' in source
+	assert 'v-if="canUseNativeDesk"' in source
+	assert "if (!this.canSaveScenario) return" in source
+	assert 'if (this.canUseNativeDesk && this.scenarioName && !this.scenarioLoading && !this.scenarioError) frappe.set_route("Form", "RetailEdge Planning Scenario", this.scenarioName)' in source
 
 
 def test_edgesuite_forecast_to_planning_transition_remains_available():
