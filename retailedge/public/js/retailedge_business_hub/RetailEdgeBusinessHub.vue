@@ -101,7 +101,7 @@
 									<span class="home-kpi-card-icon"><EdgeIcon :name="kpiIcon(card.label)" size="sm" /></span>
 								</span>
 								<strong :title="formatHomeValue(card, { compact: false })">{{ formatHomeValue(card) }}</strong>
-								<small>{{ card.time_basis === "current" ? "Current position" : (homePeriod.label || "Selected period") }}</small>
+								<small>{{ card.time_basis === "current" ? "Current position" : (homePeriod.label || "Selected period") }}<span v-if="card.label === 'Unposted Cashier Expenses'"> · Not posted to ledger</span></small>
 							</button>
 						</div>
 						<EdgeEmptyState
@@ -842,6 +842,13 @@ export default {
 			if (row.drill_field && row.drill_value) {
 				filters[row.drill_field] = row.drill_value;
 			}
+			if (chart.key === "expense_mix" && series?.key) {
+				if (series.key === "posted") filters.include_unposted_cashier_expenses = 0;
+				if (series.key === "unposted") {
+					filters.include_unposted_cashier_expenses = 1;
+					filters.source_type = "Cashier / POS";
+				}
+			}
 			if (chart.key === "cash_flow" && series?.key) {
 				if (series.key === "money_in") filters.movement_type = "Money In";
 				if (series.key === "money_out") filters.movement_type = "Money Out";
@@ -943,6 +950,8 @@ export default {
 			return {
 				Sales: "chart",
 				Expenses: "wallet",
+				"Posted Expenses": "wallet",
+				"Unposted Cashier Expenses": "wallet",
 				Receivables: "report",
 				Payables: "wallet",
 				"Stock Value": "layers",
