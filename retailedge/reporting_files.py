@@ -219,11 +219,12 @@ def download_report(
     options: str | dict | None = None,
     start: int | str = 0,
     page_length: int | str = 50,
+    sort: str | dict | None = None,
 ):
     filters = _json_dict(filters)
     options = _normalize_options(options)
     require_report_action(report_key, action="export", company=filters.get("company"), branch=filters.get("branch"))
-    dataset = get_report_dataset(report_key, filters)
+    dataset = get_report_dataset(report_key, filters, sort=sort)
     columns, rows, summary = _normalise_dataset(dataset)
     columns = _select_columns(columns, options["columns"])
     rows = _slice_rows(rows, options, cint(start), cint(page_length))
@@ -246,10 +247,11 @@ def get_report_print_html(
     filters: str | dict | None = None,
     start: int | str = 0,
     page_length: int | str = 50,
+    sort: str | dict | None = None,
 ) -> dict:
     filters = _json_dict(filters)
     require_report_action(report_key, action="print", company=filters.get("company"), branch=filters.get("branch"))
-    dataset = get_report_dataset(report_key, filters)
+    dataset = get_report_dataset(report_key, filters, sort=sort)
     columns, rows, summary = _normalise_dataset(dataset)
     options = {
         "include_title": True,

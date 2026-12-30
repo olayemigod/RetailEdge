@@ -40,7 +40,7 @@
 		>
 			<template #actions>
 				<EdgeExportMenu
-					v-if="rows.length"
+					v-if="rows.length && !loading && !metadataLoading"
 					:dataset="exportDataset"
 					:loadDataset="loadExportDataset"
 				/>
@@ -137,7 +137,7 @@ export default {
 			companyCurrency: "",
 			showCosts: false,
 			itemLabel: "",
-			sort: null,
+			sort: null, appliedFilters: {}, requestSequence: 0,
 			filters: {
 				company: "",
 				branch: "",
@@ -181,7 +181,7 @@ export default {
 		exportDataset() {
 			return {
 				title: "Inventory Intelligence",
-				filename: `ProcessEdge Retail Inventory Intelligence ${this.filters.company || ""}`.trim(),
+				filename: `ProcessEdge Retail Inventory Intelligence ${this.appliedFilters.company || ""}`.trim(),
 				columns: this.columns,
 				rows: this.rows,
 				filters: this.exportFilters,
@@ -196,7 +196,7 @@ export default {
 				lookback_days: "Evidence Window (Days)",
 			};
 			return Object.entries(labels)
-				.map(([key, label]) => ({ label, value: this.filters[key] }))
+				.map(([key, label]) => ({ label, value: this.appliedFilters[key] }))
 				.filter((entry) => entry.value !== "" && entry.value !== null && entry.value !== undefined && entry.value !== "All");
 		},
 		exportMetadata() {
@@ -204,7 +204,7 @@ export default {
 				{ label: "Current Stock Source", value: "Current stock balances" },
 				{ label: "Demand Source", value: "Bounded historical outward stock movement" },
 				{ label: "Replenishment Source", value: "Configured item reorder rules" },
-				{ label: "Zero-stock Visibility", value: this.includeZero ? "Included" : "Excluded by filter" },
+				{ label: "Zero-stock Visibility", value: Number(this.appliedFilters.include_zero) ? "Included" : "Excluded by filter" },
 				{ label: "Stock Cover", value: "Historical estimate, not forecast" },
 				{ label: "Cost Visibility", value: this.showCosts ? "Included" : "Hidden by cost-visibility settings" },
 			];
@@ -336,18 +336,22 @@ export default {
 			const { page_size: _pageSize, ...filters } = this.filters;
 			return filters;
 		},
-		async fetchData() {
-			if (!this.filters.company) return;
+		async fetchData(useApplied = false) {
+			const filters = useApplied === true ? { ...this.appliedFilters } : this.requestFilters();
+			if (!filters.company) return;
+			const request = ++this.requestSequence;
 			this.loading = true;
 			this.error = "";
 			try {
 				const result = await callMethod(this.pageMethod, {
-					filters: this.requestFilters(),
+					filters,
 					page: this.currentPage,
 					page_size: Number(this.filters.page_size || 50),
 					sort_field: this.sort?.field || "",
 					sort_direction: this.sort?.direction || "",
 				});
+				if (request !== this.requestSequence) return;
+				this.appliedFilters = filters;
 				this.rows = result.rows || [];
 				this.columns = result.columns || [];
 				this.summary = result.summary || [];
@@ -357,17 +361,19 @@ export default {
 				this.companyCurrency = result.company_currency || "";
 				this.showCosts = Boolean(Number(result.show_costs));
 			} catch (error) {
+				if (request !== this.requestSequence) return;
+				this.appliedFilters = {};
 				this.rows = [];
 				this.columns = [];
 				this.summary = [];
 				this.error = errorMessage(error, "Inventory Intelligence failed to load.");
 			} finally {
-				this.loading = false;
+				if (request === this.requestSequence) this.loading = false;
 			}
 		},
 		async loadExportDataset() {
 			const result = await callMethod(this.exportMethod, {
-				filters: this.requestFilters(),
+				filters: { ...this.appliedFilters },
 				sort_field: this.sort?.field || "",
 				sort_direction: this.sort?.direction || "",
 			});
@@ -378,9 +384,9 @@ export default {
 				metadata: this.exportMetadata,
 			};
 		},
-		changeSort(next) { this.sort = next; this.currentPage = 1; this.fetchData(); },
-		goToPage(page) { this.currentPage = Math.max(1, Number(page || 1)); this.fetchData(); },
-		setPageSize(pageSize) { this.filters.page_size = Number(pageSize || 50); this.currentPage = 1; this.fetchData(); },
+		changeSort(next) { this.sort = next; this.currentPage = 1; this.fetchData(true); },
+		goToPage(page) { this.currentPage = Math.max(1, Number(page || 1)); this.fetchData(true); },
+		setPageSize(pageSize) { this.filters.page_size = Number(pageSize || 50); this.currentPage = 1; this.fetchData(true); },
 		openReportCell(payload) {
 			if (!this.canUseNativeDesk) return;
 			if (payload?.column?.fieldname === "item_code" && payload.value) {

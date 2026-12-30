@@ -160,7 +160,7 @@ export default {
 			columns: [],
 			summary: [],
 			excludedInvoiceSources: [],
-			reportSort: null,
+			reportSort: null, appliedFilters: {}, requestSequence: 0,
 			pagination: {},
 			menuItems: [],
 			tenantName: "",
@@ -227,7 +227,7 @@ export default {
 		exportDataset() {
 			return {
 				title: "Payment & Settlement Analysis",
-				filename: ("ProcessEdge Retail Payment Settlement Analysis " + (this.filters.company || "")).trim(),
+				filename: ("ProcessEdge Retail Payment Settlement Analysis " + (this.appliedFilters.company || "")).trim(),
 				columns: this.exportColumns(this.columns),
 				rows: this.rows,
 				filters: this.exportFilters,
@@ -236,7 +236,7 @@ export default {
 					{ label: "Source", value: "Submitted Payment Entries and original invoice tender" },
 					{ label: "Invoice sources not included", value: this.excludedInvoiceSources.join(", ") || "None" },
 					{ label: "Scope", value: this.scopeLabel },
-					{ label: "Grouping", value: this.filters.group_by },
+					{ label: "Grouping", value: this.appliedFilters.group_by },
 				],
 			};
 		},
@@ -253,7 +253,7 @@ export default {
 				mode_of_payment: "Mode of Payment",
 			};
 			return Object.entries(labels)
-				.map(([key, label]) => ({ label, value: this.filters[key] }))
+				.map(([key, label]) => ({ label, value: this.appliedFilters[key] }))
 				.filter((entry) => entry.value !== "" && entry.value !== "All" && entry.value !== null && entry.value !== undefined);
 		},
 	},
@@ -435,23 +435,27 @@ export default {
 			const { page_size: _pageSize, ...filters } = this.filters;
 			return filters;
 		},
-		async fetchData() {
-			if (!this.filters.company) return;
+		async fetchData(useApplied = false) {
+			const filters = useApplied === true ? { ...this.appliedFilters } : this.providerFilters();
+			if (!filters.company) return;
 			if (!this.reportProvider?.load) {
 				this.error = "The Payment & Settlement Analysis reporting service is unavailable.";
 				return;
 			}
+			const request = ++this.requestSequence;
 			this.loading = true;
 			this.error = "";
 			try {
 				const pageSize = Number(this.filters.page_size || 50);
 				const start = Math.max(0, (this.currentPage - 1) * pageSize);
 				const result = await this.reportProvider.load({
-					filters: this.providerFilters(),
+					filters,
 					start,
 					page_length: pageSize,
 					sort: this.reportSort,
 				});
+				if (request !== this.requestSequence) return;
+				this.appliedFilters = filters;
 				this.rows = result.rows || [];
 				this.columns = result.columns || [];
 				this.summary = result.summary || [];
@@ -469,17 +473,19 @@ export default {
 					has_next: this.currentPage < totalPages,
 				};
 			} catch (error) {
+				if (request !== this.requestSequence) return;
+				this.appliedFilters = {};
 				this.rows = [];
 				this.columns = [];
 				this.summary = [];
 				this.excludedInvoiceSources = [];
 				this.error = errorMessage(error, "Payment & Settlement Analysis failed to load.");
 			} finally {
-				this.loading = false;
+				if (request === this.requestSequence) this.loading = false;
 			}
 		},
 		async loadExportDataset() {
-			const result = await this.reportProvider.export({ filters: this.providerFilters() });
+			const result = await this.reportProvider.export({ filters: { ...this.appliedFilters }, sort: this.reportSort });
 			return {
 				columns: this.exportColumns(result.columns || this.columns),
 				rows: result.rows || [],
@@ -505,18 +511,18 @@ export default {
 		handleSortChange(sort) {
 			this.reportSort = sort || null;
 			this.currentPage = 1;
-			return this.fetchData();
+			return this.fetchData(true);
 		},
 		goToPage(page) {
 			const next = Number(page || 1);
 			if (next < 1) return;
 			this.currentPage = next;
-			this.fetchData();
+			this.fetchData(true);
 		},
 		setPageSize(pageSize) {
 			this.filters.page_size = Number(pageSize || 50);
 			this.currentPage = 1;
-			this.fetchData();
+			this.fetchData(true);
 		},
 		rowKey(row, index) {
 			return row.group_key || "payment-settlement:" + index;

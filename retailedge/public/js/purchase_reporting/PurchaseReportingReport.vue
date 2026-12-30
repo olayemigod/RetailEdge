@@ -154,7 +154,7 @@ export default {
 	data() {
 		return {
 			edgeUIValid: true, missingComponents: [], metadataLoading: true, loading: false, error: "",
-			rows: [], columns: [], summary: [], reportSort: null, pagination: {}, scan: {}, menuItems: [], tenantName: "", branchName: "", userName: "", companyCurrency: "",
+			rows: [], columns: [], summary: [], reportSort: null, appliedFilters: {}, requestSequence: 0,  pagination: {}, scan: {}, menuItems: [], tenantName: "", branchName: "", userName: "", companyCurrency: "",
 			supplierLabel: "", itemLabel: "", payablesAgeingDate: "",
 			smartDate: {}, smartDateReference: "",
 			filters: { company: "", from_date: "", to_date: "", as_of_date: "", branch: "", supplier: "", supplier_group: "", item_code: "", item_group: "", warehouse: "", status: "", invoice_kind: "All", ageing_bucket: "All", overdue_only: 0, group_by: "Month", page_size: 50 },
@@ -293,12 +293,16 @@ export default {
 		async onWarehouseSelected(option) { this.filters.warehouse = option.value; this.currentPage = 1; if (!this.filters.company) return; const previousBranch = this.filters.branch; try { const resolved = await callMethod("retailedge.guided_entry_context.resolve_branch_warehouse_selection", { company: this.filters.company, branch: this.filters.branch, warehouse: this.filters.warehouse, preference: "default" }); if (resolved.branch) { this.filters.branch = resolved.branch; this.branchName = resolved.branch; if (resolved.branch !== previousBranch) this.clearSupplier(); } } catch (error) { this.filters.warehouse = ""; this.error = errorMessage(error, "The selected Warehouse is not valid for this purchase context."); } },
 		applyFilters() { this.currentPage = 1; return this.fetchData(); },
 		providerFilters() { const { page_size: _pageSize, ...filters } = this.filters; if (this.reportType === "supplier_payables") { delete filters.from_date; delete filters.to_date; delete filters.item_code; delete filters.item_group; delete filters.warehouse; delete filters.invoice_kind; delete filters.group_by; } else if (this.config.supplierPerformance) { delete filters.as_of_date; delete filters.ageing_bucket; delete filters.item_code; delete filters.item_group; delete filters.warehouse; delete filters.invoice_kind; delete filters.status; delete filters.group_by; } else { delete filters.as_of_date; delete filters.ageing_bucket; if (!this.config.analysis) delete filters.group_by; } return filters; },
-		async fetchData() {
-			if (!this.requiredReady) return; if (!this.reportProvider?.load) { this.error = `The ${this.config.title} reporting service is unavailable.`; return; }
+		async fetchData(useApplied = false) {
+			const filters = useApplied === true ? { ...this.appliedFilters } : this.providerFilters();
+			if (!filters.company || (useApplied !== true && !this.requiredReady)) return; if (!this.reportProvider?.load) { this.error = `The ${this.config.title} reporting service is unavailable.`; return; }
+			const request = ++this.requestSequence;
 			this.loading = true; this.error = "";
 			try {
 				const pageSize = Number(this.filters.page_size || 50); const start = Math.max(0, (this.currentPage - 1) * pageSize);
-				const result = await this.reportProvider.load({ filters: this.providerFilters(), start, page_length: pageSize, sort: this.reportSort });
+				const result = await this.reportProvider.load({ filters, start, page_length: pageSize, sort: this.reportSort });
+				if (request !== this.requestSequence) return;
+				this.appliedFilters = filters;
 				const providerRows = result.rows || [];
 				this.selectedPayables = [];
 				this.settlementNotice = "";
@@ -308,12 +312,14 @@ export default {
 				this.columns = (result.columns || []).filter((column) => !column.hidden); this.summary = result.summary || []; this.reportSort = result.sort || null; this.scan = result.metadata?.scan || {}; this.companyCurrency = result.metadata?.company_currency || this.companyCurrency; this.payablesAgeingDate = result.metadata?.ageing_date || result.metadata?.payables_ageing_date || this.payablesAgeingDate;
 				const totalRows = Number(result.total || this.rows.length); const totalPages = Math.max(1, Math.ceil(totalRows / pageSize)); if (this.currentPage > totalPages) this.currentPage = totalPages;
 				this.pagination = { page: this.currentPage, page_size: pageSize, total_rows: totalRows, total_pages: totalPages, has_previous: this.currentPage > 1, has_next: this.currentPage < totalPages };
-			} catch (error) { this.rows = []; this.columns = []; this.summary = []; this.error = errorMessage(error, `${this.config.title} failed to load.`); }
-			finally { this.loading = false; }
+			} catch (error) {
+				if (request !== this.requestSequence) return;
+				this.appliedFilters = {}; this.rows = []; this.columns = []; this.summary = []; this.error = errorMessage(error, `${this.config.title} failed to load.`); }
+			finally { if (request === this.requestSequence) this.loading = false; }
 		},
-		handleSortChange(sort) { this.reportSort = sort || null; this.currentPage = 1; return this.fetchData(); },
-		goToPage(page) { const next = Math.max(1, Number(page || 1)); if (next === this.currentPage) return; this.currentPage = next; this.fetchData(); },
-		setPageSize(pageSize) { this.filters.page_size = Number(pageSize || 50); this.currentPage = 1; this.fetchData(); },
+		handleSortChange(sort) { this.reportSort = sort || null; this.currentPage = 1; return this.fetchData(true); },
+		goToPage(page) { const next = Math.max(1, Number(page || 1)); if (next === Number(this.pagination?.page || this.currentPage)) return; this.currentPage = next; this.fetchData(true); },
+		setPageSize(pageSize) { this.filters.page_size = Number(pageSize || 50); this.currentPage = 1; this.fetchData(true); },
 		rowKey(row, index) { return row.group_key || row.supplier || row.invoice || `${this.reportType}:${index}`; },
 		isPayableSelected(row) {
 			return Boolean(row?.invoice && this.selectedPayables.some((selected) => selected.invoice === row.invoice));

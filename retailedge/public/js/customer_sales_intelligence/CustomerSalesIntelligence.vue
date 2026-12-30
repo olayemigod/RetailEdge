@@ -21,6 +21,8 @@
 			subtitle="Understand who is buying, who is returning, customer value, receivable exposure and transactional profitability from submitted sales and receivable records."
 			:columns="reportColumns"
 			:rows="rows"
+			:sort="reportSort"
+			@sort-change="handleSortChange"
 			:summary="summary"
 			:pagination="pagination"
 			:loading="loading || metadataLoading"
@@ -38,7 +40,7 @@
 		>
 			<template #actions>
 				<EdgeExportMenu
-					v-if="rows.length"
+					v-if="rows.length && !loading && !metadataLoading"
 					:dataset="exportDataset"
 					:loadDataset="loadExportDataset"
 				/>
@@ -110,6 +112,7 @@ export default {
 	components: Object.fromEntries(REQUIRED_COMPONENTS.map((name) => [name, runtimeComponents()[name]])),
 	data() {
 		return {
+			reportSort: null, appliedFilters: {}, requestSequence: 0,
 			edgeUIValid: true,
 			missingComponents: [],
 			metadataLoading: true,
@@ -150,7 +153,6 @@ export default {
 				...column,
 				fieldtype: column.fieldtype || column.type || "Data",
 				clickable: column.fieldname === "customer",
-				sortable: false,
 			}));
 		},
 		scopeLabel() {
@@ -161,7 +163,7 @@ export default {
 		exportDataset() {
 			return {
 				title: "Customer & Sales Intelligence",
-				filename: `ProcessEdge Retail Customer Sales Intelligence ${this.filters.company || ""}`.trim(),
+				filename: `ProcessEdge Retail Customer Sales Intelligence ${this.appliedFilters.company || ""}`.trim(),
 				columns: this.columns,
 				rows: this.rows,
 				filters: this.exportFilters,
@@ -179,7 +181,7 @@ export default {
 				segment: "Customer Segment",
 			};
 			return Object.entries(labels)
-				.map(([key, label]) => ({ label, value: this.filters[key] }))
+				.map(([key, label]) => ({ label, value: this.appliedFilters[key] }))
 				.filter((entry) => entry.value !== "" && entry.value !== null && entry.value !== undefined && entry.value !== "All");
 		},
 		exportMetadata() {
@@ -306,16 +308,23 @@ export default {
 			this.currentPage = 1;
 			await this.fetchData();
 		},
-		async fetchData() {
-			if (!this.filters.company) return;
+		handleSortChange(sort) { if (!this.appliedFilters.company) return; this.reportSort = sort || null; this.currentPage = 1; return this.fetchData(true); },
+		async fetchData(useApplied = false) {
+			const filters = { ...(useApplied === true ? this.appliedFilters : this.filters) };
+			if (!filters.company) return;
+			const request = ++this.requestSequence;
 			this.loading = true;
 			this.error = "";
 			try {
 				const result = await callMethod(this.pageMethod, {
-					filters: { ...this.filters },
+					filters,
 					page: this.currentPage,
 					page_size: this.filters.page_size,
+					sort: this.reportSort,
 				});
+				if (request !== this.requestSequence) return;
+				this.appliedFilters = filters;
+				this.reportSort = result.sort || null;
 				this.rows = result.rows || [];
 				this.columns = result.columns || [];
 				this.summary = result.summary || [];
@@ -325,32 +334,34 @@ export default {
 				this.companyCurrency = result.company_currency || this.companyCurrency;
 				this.showProfitability = Boolean(Number(result.show_profitability));
 			} catch (error) {
+				if (request !== this.requestSequence) return;
+				this.rows = []; this.columns = []; this.summary = []; this.scope = {}; this.metadata = {}; this.appliedFilters = {}; this.pagination = {};
 				this.error = errorMessage(error, "Failed to load Customer & Sales Intelligence.");
 			} finally {
-				this.loading = false;
+				if (request === this.requestSequence) this.loading = false;
 			}
 		},
 		async goToPage(page) {
 			this.currentPage = Number(page) || 1;
-			await this.fetchData();
+			await this.fetchData(true);
 		},
 		async setPageSize(pageSize) {
 			this.filters.page_size = Number(pageSize) || 50;
 			this.currentPage = 1;
-			await this.fetchData();
+			await this.fetchData(true);
 		},
 		async loadExportDataset() {
-			return callMethod(this.exportMethod, { filters: { ...this.filters } });
+			return callMethod(this.exportMethod, { filters: { ...this.appliedFilters }, sort: this.reportSort });
 		},
 		openReportCell({ column, row }) {
-			if (column?.fieldname !== "customer" || !row?.customer) return;
+			if (this.loading || !this.appliedFilters.company || column?.fieldname !== "customer" || !row?.customer) return;
 			frappe.route_options = {
 				customer: row.customer,
 				customer_name: row.customer_name || row.customer,
-				company: this.filters.company,
-				branch: this.filters.branch,
-				from_date: this.filters.from_date,
-				to_date: this.filters.to_date,
+				company: this.scope.company || this.appliedFilters.company,
+				branch: this.scope.branch ?? this.appliedFilters.branch,
+				from_date: this.scope.from_date || this.appliedFilters.from_date,
+				to_date: this.scope.to_date || this.appliedFilters.to_date,
 			};
 			frappe.set_route("customer-360");
 		},

@@ -27,7 +27,7 @@ function registerCashShiftVerificationProvider(target = window) {
 			const pagination = result.pagination || {};
 			return { ...result, start: Math.max(0, Number(start || 0)), page_length: safeLength, total: Number(pagination.total_rows ?? result.total ?? 0), metadata: { ...(result.metadata || {}), scan: result.scan || {} } };
 		},
-		exportReport: async ({ filters = {} } = {}) => callMethod(EXPORT_METHOD, { report_key: REPORT_KEY, filters: { ...filters } }),
+		exportReport: async ({ filters = {}, sort = null } = {}) => callMethod(EXPORT_METHOD, { report_key: REPORT_KEY, filters: { ...filters }, sort }),
 	});
 	reports.registerProvider(REPORT_PRODUCT, REPORT_KEY, provider);
 	return provider;

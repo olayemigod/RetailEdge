@@ -93,7 +93,7 @@ export default {
 	data() {
 		return {
 			edgeUIValid: true, missingComponents: [], metadataLoading: true, loading: false, error: "",
-			rows: [], columns: [], summary: [], reportSort: null, pagination: {}, scan: {}, menuItems: [], tenantName: "", branchName: "", userName: "", cashierLabel: "", canReview: false, canUseNativeDesk: false, currentPage: 1,
+			rows: [], columns: [], summary: [], reportSort: null, appliedFilters: {}, requestSequence: 0,  pagination: {}, scan: {}, menuItems: [], tenantName: "", branchName: "", userName: "", cashierLabel: "", canReview: false, canUseNativeDesk: false, currentPage: 1,
 			cashierExpenseDetailOpen: false, cashierExpenseDetailName: "",
 			smartDate: {}, smartDateReference: "",
 			filters: { company: "", branch: "", cashier: "", expense_category: "", expense_status: "", daily_audit_inclusion_status: "Pending Review", posting_ready: "", from_date: "", to_date: "", page_size: 50 },
@@ -152,17 +152,23 @@ export default {
 		onCashierSelected(option) { this.filters.cashier = option.value; this.cashierLabel = option.label || option.value; this.currentPage = 1; }, clearCashier() { this.filters.cashier = ""; this.cashierLabel = ""; this.currentPage = 1; },
 		providerFilters() { const { page_size: _pageSize, ...filters } = this.filters; return filters; },
 		applyFilters() { this.currentPage = 1; return this.fetchData(); },
-		async fetchData() {
-			if (!this.filters.company) return; if (!this.reportProvider?.load) { this.error = "The Expense Review reporting service is unavailable."; return; }
+		async fetchData(useApplied = false) {
+			const filters = useApplied === true ? { ...this.appliedFilters } : this.providerFilters();
+			if (!filters.company) return; if (!this.reportProvider?.load) { this.error = "The Expense Review reporting service is unavailable."; return; }
+			const request = ++this.requestSequence;
 			this.loading = true; this.error = "";
 			try {
-				const pageSize = Number(this.filters.page_size || 50); const start = Math.max(0, (this.currentPage - 1) * pageSize); const result = await this.reportProvider.load({ filters: this.providerFilters(), start, page_length: pageSize, sort: this.reportSort });
+				const pageSize = Number(this.filters.page_size || 50); const start = Math.max(0, (this.currentPage - 1) * pageSize); const result = await this.reportProvider.load({ filters, start, page_length: pageSize, sort: this.reportSort });
+				if (request !== this.requestSequence) return;
+				this.appliedFilters = filters;
 				this.rows = result.rows || []; this.columns = result.columns || []; this.summary = result.summary || []; this.reportSort = result.sort || null; this.scan = result.metadata?.scan || {}; this.canReview = Boolean(result.metadata?.can_review ?? this.canReview); const totalRows = Number(result.total || this.rows.length); const totalPages = Math.max(1, Math.ceil(totalRows / pageSize)); this.pagination = { page: this.currentPage, page_size: pageSize, total_rows: totalRows, total_pages: totalPages, has_previous: this.currentPage > 1, has_next: this.currentPage < totalPages };
-			} catch (error) { this.rows = []; this.columns = []; this.summary = []; this.error = errorMessage(error, "Expense Review failed to load."); }
-			finally { this.loading = false; }
+			} catch (error) {
+				if (request !== this.requestSequence) return;
+				this.appliedFilters = {}; this.rows = []; this.columns = []; this.summary = []; this.error = errorMessage(error, "Expense Review failed to load."); }
+			finally { if (request === this.requestSequence) this.loading = false; }
 		},
-		handleSortChange(sort) { this.reportSort = sort || null; this.currentPage = 1; return this.fetchData(); },
-		goToPage(page) { const next = Math.max(1, Number(page || 1)); if (next === this.currentPage) return; this.currentPage = next; this.fetchData(); }, setPageSize(pageSize) { this.filters.page_size = Number(pageSize || 50); this.currentPage = 1; this.fetchData(); }, rowKey(row, index) { return row.name || `expense-review:${index}`; },
+		handleSortChange(sort) { this.reportSort = sort || null; this.currentPage = 1; return this.fetchData(true); },
+		goToPage(page) { const next = Math.max(1, Number(page || 1)); if (next === Number(this.pagination?.page || this.currentPage)) return; this.currentPage = next; this.fetchData(true); }, setPageSize(pageSize) { this.filters.page_size = Number(pageSize || 50); this.currentPage = 1; this.fetchData(true); }, rowKey(row, index) { return row.name || `expense-review:${index}`; },
 		handleCellClick(payload) { const column = payload?.column; const row = payload?.row; if (!column || !row) return; if (column.fieldname === "review_action") { this.openReviewDialog(row); return; } const value = row[column.fieldname]; if (!value) return; if (column.fieldname === "name") { this.openCashierExpenseDetail(value); return; } if (column.fieldname === "expense_category" && this.hasPageTarget("retailedge-setup")) { frappe.route_options = { setup_resource: "expense-categories", expense_category: value }; frappe.set_route("retailedge-setup"); return; } if (column.fieldname === "cashier" && this.canUseNativeDesk) frappe.set_route("Form", "User", value); },
 		openCashierExpenseDetail(expenseName) { const name = String(expenseName || "").trim(); if (!name) return; this.cashierExpenseDetailName = name; this.cashierExpenseDetailOpen = true; },
 		closeCashierExpenseDetail() { this.cashierExpenseDetailOpen = false; this.cashierExpenseDetailName = ""; },

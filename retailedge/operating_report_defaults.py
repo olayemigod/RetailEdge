@@ -202,8 +202,8 @@ def search_stock_position_options(kind: str, txt: str = "", company: str = "", b
 
 
 @frappe.whitelist()
-def get_sales_by_item(filters=None, page=1, page_size=50):
-	return _base_get_sales_by_item(filters=_constrain_report_filters(filters), page=page, page_size=page_size)
+def get_sales_by_item(filters=None, page=1, page_size=50, sort=None):
+	return _base_get_sales_by_item(filters=_constrain_report_filters(filters), page=page, page_size=page_size, sort=sort)
 
 
 @frappe.whitelist()
@@ -227,8 +227,8 @@ def get_sales_analysis_export(filters=None):
 
 
 @frappe.whitelist()
-def get_sales_invoice_register(filters=None, page=1, page_size=50):
-	return _base_get_sales_invoice_register(filters=_constrain_report_filters(filters), page=page, page_size=page_size)
+def get_sales_invoice_register(filters=None, page=1, page_size=50, sort=None):
+	return _base_get_sales_invoice_register(filters=_constrain_report_filters(filters), page=page, page_size=page_size, sort=sort)
 
 
 @frappe.whitelist()
@@ -267,8 +267,8 @@ def get_supplier_performance_export(filters=None):
 
 
 @frappe.whitelist()
-def get_purchase_register(filters=None, page=1, page_size=50):
-	return _base_get_purchase_register(filters=_constrain_report_filters(filters), page=page, page_size=page_size)
+def get_purchase_register(filters=None, page=1, page_size=50, sort=None):
+	return _base_get_purchase_register(filters=_constrain_report_filters(filters), page=page, page_size=page_size, sort=sort)
 
 
 @frappe.whitelist()

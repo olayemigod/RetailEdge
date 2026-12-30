@@ -9,6 +9,11 @@ from typing import Any, Iterable, Mapping
 REPORT_SORT_DIRECTIONS = frozenset({"asc", "desc"})
 
 REPORT_SORT_FIELDS: dict[str, frozenset[str]] = {
+	"basket-affinity": frozenset({"item_a", "item_a_group", "item_b", "item_b_group", "pair_invoice_count", "basket_share_percent", "item_a_invoice_count", "item_b_invoice_count", "confidence_a_to_b_percent", "confidence_b_to_a_percent"}),
+	"customer-sales-intelligence": frozenset({"customer", "customer_name", "segment", "first_purchase_date", "last_purchase_date", "days_since_last_purchase", "sales_invoice_count", "return_invoice_count", "gross_sales", "returns_value", "net_sales", "average_purchase_value", "cost_of_sales", "gross_profit", "gross_margin_percent", "current_outstanding", "overdue_outstanding", "open_invoice_count", "max_overdue_days"}),
+	"sales-quality-intelligence": frozenset({"invoice", "posting_date", "customer", "branch", "salespeople", "reference_value", "net_sales", "price_reduction", "effective_reduction_percent", "additional_discount_amount", "additional_discount_percent", "discounted_lines", "max_line_discount_percent", "cost_of_sales", "gross_profit", "gross_margin_percent"}),
+	"customer-opportunity-intelligence": frozenset({"customer", "customer_name", "attention_status", "signal_labels", "current_net_sales", "prior_net_sales", "value_change_percent", "current_purchase_count", "prior_purchase_count", "frequency_change_percent", "current_return_value", "current_outstanding", "overdue_outstanding", "max_overdue_days"}),
+	"sales-forecast": frozenset({"period_start", "row_type", "gross_sales", "returns_value", "net_sales", "forecast", "invoice_count", "return_count"}),
 	"cash-flow-outlook": frozenset({"period_label", "period_start", "period_end", "receivables_due", "payables_due", "net_scheduled", "cumulative_scheduled_net", "receivable_rows", "payable_rows"}),
 	"cash-movement": frozenset({"posting_date", "account", "branch", "movement_type", "payment_method", "money_in", "money_out", "net_change", "voucher_type", "voucher_no"}),
 	"cash-shift-verification": frozenset({"company", "branch", "pos_profile", "cashier", "opening_shift", "closing_shift", "shift_date", "opening_cash", "cash_sales", "included_cashier_expenses", "cash_deposits", "expected_cash", "actual_closing_cash", "cash_variance", "cash_status", "eligible_cash_invoices", "synced_cash_invoices", "daily_sales_audit", "review_status"}),
@@ -113,7 +118,7 @@ def mark_report_columns(columns: Iterable[Mapping[str, Any]], report_key: str) -
 	for raw in columns or []:
 		column = dict(raw or {})
 		field = str(column.get("fieldname") or column.get("key") or "").strip()
-		column["sortable"] = bool(field and field in allowed and column.get("sortable") is not False)
+		column["sortable"] = bool(field and field in allowed and not column.get("hidden") and column.get("sortable") is not False)
 		result.append(column)
 	return result
 
@@ -122,10 +127,17 @@ def apply_materialized_report_sort(
 	dataset: dict[str, Any],
 	sort: Mapping[str, Any] | str | None,
 	report_key: str,
+	*,
+	visible_only: bool = True,
 ) -> dict[str, str] | None:
+	columns = mark_report_columns(dataset.get("columns") or [], report_key)
+	if visible_only:
+		normalized = normalise_report_sort(sort, report_key)
+		visible_fields = {column.get("fieldname") or column.get("key") for column in columns if column["sortable"]}
+		sort = normalized if normalized and normalized["field"] in visible_fields else None
 	rows, normalized = sort_materialized_rows(dataset.get("rows") or [], sort, report_key)
 	dataset["rows"] = rows
-	dataset["columns"] = mark_report_columns(dataset.get("columns") or [], report_key)
+	dataset["columns"] = columns
 	dataset["sort"] = normalized
 	return normalized
 

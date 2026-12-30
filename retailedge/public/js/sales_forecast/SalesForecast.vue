@@ -21,6 +21,8 @@
 			subtitle="Estimate future net sales from completed months of sales history."
 			:columns="reportColumns"
 			:rows="rows"
+			:sort="reportSort"
+			@sort-change="handleSortChange"
 			:summary="summary"
 			:loading="loading || metadataLoading"
 			:error="error"
@@ -76,6 +78,7 @@ export default {
 	components: Object.fromEntries(REQUIRED_COMPONENTS.map((name) => [name, runtimeComponents()[name]])),
 	data() {
 		return {
+			reportSort: null,
 			edgeUIValid: true, missingComponents: [], metadataLoading: true, loading: false, error: "",
 			rows: [], columns: [], summary: [], metadata: {}, scope: {}, menuItems: [], tenantName: "", branchName: "", userName: "", canUseNativeDesk: false,
 			filters: { company: "", branch: "", as_of_date: "", history_months: 6, forecast_months: 3, customer: "", salesperson: "", item_group: "", item_code: "", warehouse: "" },
@@ -83,7 +86,7 @@ export default {
 		};
 	},
 	computed: {
-		reportColumns() { return (this.columns || []).map((column) => ({ ...column, sortable: false })); },
+		reportColumns() { return (this.columns || []).map((column) => ({ ...column })); },
 		forecastMethod() {
 			const method = this.metadata.forecast_engine?.method;
 			if (method === "Last Actual") return "Latest completed month's net sales (fewer than 3 months of history)";
@@ -133,14 +136,16 @@ export default {
 		onItemGroupSelected(option) { this.filters.item_group = option?.value || ""; this.filters.item_code = ""; }, clearItemGroup() { this.filters.item_group = ""; this.filters.item_code = ""; },
 		onItemSelected(option) { this.filters.item_code = option?.value || ""; }, clearItem() { this.filters.item_code = ""; },
 		onWarehouseSelected(option) { this.filters.warehouse = option?.value || ""; }, clearWarehouse() { this.filters.warehouse = ""; },
-		async fetchData() {
-			if (!this.filters.company) return;
+		handleSortChange(sort) { if (!this.appliedFilters.company) return; this.reportSort = sort || null; return this.fetchData(true); },
+		async fetchData(useApplied = false) {
+			if (!(useApplied === true ? this.appliedFilters.company : this.filters.company)) return;
 			const request = ++this.requestSequence;
-			const filters = { ...this.filters };
+			const filters = { ...(useApplied === true ? this.appliedFilters : this.filters) };
 			this.loading = true; this.error = "";
 			try {
-				const result = await callMethod(this.pageMethod, { filters });
+				const result = await callMethod(this.pageMethod, { filters, sort: this.reportSort });
 				if (request !== this.requestSequence) return;
+				this.reportSort = result.sort || null;
 				this.scope = result.scope || {};
 				this.appliedFilters = { ...filters, as_of_date: this.scope.as_of_date || filters.as_of_date };
 				this.rows = result.rows || []; this.columns = result.columns || []; this.summary = result.summary || []; this.metadata = result.metadata || {};
@@ -152,7 +157,7 @@ export default {
 				if (request === this.requestSequence) this.loading = false;
 			}
 		},
-		async loadExportDataset() { return callMethod(this.exportMethod, { filters: { ...this.appliedFilters } }); },
+		async loadExportDataset() { return callMethod(this.exportMethod, { filters: { ...this.appliedFilters }, sort: this.reportSort }); },
 		formatCurrency(value) { try { return window.retailedge.formatPlainValue(Number(value || 0), { fieldtype: "Currency" }); } catch (_error) { return Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }); } },
 		formatCell(value, column) { if (column?.fieldtype === "Currency") return value === null || value === undefined ? "—" : this.formatCurrency(value); if (column?.fieldtype === "Date" && value) { try { return frappe.datetime.str_to_user(value); } catch (_error) { return String(value); } } if (value === null || value === undefined || value === "") return "—"; return String(value); },
 	},

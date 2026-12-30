@@ -32,8 +32,8 @@ function registerExpenseReviewProvider(target = window) {
 				metadata: { ...(result.metadata || {}), scan: result.scan || {}, can_review: Boolean(result.can_review) },
 			};
 		},
-		exportReport: async ({ filters = {} } = {}) =>
-			callMethod(GOVERNED_EXPORT_METHOD, { report_key: REPORT_KEY, filters: { ...filters } }),
+		exportReport: async ({ filters = {}, sort = null } = {}) =>
+			callMethod(GOVERNED_EXPORT_METHOD, { report_key: REPORT_KEY, filters: { ...filters }, sort }),
 	});
 	reports.registerProvider(REPORT_PRODUCT, REPORT_KEY, provider);
 	return provider;

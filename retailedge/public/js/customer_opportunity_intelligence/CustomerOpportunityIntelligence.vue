@@ -21,6 +21,8 @@
 			subtitle="Compare the selected period with the immediately preceding equal-length period to find explainable follow-up and growth signals without labelling customers as churned."
 			:columns="reportColumns"
 			:rows="rows"
+			:sort="reportSort"
+			@sort-change="handleSortChange"
 			:summary="summary"
 			:loading="loading || metadataLoading"
 			:error="error"
@@ -33,7 +35,7 @@
 			@cell-click="openReportCell"
 		>
 			<template #actions>
-				<EdgeExportMenu v-if="rows.length" :dataset="exportDataset" :loadDataset="loadExportDataset" />
+				<EdgeExportMenu v-if="rows.length && !loading && !metadataLoading" :dataset="exportDataset" :loadDataset="loadExportDataset" />
 			</template>
 
 			<template #filters>
@@ -93,6 +95,7 @@ export default {
 	components: Object.fromEntries(REQUIRED_COMPONENTS.map((name) => [name, runtimeComponents()[name]])),
 	data() {
 		return {
+			reportSort: null, appliedFilters: {}, requestSequence: 0,
 			edgeUIValid: true,
 			missingComponents: [],
 			metadataLoading: true,
@@ -128,13 +131,12 @@ export default {
 				...column,
 				fieldtype: column.fieldtype || "Data",
 				clickable: column.fieldname === "customer",
-				sortable: false,
 			}));
 		},
 		exportDataset() {
 			return {
 				title: "Customer Retention & Opportunity Intelligence",
-				filename: `ProcessEdge Retail Customer Retention Opportunity ${this.filters.company || ""}`.trim(),
+				filename: `ProcessEdge Retail Customer Retention Opportunity ${this.appliedFilters.company || ""}`.trim(),
 				columns: this.columns,
 				rows: this.rows,
 				filters: this.exportFilters,
@@ -152,7 +154,7 @@ export default {
 				change_threshold_percent: "Change Threshold (%)",
 			};
 			return Object.entries(labels)
-				.map(([key, label]) => ({ label, value: this.filters[key] }))
+				.map(([key, label]) => ({ label, value: this.appliedFilters[key] }))
 				.filter((entry) => entry.value !== "" && entry.value !== null && entry.value !== undefined);
 		},
 		exportMetadata() {
@@ -262,12 +264,18 @@ export default {
 			this.customerLabel = option?.label || option?.value || "";
 		},
 		clearCustomer() { this.filters.customer = ""; this.customerLabel = ""; },
-		async fetchData() {
-			if (!this.filters.company) return;
+		handleSortChange(sort) { if (!this.appliedFilters.company) return; this.reportSort = sort || null; return this.fetchData(true); },
+		async fetchData(useApplied = false) {
+			const filters = { ...(useApplied === true ? this.appliedFilters : this.filters) };
+			if (!filters.company) return;
+			const request = ++this.requestSequence;
 			this.loading = true;
 			this.error = "";
 			try {
-				const result = await callMethod(this.pageMethod, { filters: { ...this.filters } });
+				const result = await callMethod(this.pageMethod, { filters, sort: this.reportSort });
+				if (request !== this.requestSequence) return;
+				this.appliedFilters = filters;
+				this.reportSort = result.sort || null;
 				this.rows = result.rows || [];
 				this.columns = result.columns || [];
 				this.summary = result.summary || [];
@@ -275,23 +283,25 @@ export default {
 				this.metadata = result.metadata || {};
 				this.companyCurrency = result.company_currency || this.companyCurrency;
 			} catch (error) {
+				if (request !== this.requestSequence) return;
+				this.rows = []; this.columns = []; this.summary = []; this.scope = {}; this.metadata = {}; this.appliedFilters = {};
 				this.error = errorMessage(error, "Failed to compare customer behaviour.");
 			} finally {
-				this.loading = false;
+				if (request === this.requestSequence) this.loading = false;
 			}
 		},
 		async loadExportDataset() {
-			return callMethod(this.exportMethod, { filters: { ...this.filters } });
+			return callMethod(this.exportMethod, { filters: { ...this.appliedFilters }, sort: this.reportSort });
 		},
 		openReportCell({ column, row }) {
-			if (column?.fieldname !== "customer" || !row?.customer) return;
+			if (this.loading || !this.appliedFilters.company || column?.fieldname !== "customer" || !row?.customer) return;
 			frappe.route_options = {
 				customer: row.customer,
 				customer_name: row.customer_name || row.customer,
-				company: this.filters.company,
-				branch: this.filters.branch,
-				from_date: this.filters.from_date,
-				to_date: this.filters.to_date,
+				company: this.scope.company || this.appliedFilters.company,
+				branch: this.scope.branch ?? this.appliedFilters.branch,
+				from_date: this.scope.current_from_date || this.appliedFilters.from_date,
+				to_date: this.scope.current_to_date || this.appliedFilters.to_date,
 			};
 			frappe.set_route("customer-360");
 		},

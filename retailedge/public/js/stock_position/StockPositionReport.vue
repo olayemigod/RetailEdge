@@ -437,7 +437,7 @@ export default {
 		},
 		async loadExportDataset() {
 			const result = this.reportProvider?.export
-				? await this.reportProvider.export({ filters: { ...this.appliedFilters } })
+				? await this.reportProvider.export({ filters: { ...this.appliedFilters }, sort: this.reportSort })
 				: {};
 			return {
 				columns: result.columns || this.columns,
@@ -453,7 +453,7 @@ export default {
 		handleSortChange(sort) { this.reportSort = sort || null; this.currentPage = 1; return this.fetchData(true); },
 		goToPage(page) {
 			const next = Math.max(1, Number(page || 1));
-			if (next === this.currentPage) return;
+			if (next === Number(this.pagination?.page || this.currentPage)) return;
 			this.currentPage = next;
 			this.fetchData(true);
 		},

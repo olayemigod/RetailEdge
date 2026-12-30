@@ -95,7 +95,7 @@ export default {
 			error: "",
 			rows: [],
 			columns: [],
-			summary: [], reportSort: null,
+			summary: [], reportSort: null, appliedFilters: {}, requestSequence: 0,
 			pagination: {},
 			scan: {},
 			menuItems: [],
@@ -168,15 +168,19 @@ export default {
 		clearCustomer() { this.filters.customer = ""; this.customerLabel = ""; this.currentPage = 1; },
 		applyFilters() { this.currentPage = 1; return this.fetchData(); },
 		providerFilters() { const { page_size: _pageSize, ...filters } = this.filters; return filters; },
-		async fetchData() {
-			if (!this.filters.company) return;
+		async fetchData(useApplied = false) {
+			const filters = useApplied === true ? { ...this.appliedFilters } : this.providerFilters();
+			if (!filters.company) return;
 			if (!this.reportProvider?.load) { this.error = "The Customer Receivables reporting service is unavailable."; return; }
+			const request = ++this.requestSequence;
 			this.loading = true;
 			this.error = "";
 			try {
 				const pageSize = Number(this.filters.page_size || 50);
 				const start = Math.max(0, (this.currentPage - 1) * pageSize);
-				const result = await this.reportProvider.load({ filters: this.providerFilters(), start, page_length: pageSize, sort: this.reportSort });
+				const result = await this.reportProvider.load({ filters, start, page_length: pageSize, sort: this.reportSort });
+				if (request !== this.requestSequence) return;
+				this.appliedFilters = filters;
 				this.rows = result.rows || [];
 				this.columns = (result.columns || []).filter((column) => !column.hidden);
 				this.summary = result.summary || []; this.reportSort = result.sort || null;
@@ -188,15 +192,17 @@ export default {
 				if (this.currentPage > totalPages) this.currentPage = totalPages;
 				this.pagination = { page: this.currentPage, page_size: pageSize, total_rows: totalRows, total_pages: totalPages, has_previous: this.currentPage > 1, has_next: this.currentPage < totalPages };
 			} catch (error) {
+				if (request !== this.requestSequence) return;
+				this.appliedFilters = {};
 				this.rows = [];
 				this.columns = [];
 				this.summary = [];
 				this.error = errorMessage(error, "Customer Receivables failed to load.");
-			} finally { this.loading = false; }
+			} finally { if (request === this.requestSequence) this.loading = false; }
 		},
-		handleSortChange(sort) { this.reportSort = sort || null; this.currentPage = 1; return this.fetchData(); },
-		goToPage(page) { const next = Math.max(1, Number(page || 1)); if (next === this.currentPage) return; this.currentPage = next; this.fetchData(); },
-		setPageSize(pageSize) { this.filters.page_size = Number(pageSize || 50); this.currentPage = 1; this.fetchData(); },
+		handleSortChange(sort) { this.reportSort = sort || null; this.currentPage = 1; return this.fetchData(true); },
+		goToPage(page) { const next = Math.max(1, Number(page || 1)); if (next === Number(this.pagination?.page || this.currentPage)) return; this.currentPage = next; this.fetchData(true); },
+		setPageSize(pageSize) { this.filters.page_size = Number(pageSize || 50); this.currentPage = 1; this.fetchData(true); },
 		rowKey(row, index) { return row.invoice || `customer-receivables:${index}`; },
 		async prepareCollectionAction(row, kind) {
 			if (!this.canUseNativeDesk || !row?.invoice || this.actionInvoice) return;

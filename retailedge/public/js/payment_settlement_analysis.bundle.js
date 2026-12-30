@@ -44,8 +44,8 @@ function registerPaymentSettlementAnalysisProvider(target = window) {
 				total: Number(pagination.total_rows ?? result.total ?? 0),
 			};
 		},
-		exportReport: async ({ filters = {} } = {}) =>
-			callMethod(EXPORT_METHOD, { report_key: REPORT_KEY, filters: { ...filters } }),
+		exportReport: async ({ filters = {}, sort = null } = {}) =>
+			callMethod(EXPORT_METHOD, { report_key: REPORT_KEY, filters: { ...filters }, sort }),
 	});
 
 	reports.registerProvider(REPORT_PRODUCT, REPORT_KEY, provider);

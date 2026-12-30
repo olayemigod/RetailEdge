@@ -21,6 +21,8 @@
 			subtitle="Discover products customers buy together and how often they appear in the same sale."
 			:columns="reportColumns"
 			:rows="rows"
+			:sort="reportSort"
+			@sort-change="handleSortChange"
 			:summary="summary"
 			:loading="loading || metadataLoading"
 			:error="error"
@@ -86,6 +88,7 @@ export default {
 	components: Object.fromEntries(REQUIRED_COMPONENTS.map((name) => [name, runtimeComponents()[name]])),
 	data() {
 		return {
+			reportSort: null,
 			edgeUIValid: true, missingComponents: [], metadataLoading: true, loading: false, error: "",
 			rows: [], columns: [], summary: [], pagination: {}, metadata: {}, menuItems: [], tenantName: "", branchName: "", userName: "", canUseNativeDesk: false,
 			page: 1, pageSize: 50, smartDate: {}, smartDateReference: "", appliedFilters: {}, requestSequence: 0,
@@ -93,7 +96,7 @@ export default {
 		};
 	},
 	computed: {
-		reportColumns() { return (this.columns || []).map((column) => ({ ...column, clickable: this.canUseNativeDesk && ["item_a", "item_b"].includes(column.fieldname), sortable: false })); },
+		reportColumns() { return (this.columns || []).map((column) => ({ ...column, clickable: this.canUseNativeDesk && ["item_a", "item_b"].includes(column.fieldname) })); },
 		exportDataset() { return { title: "Basket & Product Affinity", filename: `ProcessEdge Retail Basket Affinity ${this.appliedFilters.company || ""}`.trim(), columns: this.columns, rows: this.rows, filters: this.exportFilters, summary: this.summary, metadata: this.exportMetadata }; },
 		exportFilters() { const labels = { company: "Company", branch: "Branch", from_date: "From Date", to_date: "To Date", customer: "Customer", salesperson: "Salesperson", item_group: "Product Group", item_code: "Product", minimum_pair_count: "Minimum Times Together" }; return Object.entries(labels).map(([key, label]) => ({ label, value: this.appliedFilters[key] })).filter((entry) => entry.value !== "" && entry.value !== null && entry.value !== undefined); },
 		exportMetadata() { return [ { label: "Sales Source", value: "Submitted non-return sales invoices" }, { label: "Pair Definition", value: this.metadata.pair_definition || "Distinct products on the same sale invoice" }, { label: "Returns", value: this.metadata.returns || "Return invoices do not create pairs" }, { label: "Interpretation", value: "Shows products bought together, not a prediction or recommendation" } ]; },
@@ -146,26 +149,28 @@ export default {
 		onItemGroupSelected(option) { this.filters.item_group = option?.value || ""; this.filters.item_code = ""; this.page = 1; }, clearItemGroup() { this.filters.item_group = ""; this.filters.item_code = ""; this.page = 1; },
 		onItemSelected(option) { this.filters.item_code = option?.value || ""; this.page = 1; }, clearItem() { this.filters.item_code = ""; this.page = 1; },
 		resetAndFetch() { this.page = 1; this.fetchData(); }, changePage(direction) { this.page = Math.max(1, Number(this.pagination.page || 1) + direction); this.fetchData(this.appliedFilters); },
+		handleSortChange(sort) { if (!this.appliedFilters.company) return; this.reportSort = sort || null; this.page = 1; return this.fetchData(this.appliedFilters); },
 		async fetchData(scope = this.filters) {
 			if (!scope.company) return;
 			const request = ++this.requestSequence;
 			const filters = { ...scope };
 			this.loading = true; this.error = "";
 			try {
-				const result = await callMethod(this.pageMethod, { filters, page: this.page, page_size: this.pageSize });
+				const result = await callMethod(this.pageMethod, { filters, page: this.page, page_size: this.pageSize, sort: this.reportSort });
 				if (request !== this.requestSequence) return;
+				this.reportSort = result.sort || null;
 				this.appliedFilters = filters;
 				this.rows = (result.rows || []).map((row) => ({ ...row, pair_key: `${row.item_a}::${row.item_b}` }));
 				this.columns = result.columns || []; this.summary = result.summary || []; this.pagination = result.pagination || {}; this.metadata = result.metadata || {};
 			} catch (error) {
 				if (request !== this.requestSequence) return;
-				this.rows = []; this.summary = []; this.pagination = {}; this.metadata = {}; this.appliedFilters = {};
+				this.rows = []; this.columns = []; this.summary = []; this.pagination = {}; this.metadata = {}; this.appliedFilters = {};
 				this.error = errorMessage(error, "Basket & Product Affinity failed to load.");
 			} finally {
 				if (request === this.requestSequence) this.loading = false;
 			}
 		},
-		async loadExportDataset() { return callMethod(this.exportMethod, { filters: { ...this.appliedFilters } }); },
+		async loadExportDataset() { return callMethod(this.exportMethod, { filters: { ...this.appliedFilters }, sort: this.reportSort }); },
 		openReportCell(payload) { if (!this.canUseNativeDesk) return; const row = payload?.row || {}; const field = payload?.column?.fieldname; const item = field === "item_a" ? row.item_a : field === "item_b" ? row.item_b : ""; if (item) window.open(`/app/item/${encodeURIComponent(item)}`, "_blank", "noopener,noreferrer"); },
 		formatCell(value, column) { if (column?.fieldtype === "Percent") return `${Number(value || 0).toFixed(1)}%`; if (value === null || value === undefined || value === "") return "—"; return String(value); },
 	},

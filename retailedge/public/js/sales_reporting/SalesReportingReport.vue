@@ -219,7 +219,7 @@ export default {
 			error: "",
 			rows: [],
 			columns: [],
-			summary: [], reportSort: null,
+			summary: [], reportSort: null, appliedFilters: {}, requestSequence: 0,
 			pagination: {},
 			scan: {},
 			menuItems: [],
@@ -293,7 +293,7 @@ export default {
 		exportDataset() {
 			return {
 				title: this.config.title,
-				filename: `${this.config.filename} ${this.filters.from_date || ""} to ${this.filters.to_date || ""}`.trim(),
+				filename: `${this.config.filename} ${this.appliedFilters.from_date || ""} to ${this.appliedFilters.to_date || ""}`.trim(),
 				columns: this.columns,
 				rows: this.rows,
 				filters: this.exportFilters,
@@ -309,7 +309,7 @@ export default {
 			};
 			if (!this.config.analysis) delete labels.group_by;
 			return Object.entries(labels)
-				.map(([key, label]) => ({ label, value: this.filters[key] }))
+				.map(([key, label]) => ({ label, value: this.appliedFilters[key] }))
 				.filter((entry) => entry.value !== "" && entry.value !== null && entry.value !== undefined);
 		},
 		exportMetadata() {
@@ -526,18 +526,22 @@ export default {
 			if (this.config.providerKey !== "sales-invoice-register") delete filters.mode_of_payment;
 			return filters;
 		},
-		async fetchData() {
-			if (!this.requiredReady) return;
+		async fetchData(useApplied = false) {
+			const filters = useApplied === true ? { ...this.appliedFilters } : this.providerFilters();
+			if (!filters.company || (useApplied !== true && !this.requiredReady)) return;
 			if (!this.reportProvider?.load) {
 				this.error = `The ${this.config.title} reporting service is unavailable.`;
 				return;
 			}
+			const request = ++this.requestSequence;
 			this.loading = true;
 			this.error = "";
 			try {
 				const pageSize = Number(this.filters.page_size || 50);
 				const start = Math.max(0, (this.currentPage - 1) * pageSize);
-				const result = await this.reportProvider.load({ filters: this.providerFilters(), start, page_length: pageSize, sort: this.reportSort });
+				const result = await this.reportProvider.load({ filters, start, page_length: pageSize, sort: this.reportSort });
+				if (request !== this.requestSequence) return;
+				this.appliedFilters = filters;
 				this.rows = result.rows || [];
 				this.columns = (result.columns || []).filter((column) => !column.hidden);
 				this.summary = result.summary || []; this.reportSort = result.sort || null;
@@ -555,17 +559,19 @@ export default {
 					has_next: this.currentPage < totalPages,
 				};
 			} catch (error) {
+				if (request !== this.requestSequence) return;
+				this.appliedFilters = {};
 				this.rows = [];
 				this.columns = [];
 				this.summary = [];
 				this.error = errorMessage(error, `${this.config.title} failed to load.`);
 			} finally {
-				this.loading = false;
+				if (request === this.requestSequence) this.loading = false;
 			}
 		},
 		async loadExportDataset() {
 			const result = this.reportProvider?.export
-				? await this.reportProvider.export({ filters: this.providerFilters() })
+				? await this.reportProvider.export({ filters: { ...this.appliedFilters }, sort: this.reportSort })
 				: {};
 			return {
 				columns: result.columns || this.columns,
@@ -577,17 +583,17 @@ export default {
 				],
 			};
 		},
-		handleSortChange(sort) { this.reportSort = sort || null; this.currentPage = 1; return this.fetchData(); },
+		handleSortChange(sort) { this.reportSort = sort || null; this.currentPage = 1; return this.fetchData(true); },
 		goToPage(page) {
 			const next = Math.max(1, Number(page || 1));
-			if (next === this.currentPage) return;
+			if (next === Number(this.pagination?.page || this.currentPage)) return;
 			this.currentPage = next;
-			this.fetchData();
+			this.fetchData(true);
 		},
 		setPageSize(pageSize) {
 			this.filters.page_size = Number(pageSize || 50);
 			this.currentPage = 1;
-			this.fetchData();
+			this.fetchData(true);
 		},
 		rowKey(row, index) { return row.group_key || row.invoice || row.item_code || `${this.reportType}:${index}`; },
 		openReportCell(payload) {
