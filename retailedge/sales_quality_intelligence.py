@@ -11,6 +11,7 @@ from retailedge.cost_visibility import should_hide_cost_price
 from retailedge.customer_sales_intelligence import _normalise_filters
 from retailedge.profitability_intelligence import _margin_percent
 from retailedge.reporting_batches import batched_names
+from retailedge.report_sorting import apply_materialized_report_sort
 from retailedge.sales_reporting import (
 	DEFAULT_PAGE_SIZE,
 	INVOICE_BATCH_SIZE,
@@ -33,17 +34,23 @@ def get_sales_quality_intelligence(
 	filters: dict[str, Any] | str | None = None,
 	page: int | str = 1,
 	page_size: int | str = DEFAULT_PAGE_SIZE,
+	sort: dict[str, Any] | str | None = None,
 ) -> dict[str, Any]:
 	dataset = _build_sales_quality_dataset(filters)
+	apply_materialized_report_sort(dataset, sort, "sales-quality-intelligence", visible_only=True)
 	return _page_response(dataset, page=page, page_size=page_size)
 
 
 @frappe.whitelist()
-def get_sales_quality_intelligence_export(filters: dict[str, Any] | str | None = None) -> dict[str, Any]:
+def get_sales_quality_intelligence_export(
+	filters: dict[str, Any] | str | None = None, sort: dict[str, Any] | str | None = None,
+) -> dict[str, Any]:
 	dataset = _build_sales_quality_dataset(filters)
+	apply_materialized_report_sort(dataset, sort, "sales-quality-intelligence", visible_only=True)
 	return {
 		"title": dataset["title"],
 		"columns": dataset["columns"],
+		"sort": dataset["sort"],
 		"rows": dataset["rows"],
 		"summary": dataset["summary"],
 		"metadata": dataset["metadata"],

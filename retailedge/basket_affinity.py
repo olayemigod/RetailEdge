@@ -9,6 +9,7 @@ from frappe import _
 from frappe.utils import cint, flt
 
 from retailedge.customer_sales_intelligence import _normalise_filters
+from retailedge.report_sorting import apply_materialized_report_sort
 from retailedge.sales_reporting import (
 	DEFAULT_PAGE_SIZE,
 	MAX_PAGE_SIZE,
@@ -28,17 +29,23 @@ def get_basket_affinity(
 	filters: dict[str, Any] | str | None = None,
 	page: int | str = 1,
 	page_size: int | str = DEFAULT_PAGE_SIZE,
+	sort: dict[str, Any] | str | None = None,
 ) -> dict[str, Any]:
 	dataset = _build_basket_affinity_dataset(filters)
+	apply_materialized_report_sort(dataset, sort, "basket-affinity", visible_only=True)
 	return _page_response(dataset, page=page, page_size=page_size)
 
 
 @frappe.whitelist()
-def get_basket_affinity_export(filters: dict[str, Any] | str | None = None) -> dict[str, Any]:
+def get_basket_affinity_export(
+	filters: dict[str, Any] | str | None = None, sort: dict[str, Any] | str | None = None,
+) -> dict[str, Any]:
 	dataset = _build_basket_affinity_dataset(filters)
+	apply_materialized_report_sort(dataset, sort, "basket-affinity", visible_only=True)
 	return {
 		"title": _("Basket & Product Affinity"),
 		"columns": dataset["columns"],
+		"sort": dataset["sort"],
 		"rows": dataset["rows"],
 		"summary": dataset["summary"],
 		"metadata": dataset["metadata"],

@@ -28,6 +28,11 @@ class TestRIR2G2C2EdgeReportServerSorting(TestCase):
 		self.assertEqual(
 			set(REPORT_SORT_FIELDS),
 			{
+				"basket-affinity",
+				"customer-sales-intelligence",
+				"sales-quality-intelligence",
+				"customer-opportunity-intelligence",
+				"sales-forecast",
 				"cash-flow-outlook",
 				"cash-movement",
 				"cash-shift-verification",

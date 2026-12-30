@@ -9,6 +9,7 @@ from frappe import _
 from frappe.utils import add_months, cint, flt, get_first_day, get_last_day, getdate, nowdate
 
 from retailedge.forecasting import MAX_FORECAST_HORIZON, build_baseline_forecast
+from retailedge.report_sorting import apply_materialized_report_sort
 from retailedge.sales_reporting import (
 	_assert_report_access,
 	_coerce_filters,
@@ -26,18 +27,24 @@ MAX_SALES_FORECAST_HISTORY_MONTHS = 24
 
 
 @frappe.whitelist()
-def get_sales_forecast(filters: dict[str, Any] | str | None = None) -> dict[str, Any]:
+def get_sales_forecast(
+	filters: dict[str, Any] | str | None = None, sort: dict[str, Any] | str | None = None,
+) -> dict[str, Any]:
 	resolved = _normalise_filters(filters)
-	return _build_sales_forecast_dataset(resolved)
+	dataset = _build_sales_forecast_dataset(resolved)
+	apply_materialized_report_sort(dataset, sort, "sales-forecast", visible_only=True)
+	return dataset
 
 
 @frappe.whitelist()
-def get_sales_forecast_export(filters: dict[str, Any] | str | None = None) -> dict[str, Any]:
-	resolved = _normalise_filters(filters)
-	dataset = _build_sales_forecast_dataset(resolved)
+def get_sales_forecast_export(
+	filters: dict[str, Any] | str | None = None, sort: dict[str, Any] | str | None = None,
+) -> dict[str, Any]:
+	dataset = get_sales_forecast(filters, sort=sort)
 	return {
 		"title": dataset["title"],
 		"columns": dataset["columns"],
+		"sort": dataset["sort"],
 		"rows": dataset["rows"],
 		"summary": dataset["summary"],
 		"company_currency": dataset["company_currency"],

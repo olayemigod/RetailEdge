@@ -21,6 +21,8 @@
 			subtitle="Review recorded price reductions, additional invoice discounts, returns and transactional margin quality while keeping posted accounting records as the financial source of truth."
 			:columns="reportColumns"
 			:rows="rows"
+			:sort="reportSort"
+			@sort-change="handleSortChange"
 			:summary="summary"
 			:loading="loading || metadataLoading"
 			:error="error"
@@ -33,7 +35,7 @@
 			@cell-click="openReportCell"
 		>
 			<template #actions>
-				<EdgeExportMenu v-if="rows.length" :dataset="exportDataset" :loadDataset="loadExportDataset" />
+				<EdgeExportMenu v-if="rows.length && !loading && !metadataLoading" :dataset="exportDataset" :loadDataset="loadExportDataset" />
 			</template>
 
 			<template #filters>
@@ -81,6 +83,7 @@ export default {
 	components: Object.fromEntries(REQUIRED_COMPONENTS.map((name) => [name, runtimeComponents()[name]])),
 	data() {
 		return {
+			reportSort: null, appliedFilters: {}, requestSequence: 0,
 			edgeUIValid: true, missingComponents: [], metadataLoading: true, loading: false, error: "",
 			rows: [], columns: [], summary: [], pagination: {}, metadata: {}, menuItems: [], tenantName: "", branchName: "", userName: "", showCosts: false, canUseNativeDesk: false,
 			page: 1, pageSize: 50,
@@ -89,12 +92,12 @@ export default {
 		};
 	},
 	computed: {
-		reportColumns() { return (this.columns || []).map((column) => ({ ...column, clickable: this.canUseNativeDesk && ["invoice", "customer"].includes(column.fieldname), sortable: false })); },
-		exportDataset() { return { title: "Discount & Sales Quality", filename: `ProcessEdge Retail Discount Sales Quality ${this.filters.company || ""}`.trim(), columns: this.columns, rows: this.rows, filters: this.exportFilters, summary: this.summary, metadata: this.exportMetadata }; },
+		reportColumns() { return (this.columns || []).map((column) => ({ ...column, clickable: this.canUseNativeDesk && ["invoice", "customer"].includes(column.fieldname) })); },
+		exportDataset() { return { title: "Discount & Sales Quality", filename: `ProcessEdge Retail Discount Sales Quality ${this.appliedFilters.company || ""}`.trim(), columns: this.columns, rows: this.rows, filters: this.exportFilters, summary: this.summary, metadata: this.exportMetadata }; },
 		exportFilters() {
 			const labels = { company: "Company", branch: "Branch", from_date: "From Date", to_date: "To Date", customer: "Customer", salesperson: "Salesperson", item_group: "Item Group", item_code: "Item", warehouse: "Warehouse", high_reduction_percent: "High Reduction Threshold (%)", low_margin_percent: "Low Margin Threshold (%)" };
 			return Object.entries(labels)
-				.map(([key, label]) => ({ key, label, value: this.filters[key] }))
+				.map(([key, label]) => ({ key, label, value: this.appliedFilters[key] }))
 				.filter((entry) => entry.value !== "" && entry.value !== null && entry.value !== undefined && (entry.key !== "low_margin_percent" || this.showCosts))
 				.map(({ label, value }) => ({ label, value }));
 		},
@@ -143,9 +146,25 @@ export default {
 		onItemGroupSelected(option) { this.filters.item_group = option?.value || ""; this.filters.item_code = ""; this.page = 1; }, clearItemGroup() { this.filters.item_group = ""; this.filters.item_code = ""; this.page = 1; },
 		onItemSelected(option) { this.filters.item_code = option?.value || ""; this.page = 1; }, clearItem() { this.filters.item_code = ""; this.page = 1; },
 		onWarehouseSelected(option) { this.filters.warehouse = option?.value || ""; this.page = 1; }, clearWarehouse() { this.filters.warehouse = ""; this.page = 1; },
-		resetAndFetch() { this.page = 1; this.fetchData(); }, changePage(direction) { this.page = Math.max(1, this.page + direction); this.fetchData(); },
-		async fetchData() { if (!this.filters.company) return; this.loading = true; this.error = ""; try { const result = await callMethod(this.pageMethod, { filters: { ...this.filters }, page: this.page, page_size: this.pageSize }); this.rows = result.rows || []; this.columns = result.columns || []; this.summary = result.summary || []; this.pagination = result.pagination || {}; this.metadata = result.metadata || {}; this.showCosts = Boolean(result.show_costs); } catch (error) { this.rows = []; this.summary = []; this.error = errorMessage(error, "Discount & Sales Quality failed to load."); } finally { this.loading = false; } },
-		async loadExportDataset() { return callMethod(this.exportMethod, { filters: { ...this.filters } }); },
+		resetAndFetch() { this.page = 1; this.fetchData(); }, changePage(direction) { this.page = Math.max(1, Number(this.pagination.page || 1) + direction); this.fetchData(true); },
+		handleSortChange(sort) { if (!this.appliedFilters.company) return; this.reportSort = sort || null; this.page = 1; return this.fetchData(true); },
+		async fetchData(useApplied = false) {
+			const filters = { ...(useApplied === true ? this.appliedFilters : this.filters) };
+			if (!filters.company) return;
+			const request = ++this.requestSequence;
+			this.loading = true; this.error = "";
+			try {
+				const result = await callMethod(this.pageMethod, { filters, page: this.page, page_size: this.pageSize, sort: this.reportSort });
+				if (request !== this.requestSequence) return;
+				this.appliedFilters = filters; this.reportSort = result.sort || null;
+				this.rows = result.rows || []; this.columns = result.columns || []; this.summary = result.summary || []; this.pagination = result.pagination || {}; this.metadata = result.metadata || {}; this.showCosts = Boolean(result.show_costs);
+			} catch (error) {
+				if (request !== this.requestSequence) return;
+				this.rows = []; this.columns = []; this.summary = []; this.pagination = {}; this.metadata = {}; this.appliedFilters = {};
+				this.error = errorMessage(error, "Discount & Sales Quality failed to load.");
+			} finally { if (request === this.requestSequence) this.loading = false; }
+		},
+		async loadExportDataset() { return callMethod(this.exportMethod, { filters: { ...this.appliedFilters }, sort: this.reportSort }); },
 		openReportCell(payload) { if (!this.canUseNativeDesk) return; const row = payload?.row || {}; const field = payload?.column?.fieldname; if (field === "invoice" && row.invoice) window.open(`/app/sales-invoice/${encodeURIComponent(row.invoice)}`, "_blank", "noopener,noreferrer"); if (field === "customer" && row.customer) window.open(`/app/customer/${encodeURIComponent(row.customer)}`, "_blank", "noopener,noreferrer"); },
 		formatCurrency(value) { try { return window.retailedge.formatPlainValue(Number(value || 0), { fieldtype: "Currency" }); } catch (_error) { return Number(value || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }); } },
 		formatCell(value, column) { if (column?.fieldtype === "Currency") return this.formatCurrency(value); if (column?.fieldtype === "Percent") return `${Number(value || 0).toFixed(1)}%`; if (column?.fieldtype === "Date" && value) { try { return frappe.datetime.str_to_user(value); } catch (_error) { return String(value); } } if (value === null || value === undefined || value === "") return "—"; return String(value); },

@@ -12,6 +12,7 @@ from retailedge.cost_visibility import should_hide_cost_price
 from retailedge.customer_receivables import _build_customer_receivables_dataset
 from retailedge.profitability_intelligence import _get_costed_items, _margin_percent
 from retailedge.reporting_batches import batched_names
+from retailedge.report_sorting import apply_materialized_report_sort
 from retailedge.sales_reporting import (
 	DEFAULT_PAGE_SIZE,
 	MAX_PAGE_SIZE,
@@ -33,21 +34,26 @@ def get_customer_sales_intelligence(
 	filters: dict[str, Any] | str | None = None,
 	page: int | str = 1,
 	page_size: int | str = DEFAULT_PAGE_SIZE,
+	sort: dict[str, Any] | str | None = None,
 ) -> dict[str, Any]:
 	resolved = _normalise_filters(filters)
 	dataset = _build_customer_sales_dataset(resolved)
+	apply_materialized_report_sort(dataset, sort, "customer-sales-intelligence", visible_only=True)
 	return _page_response(dataset, page=page, page_size=page_size)
 
 
 @frappe.whitelist()
 def get_customer_sales_intelligence_export(
 	filters: dict[str, Any] | str | None = None,
+	sort: dict[str, Any] | str | None = None,
 ) -> dict[str, Any]:
 	resolved = _normalise_filters(filters)
 	dataset = _build_customer_sales_dataset(resolved)
+	apply_materialized_report_sort(dataset, sort, "customer-sales-intelligence", visible_only=True)
 	return {
 		"title": dataset["title"],
 		"columns": dataset["columns"],
+		"sort": dataset["sort"],
 		"rows": dataset["rows"],
 		"summary": dataset["summary"],
 		"company_currency": dataset["company_currency"],

@@ -8,6 +8,7 @@ from frappe import _
 from frappe.utils import add_days, cint, date_diff, flt, getdate
 
 from retailedge.customer_sales_intelligence import _get_receivable_exposure, _normalise_filters
+from retailedge.report_sorting import apply_materialized_report_sort
 from retailedge.sales_reporting import (
 	_assert_report_access,
 	_company_currency,
@@ -21,7 +22,9 @@ MAX_CHANGE_THRESHOLD_PERCENT = 90.0
 
 
 @frappe.whitelist()
-def get_customer_opportunity_intelligence(filters: dict[str, Any] | str | None = None) -> dict[str, Any]:
+def get_customer_opportunity_intelligence(
+	filters: dict[str, Any] | str | None = None, sort: dict[str, Any] | str | None = None,
+) -> dict[str, Any]:
 	current_filters = _normalise_filters(filters)
 	_validate_filters(current_filters)
 	_assert_report_access(current_filters)
@@ -43,7 +46,7 @@ def get_customer_opportunity_intelligence(filters: dict[str, Any] | str | None =
 	rows.sort(key=_sort_key)
 	currency = _company_currency(current_filters.company)
 
-	return {
+	dataset = {
 		"title": _("Customer Retention & Opportunity Intelligence"),
 		"columns": _columns(currency),
 		"rows": rows,
@@ -73,16 +76,20 @@ def get_customer_opportunity_intelligence(filters: dict[str, Any] | str | None =
 			"signal_rule": "Signals describe observed period behaviour only; they do not assert customer churn",
 		},
 	}
+	apply_materialized_report_sort(dataset, sort, "customer-opportunity-intelligence", visible_only=True)
+	return dataset
 
 
 @frappe.whitelist()
 def get_customer_opportunity_intelligence_export(
 	filters: dict[str, Any] | str | None = None,
+	sort: dict[str, Any] | str | None = None,
 ) -> dict[str, Any]:
-	result = get_customer_opportunity_intelligence(filters)
+	result = get_customer_opportunity_intelligence(filters, sort=sort)
 	return {
 		"title": result["title"],
 		"columns": result["columns"],
+		"sort": result["sort"],
 		"rows": result["rows"],
 		"summary": result["summary"],
 		"company_currency": result["company_currency"],
