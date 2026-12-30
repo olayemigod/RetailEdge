@@ -37,14 +37,15 @@
 					</section>
 					<section class="count-card">
 						<h3>{{ isSerial && draft.name ? "Serial numbers counted" : isBatch && draft.name ? "Batches counted" : "Count sheet" }}</h3>
-						<div v-if="canChangeSelection" class="count-buttons">
+						<div v-if="canAddItems" class="count-buttons">
 							<EdgeLinkField v-model="selectedItem" label="Add item" :searcher="itemSearch" :disabled="busy || !draft.warehouse" @select="addItem" />
-							<template v-if="!isTracked">
+							<template v-if="!isTracked && canChangeSelection">
 								<EdgeLinkField v-model="loadGroup" label="Item Group (optional)" :searcher="groupSearch" :disabled="busy || !draft.warehouse" />
 								<button type="button" class="edge-button" :disabled="busy || !draft.warehouse || !draft.as_at_date" @click="loadWarehouseItems">Load Warehouse Items</button>
 							</template>
 						</div>
 						<p v-if="canChangeSelection && !isTracked">Load ordinary stock items with movement history as at the selected date. Tracked items have separate counts. Select an item group to load only that group, or add individual items.</p>
+						<p v-else-if="canAddItems && !isTracked">Add missing items, then save the draft before counting them. Existing items cannot be removed, and the count location and date stay the same.</p>
 						<p v-if="!draft.docstatus && !draft.recount && !needsBaseline && missingReasonCount" role="status">{{ missingReasonCount }} {{ missingReasonCount === 1 ? "difference needs" : "differences need" }} a reason before approval. {{ canEdit ? "You can save an incomplete count." : "Ask the counter to complete the reasons." }}</p>
 						<EdgeDataTable v-if="!canEdit" :columns="itemColumns" :rows="displayItems" />
 						<div v-else-if="!isTracked" class="count-sheet">
@@ -239,11 +240,13 @@ export default {
 		canCaptureBasis() { return this.isSerial ? !!this.context.can_capture_serial : this.isBatch ? !!this.context.can_capture_batch : true; },
 		canCreate() { return !!this.context.can_create && this.canCaptureBasis; },
 		canEdit() { return !!this.draft && this.canCaptureBasis && (!this.draft.name ? this.canCreate : this.draft.can_edit); },
-		canChangeSelection() { return this.canEdit && !this.hasCounts && !this.draft.is_recount && !(this.isTracked && this.draft.name); },
+		canChangeSelection() { return this.canEdit && !this.hasCounts && !this.hasSavedCounts && !this.draft.is_recount && !(this.isTracked && this.draft.name); },
+		canAddItems() { return this.canChangeSelection || (this.canEdit && !this.isTracked && !!this.draft.name && !this.draft.is_recount); },
+		hasSavedCounts() { return !!this.draft?.name && Number(this.draft.items_counted || 0) > 0; },
 		dirty() { return !!this.draft && JSON.stringify(editableData(this.draft)) !== this.saved; },
 		hasCounts() { return (this.draft?.items || []).some(row => Number(row.counted)); },
 		filterSchema() { return schema([...scopeFields(false), field("count_status", "Status", "Select", {options: this.isSerial ? this.context.serial_statuses || [] : this.isBatch ? this.context.batch_statuses || [] : this.context.statuses || []}), field("reference", "Reference")]); },
-		countSchema() { return schema([...scopeFields(this.hasCounts || !!this.draft?.is_recount || (this.isTracked && !!this.draft?.name)), field("notes", "Count Notes", "Small Text")]); },
+		countSchema() { return schema([...scopeFields(this.hasCounts || this.hasSavedCounts || !!this.draft?.is_recount || (this.isTracked && !!this.draft?.name)), field("notes", "Count Notes", "Small Text")]); },
 		registerColumns() {
 			const cols = [field("name","Count"),field("as_at_date","As at Date"),field("company","Company"),field("branch","Branch"),field("warehouse","Warehouse"),
 				field("items_counted",this.isSerial ? "Serials Counted" : this.isBatch ? "Batches Counted" : "Items Counted","Int"),field("variance_items",this.isSerial ? "Serials with Differences" : this.isBatch ? "Batches with Differences" : "Items with Differences","Int"),
@@ -449,7 +452,7 @@ export default {
 		updateHeader(next) {
 			if(!this.canEdit || this.busy)return;
 			const changed=["company","branch","warehouse","as_at_date"].some(key=>next[key]!==this.draft[key]);
-			if(changed && (this.hasCounts || this.draft.is_recount || (this.isTracked && this.draft.name)))return;
+			if(changed && (this.hasCounts || this.hasSavedCounts || this.draft.is_recount || (this.isTracked && this.draft.name)))return;
 			if(next.company!==this.draft.company){next.branch="";next.warehouse="";}
 			else if(next.branch!==this.draft.branch)next.warehouse="";
 			if(changed){this.needsBaseline=true;next.valuation=null;this.loadGroup="";}
@@ -467,7 +470,7 @@ export default {
 			try {this.installDraft(await call(API+(this.isSerial?"get_serial_count":this.isBatch?"get_batch_count":"get_count"),{name}));} catch(error){this.error=this.message(error,"Unable to open the count.");}
 			finally{this.busy=false;}
 		},
-		addItem(option) {if(!this.canChangeSelection || this.busy)return;const code=option.value;if(code && !this.draft.items.some(row=>row.item_code===code)){this.draft.items.push({item_code:code,item_name:option.label,stock_uom:option.description,counted:0,physical_qty:0,reason:""});this.needsBaseline=true;this.sheetFilter="All";this.sheetPage=this.sheetPages;}this.selectedItem="";},
+		addItem(option) {if(!this.canAddItems || this.busy)return;const code=option.value;if(code && !this.draft.items.some(row=>row.item_code===code)){this.draft.items.push({item_code:code,item_name:option.label,stock_uom:option.description,counted:0,physical_qty:0,reason:""});this.needsBaseline=true;this.sheetFilter="All";this.sheetPage=this.sheetPages;}this.selectedItem="";},
 		removeItem(index) {if(!this.canChangeSelection || this.busy)return;this.customReasonRows.delete(this.rowKey(this.draft.items[index]));this.draft.items.splice(index,1);this.needsBaseline=true;this.sheetPage=Math.min(this.sheetPage,this.sheetPages);},
 		setCounted(row,value){if(!value && this.isTracked && this.wasCounted(row))return;row.counted=value?1:0;if(!value)row.physical_qty=0;else row.physical_qty="";},
 		setPresence(row,qty){if(!this.canEdit || this.busy || this.needsBaseline || ![0,1].includes(qty))return;row.counted=1;row.physical_qty=qty;},
@@ -520,6 +523,11 @@ export default {
 .count-entry-table td:nth-child(4) { min-width:120px; }
 .count-entry-table td:nth-child(7) { min-width:200px; }
 .count-reason { display:grid;gap:6px;min-width:0; }
+/* Long explanations must remain fully readable in narrow count-sheet cells. */
+.count-reason :deep(.edge-dropdown__trigger),
+.count-reason :deep(.edge-dropdown__option) { height:auto;min-height:2.5rem;white-space:normal;text-align:start; }
+.count-reason :deep(.edge-dropdown__value),
+.count-reason :deep(.edge-dropdown__option-label) { white-space:normal;overflow-wrap:anywhere;text-overflow:clip;min-width:0; }
 /* The shared dropdown menu needs to be in flow in the scrolling count sheet,
    otherwise the last rows can clip the options. Keep shared theme/controls. */
 .count-entry-table .count-reason :deep(.edge-dropdown__menu) { position:static; }

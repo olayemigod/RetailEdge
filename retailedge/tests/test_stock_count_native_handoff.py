@@ -183,6 +183,67 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 				workspace.get_warehouse_items(COMPANY, self.branch, self.warehouse, nowdate(), name=sheet["name"])
 
 
+	def test_saved_ordinary_count_can_append_uncounted_item_without_rebasing_evidence(self):
+		additional = frappe.get_doc({
+			"doctype": "Item", "item_code": f"COUNT-QA-{uuid4().hex[:10]}",
+			"item_name": "Additional count item", "item_group": ITEM_GROUP,
+			"stock_uom": "Nos", "is_stock_item": 1,
+		}).insert().name
+		make_stock_entry(item_code=additional, to_warehouse=self.warehouse, qty=7, rate=100, company=COMPANY)
+		third = frappe.get_doc({
+			"doctype": "Item", "item_code": f"COUNT-QA-{uuid4().hex[:10]}",
+			"item_name": "Third count item", "item_group": ITEM_GROUP,
+			"stock_uom": "Nos", "is_stock_item": 1,
+		}).insert().name
+		scope = {"company": COMPANY, "branch": self.branch, "warehouse": self.warehouse, "as_at_date": nowdate()}
+		initial = {"item_code": self.item, "counted": 1, "physical_qty": 4, "reason": "Damaged stock"}
+		new_row = {"item_code": additional, "counted": 0, "physical_qty": 0}
+		with patch("retailedge.guided_entry_context.get_operating_context", return_value={"company": COMPANY}):
+			frappe.set_user(self.reviewer)
+			sheet = workspace.save_count({**scope, "items": [{"item_code": self.item}]})
+			sheet = workspace.save_count({**scope, "items": [initial]}, sheet["name"], str(sheet["modified"]))
+			self.assertEqual(sheet["count_status"], "Ready for Review")
+			name, modified = sheet["name"], str(sheet["modified"])
+			old_doc = frappe.get_doc(COUNT, name)
+			with self.assertRaises(frappe.ValidationError):
+				workspace.save_count({**scope, "items": [initial, {**new_row, "counted": 1, "physical_qty": 7}]},
+					name, modified)
+			with self.assertRaises(frappe.ValidationError):
+				workspace.save_count({**scope, "items": [{**new_row, "counted": 1, "physical_qty": 7}]},
+					name, modified)
+			with self.assertRaises(frappe.TimestampMismatchError):
+				workspace.save_count({**scope, "items": [initial, new_row]}, name, "stale")
+			with self.assertRaises((frappe.PermissionError, frappe.ValidationError)):
+				workspace.save_count({**scope, "warehouse": "Does Not Exist", "items": [initial, new_row]},
+					name, modified)
+			with self.assertRaises((frappe.PermissionError, frappe.ValidationError, frappe.DoesNotExistError)):
+				workspace.save_count({**scope, "items": [initial, {"item_code": "NO-SUCH-COUNT-ITEM"}]},
+					name, modified)
+			saved = workspace.save_count({**scope, "items": [initial, new_row]}, name, modified)
+			self.assertEqual(saved["count_status"], "Counting")
+			self.assertEqual(saved["items_counted"], 1)
+			self.assertEqual(saved["items"][1]["system_qty"], 7)
+			self.assertFalse(saved["items"][1]["counted"])
+			expanded = frappe.get_doc(COUNT, name)
+			self.assertEqual(expanded.baseline_cutoff, old_doc.baseline_cutoff)
+			self.assertNotEqual(expanded.ledger_fingerprint, old_doc.ledger_fingerprint)
+			for field in ("name", "system_qty", "physical_qty", "variance_qty", "reason", "counted_by", "counted_on"):
+				self.assertEqual(expanded.items[0].get(field), old_doc.items[0].get(field))
+			complete = workspace.save_count({**scope, "items": [initial, {**new_row, "counted": 1, "physical_qty": 7}]},
+				name, str(saved["modified"]))
+			self.assertEqual(complete["count_status"], "Ready for Review")
+			self.assertEqual(complete["items_counted"], 2)
+			self.assertEqual(get_stock_balance(self.item, self.warehouse), 5)
+			self.assertEqual(get_stock_balance(additional, self.warehouse), 7)
+			frappe.set_user("Administrator")
+			make_stock_entry(item_code=self.item, to_warehouse=self.warehouse, qty=1, rate=100, company=COMPANY)
+			with self.assertRaisesRegex(frappe.ValidationError, "Stock movements or valuation changed"):
+				workspace.save_count({**scope, "items": [
+					initial, {**new_row, "counted": 1, "physical_qty": 7}, {"item_code": third},
+				]}, name, str(complete["modified"]))
+			self.assertEqual(len(workspace.get_count(name)["items"]), 2)
+
+
 	def test_http_write_responses_require_governed_count_entry_points(self):
 		from frappe.client import insert as native_insert, save as native_save, set_value
 		from frappe.desk.form.save import savedocs

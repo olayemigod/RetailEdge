@@ -1114,6 +1114,79 @@ test("ordinary 500-row stock sheet preserves keyboard progression and explicit z
   }
 });
 
+test("ordinary saved count can add an uncounted item and read complete difference reasons", async ({ browser }) => {
+  const { context, page } = await newPersona(browser, USERS.manager);
+  let sheet = {
+    name:"SC-QA-APPEND",count_basis:"Item",docstatus:0,count_status:"Ready for Review",action_status:"Ready for Review",
+    company:"Example Company",branch:"Example Branch",warehouse:"Example Warehouse",as_at_date:"2026-12-26",
+    modified:"saved",can_edit:true,can_approve:true,items_counted:1,variance_items:1,
+    items:[{item_code:"COUNT-OLD",item_name:"Original item",stock_uom:"Nos",counted:1,system_qty:5,physical_qty:4,
+      variance_qty:-1,reason:"Damaged stock"}],
+  };
+  let submitted;
+  try {
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_register*", route =>
+      route.fulfill({json:{message:{rows:[sheet],page:1,has_next:false,has_previous:false}}}));
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_count*", route =>
+      route.fulfill({json:{message:sheet}}));
+    await page.route("**/api/method/retailedge.stock_count_workspace.search_options*", route =>
+      route.fulfill({json:{message:[{value:"COUNT-NEW",label:"Additional item",description:"Nos"}]}}));
+    await page.route("**/api/method/retailedge.stock_count_workspace.save_count*", async route => {
+      let values = new URLSearchParams(route.request().postData() || "").get("values");
+      if(!values) values=route.request().postDataJSON().values;
+      submitted=(typeof values==="string" ? JSON.parse(values) : values).items;
+      sheet={...sheet,modified:"expanded",count_status:"Counting",action_status:"Counting",can_approve:false,
+        items:submitted.map(row=>row.item_code==="COUNT-OLD" ? {...sheet.items[0],...row} :
+          {...row,item_name:"Additional item",stock_uom:"Nos",system_qty:7,variance_qty:0})};
+      await route.fulfill({json:{message:sheet}});
+    });
+    await openProductPage(page,"stock-count","Stock Count Register","Stock Count");
+    await page.getByText(sheet.name,{exact:true}).click();
+    const reason=page.getByRole("button",{name:"Reason for difference: COUNT-OLD",exact:true});
+    await reason.click();
+    const option=page.getByRole("option",{name:"Unrecorded sale or stock issue",exact:true});
+    await expect(option).toBeVisible();
+    const fullLabel = element => {
+      const style = getComputedStyle(element);
+      return style.whiteSpace === "normal" && element.scrollWidth <= element.clientWidth + 1;
+    };
+    expect(await option.locator(".edge-dropdown__option-label").evaluate(fullLabel)).toBe(true);
+    await option.click();
+    await expect(reason).toHaveText(/Unrecorded sale or stock issue/);
+    expect(await reason.locator(".edge-dropdown__value").evaluate(fullLabel)).toBe(true);
+
+    const addItem=page.getByRole("combobox",{name:"Add item",exact:true});
+    await expect(addItem).toBeEnabled();
+    await expect(page.getByRole("button",{name:"Remove COUNT-OLD",exact:true})).toHaveCount(0);
+    await expect(page.getByRole("button",{name:"Load Warehouse Items",exact:true})).toHaveCount(0);
+    await addItem.fill("Additional item");
+    await page.getByRole("option",{name:/Additional item/}).click();
+    const quantity=code=>page.getByRole("spinbutton",{name:"Physical quantity: "+code,exact:true});
+    await expect(quantity("COUNT-NEW")).toBeDisabled();
+    await expect(page.getByRole("button",{name:"Approve Count",exact:true})).toBeDisabled();
+    await page.getByRole("button",{name:"Save Draft",exact:true}).click();
+    await expect.poll(()=>submitted?.length).toBe(2);
+    expect(submitted[0]).toMatchObject({item_code:"COUNT-OLD",counted:1,reason:"Unrecorded sale or stock issue"});
+    expect(Number(submitted[0].physical_qty)).toBe(4);
+    expect(submitted[1]).toMatchObject({item_code:"COUNT-NEW",counted:0,physical_qty:0});
+    await expect(quantity("COUNT-NEW")).toBeEnabled();
+    await expect(quantity("COUNT-NEW")).toHaveValue("");
+    await expect(quantity("COUNT-OLD")).toHaveValue("4");
+    await expect(page.getByText("2 selected · 1 counted · 1 pending · 1 with differences",{exact:true})).toBeVisible();
+    await page.getByRole("button",{name:"Back to Register",exact:true}).click();
+    sheet={...sheet,is_recount:true};
+    await page.getByText(sheet.name,{exact:true}).click();
+    await expect(addItem).toHaveCount(0);
+    await page.getByRole("button",{name:"Back to Register",exact:true}).click();
+    sheet={...sheet,is_recount:false,can_edit:false,docstatus:1};
+    await page.getByText(sheet.name,{exact:true}).click();
+    await expect(addItem).toHaveCount(0);
+    await expect(page.getByRole("button",{name:"Save Draft",exact:true})).toHaveCount(0);
+  } finally {
+    await context.close().catch(()=>{});
+  }
+});
+
 test("stock count spreadsheet preview and barcode scan update only the editable draft", async ({browser})=>{
   const {context,page}=await newPersona(browser,USERS.manager);
   let sheet={name:"SC-CAPTURE-QA",count_basis:"Item",docstatus:0,count_status:"Counting",action_status:"Counting",

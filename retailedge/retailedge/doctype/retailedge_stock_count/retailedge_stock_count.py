@@ -98,12 +98,16 @@ class RetailEdgeStockCount(Document):
 		if previous_counted and not counting:
 			frappe.throw(_("Start a recount to preserve the previous physical quantities."))
 		codes = [row.item_code for row in rows]
-		same_items = previous and set(codes) == {row.item_code for row in previous.get("items") or []}
+		old_codes = {row.item_code for row in previous.get("items") or []} if previous else set()
+		selected_codes = set(codes)
+		same_items = previous and selected_codes == old_codes
 		freeze = bool(previous and (counting or (same_context and same_items)))
+		extending = bool(freeze and old_codes < selected_codes)
 		if freeze:
-			old_codes = {row.item_code for row in previous.get("items") or []}
-			if not same_context or set(codes) != old_codes:
-				frappe.throw(_("Start a recount before changing the selected items or count scope."))
+			if not same_context or not old_codes.issubset(selected_codes):
+				frappe.throw(_("Start a recount before removing selected items or changing the count scope."))
+			if extending and any(cint(row.counted) for row in rows if row.item_code not in old_codes):
+				frappe.throw(_("Save the added items before entering their physical quantities."))
 			if not previous.get("baseline_cutoff"):
 				frappe.throw(_("Start a recount to establish a new stock balance cutoff."))
 		baseline_args = {
@@ -121,7 +125,15 @@ class RetailEdgeStockCount(Document):
 		if rows:
 			guard = read_ledger_guard(snapshot)
 			if freeze:
-				assert_unchanged(previous.get("ledger_fingerprint"), guard)
+				# An append must prove the original selected items still have the
+				# exact saved ledger state before recording the expanded digest.
+				# The authorized snapshot uses the original cutoff for both sets.
+				old_guard = (
+					read_ledger_guard({**snapshot, "items": [
+						row for row in snapshot["items"] if row["item_code"] in old_codes
+					]}) if extending else guard
+				)
+				assert_unchanged(previous.get("ledger_fingerprint"), old_guard)
 			# Check native balance and ledger state again at the identical cutoff.
 			# This is an evidence check, not a stock-posting concurrency lock.
 			baseline_args["frozen_cutoff"] = snapshot["cutoff"]
