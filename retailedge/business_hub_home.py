@@ -504,7 +504,7 @@ def _business_indices(
 	elif expense_review and flt(expense_review.get("value")) > 0:
 		expense_signal = _signal(expense_review, tone="warning", requires_action=True, message=_("Expenses are awaiting review."))
 	else:
-		expense_signal = _signal(_summary_card(expenses, "Expense Count"), message=_("Expense activity is available for review."))
+		expense_signal = _signal(_first_summary_card(expenses, ("Expense Lines", "Expense Count")), message=_("Expense activity is available for review."))
 
 	receivable_90 = _summary_card(receivables, "Over 90 Days")
 	receivable_overdue = _summary_card(receivables, "Overdue")
@@ -568,7 +568,7 @@ def _business_indices(
 	expense_route_filters = {
 		**period_filters,
 		"view_mode": "consolidated",
-		"include_unposted_cashier_expenses": 0,
+		"include_unposted_cashier_expenses": 1,
 	}
 	if expense_signal.get("requires_action"):
 		expense_route = "/app/expense-review"
@@ -793,11 +793,14 @@ def _today_section(owner: dict[str, Any]) -> dict[str, Any]:
 		("sales", "Net Sales", _("Sales")),
 		("cash", "Money In", _("Money In")),
 		("cash", "Money Out", _("Money Out")),
-		("expenses", "Posted Expenses", _("Expenses")),
+		("expenses", "Posted Expenses", _("Posted Expenses")),
+		("expenses", "Unposted Cashier Exposure", _("Unposted Cashier Expenses")),
 	):
 		card = _summary_card(sections.get(section_key), metric)
-		if not card and section_key == "expenses":
+		if not card and metric == "Posted Expenses":
 			card = _summary_card(sections.get(section_key), "Total Expenses")
+			if card:
+				label = _("Recorded Expenses")
 		if card:
 			summary.append({**card, "label": label})
 	return {"available": bool(summary), "label": _("Today"), "summary": summary, "route": "/app/owner-dashboard", "reason": ""}
@@ -816,6 +819,8 @@ def _headline_cards(
 	route_by_label = {
 		"Sales": "/app/sales-invoice-register",
 		"Expenses": "/app/expense-register",
+		"Posted Expenses": "/app/expense-register",
+		"Unposted Cashier Expenses": "/app/expense-register",
 		"Receivables": "/app/customer-receivables",
 		"Payables": "/app/supplier-payables",
 		"Stock Value": "/app/stock-position",
@@ -827,8 +832,10 @@ def _headline_cards(
 			continue
 		current = str(card.get("time_basis") or "period") == "current"
 		route_filters = _route_filters(company=company, branch=branch, period=period, current=current)
-		if label == "Expenses":
+		if label in {"Expenses", "Posted Expenses"}:
 			route_filters.update({"view_mode": "consolidated", "include_unposted_cashier_expenses": 0})
+		elif label == "Unposted Cashier Expenses":
+			route_filters.update({"view_mode": "consolidated", "include_unposted_cashier_expenses": 1, "source_type": "Cashier / POS"})
 		cards.append({**card, "route": route_by_label[label], "route_filters": route_filters})
 	return cards[:6]
 
