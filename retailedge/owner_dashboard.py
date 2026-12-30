@@ -67,7 +67,7 @@ def get_owner_dashboard_data(filters: dict[str, Any] | str | None = None) -> dic
 		"expenses": _safe_section(
 			"Expenses",
 			lambda: get_expense_register(
-				filters={**common, "view_mode": "consolidated", "include_unposted_cashier_expenses": 0},
+				filters={**common, "view_mode": "consolidated", "include_unposted_cashier_expenses": 1},
 				page=1,
 				page_size=DEFAULT_PAGE_SIZE,
 			),
@@ -129,7 +129,8 @@ def _headline_summary(sections: dict[str, dict[str, Any]]) -> list[dict[str, Any
 		("profitability", "Accounting Gross Profit", "Gross Profit"),
 		("profitability", "Accounting Net Profit", "Net Profit"),
 		("profitability", "Transactional Gross Profit", "Sales Margin Contribution"),
-		("expenses", "Posted Expenses", "Expenses"),
+		("expenses", "Posted Expenses", "Posted Expenses"),
+		("expenses", "Unposted Cashier Exposure", "Unposted Cashier Expenses"),
 		("receivables", "Total Receivables", "Receivables"),
 		("payables", "Total Payables", "Payables"),
 		("stock", "Stock Value", "Stock Value"),
@@ -151,6 +152,7 @@ def _attention_items(sections: dict[str, dict[str, Any]]) -> list[dict[str, Any]
 		("profitability", "Items Missing Recorded Cost", "warning", "Sold items have no recorded item cost", "/app/profitability-intelligence"),
 		("expenses", "Posting Blocked", "danger", "Expense posting is blocked", "/app/expense-register"),
 		("expenses", "Submitted for Review", "warning", "Expenses are awaiting review", "/app/expense-register"),
+		("expenses", "Posting Not Ready", "warning", "Cashier expenses are not posting-ready (may include submitted records)", "/app/expense-register"),
 		("receivables", "Over 90 Days", "danger", "Receivables are over 90 days overdue", "/app/customer-receivables"),
 		("receivables", "Overdue", "warning", "Customer balances are overdue", "/app/customer-receivables"),
 		("payables", "Over 90 Days", "danger", "Supplier balances are over 90 days overdue", "/app/supplier-payables"),
