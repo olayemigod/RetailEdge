@@ -3,6 +3,7 @@ from frappe import _
 from frappe.model.document import Document
 
 from retailedge.utils.settings import clear_retailedge_settings_cache
+from retailedge.stock_count_posting_settings import validate_posting_preference
 
 
 SELLING_PRICE_LIST_DEFAULT = (
@@ -28,6 +29,7 @@ BUYING_PRICE_LIST_SOURCES = set(BUYING_PRICE_LIST_DEFAULT)
 
 class RetailEdgeSettings(Document):
 	def validate(self):
+		validate_posting_preference(self)
 		self._sync_cashier_expense_posting_policy()
 		self._validate_cash_deposit_approval()
 		self._validate_cashier_expense_posting_workflow_state()

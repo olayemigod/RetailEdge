@@ -902,8 +902,8 @@ test("batch review displays separate costs and uses batch approval and native dr
     can_edit: false, can_approve: true, can_recount: false, can_abandon: false,
     can_prepare_reconciliation: false, items_counted: 2, variance_items: 2,
     items: [
-      { item_code: "LOT-COST", item_name: "Costed Item", batch_no: "LOT-COST-A", stock_uom: "Nos", counted: 1, system_qty: 4, physical_qty: 3, variance_qty: -1 },
-      { item_code: "LOT-COST", item_name: "Costed Item", batch_no: "LOT-COST-B", stock_uom: "Nos", counted: 1, system_qty: 2, physical_qty: 3, variance_qty: 1 },
+      { item_code: "LOT-COST", item_name: "Costed Item", batch_no: "LOT-COST-A", stock_uom: "Nos", counted: 1, system_qty: 4, physical_qty: 3, variance_qty: -1, reason: "Damaged stock" },
+      { item_code: "LOT-COST", item_name: "Costed Item", batch_no: "LOT-COST-B", stock_uom: "Nos", counted: 1, system_qty: 2, physical_qty: 3, variance_qty: 1, reason: "Found stock" },
     ],
   };
   const approved = { ...count, docstatus: 1, count_status: "Awaiting Reconciliation", action_status: "Awaiting Reconciliation",
@@ -1173,4 +1173,59 @@ test("stock count spreadsheet preview and barcode scan update only the editable 
     await expect(first).toHaveValue("0");
     await expect(second).toHaveValue("24");
   }finally{await context.close().catch(()=>{});}
+});
+
+
+// The real integration test persists and audits the setting and submits the
+// linked native reconciliation. This browser test verifies the UI contract
+// without changing the browser fixture site's stock-posting configuration.
+test("system manager can change stock count posting in Inventory Controls", async ({browser}) => {
+  const { context, page } = await newPersona(browser, USERS.native);
+  const fieldname = "enable_stock_count_reconciliation_posting";
+  const api = "**/api/method/retailedge.retailedge.page.retail_settings.retail_settings.";
+  let model, savedPayload, locked = false;
+  const getField = groups => groups.flatMap(group => group.sections).flatMap(section => section.fields)
+    .find(field => field.fieldname === fieldname);
+  try {
+    await page.route(api + "get_settings_context*", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      if (!model) {
+        expect(json.message.can_write).toBe(true);
+        const target = getField(json.message.groups);
+        expect(target).toBeTruthy();
+        model = json.message;
+        Object.assign(target, {value:0,read_only:false});
+      }
+      if (locked) Object.assign(getField(model.groups), {value:1,read_only:true,description:"Posting is locked by the site administrator."});
+      await route.fulfill({response,json:{message:model}});
+    });
+    await page.route(api + "save_settings*", async route => {
+      const raw = new URLSearchParams(route.request().postData() || "");
+      let values = raw.get("values"), modified = raw.get("modified");
+      if (!values) ({values,modified} = route.request().postDataJSON());
+      savedPayload = {values:typeof values === "string" ? JSON.parse(values) : values,modified};
+      getField(model.groups).value = 1;
+      model.modified = "saved-revision";
+      await route.fulfill({json:{message:{...model,saved:true}}});
+    });
+    await openProductPage(page,"retail-settings","Settings");
+    await page.getByRole("button",{name:/Inventory Controls/}).click();
+    const checkbox = page.getByRole("checkbox",{name:"Enable Stock Count Reconciliation Posting",exact:true});
+    await expect(checkbox).not.toBeChecked();
+    const initialRevision = model.modified;
+    await checkbox.check();
+    await page.getByRole("button",{name:"Save Changes",exact:true}).click();
+    await expect.poll(()=>savedPayload?.values?.[fieldname]).toBe(1);
+    expect(savedPayload.modified).toBe(initialRevision);
+    await expect(checkbox).toBeChecked();
+    await expect(page.getByRole("button",{name:"Save Changes",exact:true})).toBeDisabled();
+    locked = true;
+    await page.getByRole("button",{name:"Refresh",exact:true}).click();
+    await expect(checkbox).toBeDisabled();
+    await expect(checkbox).toBeChecked();
+    await expect(page.getByText("Posting is locked by the site administrator.",{exact:true})).toBeVisible();
+  } finally {
+    await context.close().catch(()=>{});
+  }
 });

@@ -18,7 +18,7 @@
 		<EdgePageLayout class="retail-settings-page">
 			<EdgePageHeader
 				title="Settings"
-				description="Configure operating controls, expenses, audit rules, banking safeguards and platform integrations."
+				description="Configure operating controls, inventory, expenses, audit rules, banking safeguards and platform integrations."
 			>
 				<template #actions>
 					<button type="button" class="edge-button" :disabled="loading || saving" @click="loadSettings">Refresh</button>
@@ -71,7 +71,16 @@
 								<div class="settings-fields">
 								<template v-for="field in section.fields" :key="field.fieldname">
 									<div v-if="fieldVisible(field)" class="settings-field" :class="{ 'settings-field--wide': ['Small Text', 'RoleList', 'PriorityList'].includes(field.fieldtype) }">
-										<label v-if="field.fieldtype === 'Check'" class="settings-check">
+										<div v-if="field.fieldname === postingField" class="settings-input-wrap">
+											<EdgeCheckbox
+												:modelValue="Boolean(values[field.fieldname])"
+												:label="field.label"
+												:disabled="field.read_only || !canWrite || loading || saving"
+												@update:modelValue="value => setValue(field.fieldname, value ? 1 : 0)"
+											/>
+											<small v-if="field.description">{{ field.description }}</small>
+										</div>
+										<label v-else-if="field.fieldtype === 'Check'" class="settings-check">
 											<input
 												type="checkbox"
 												:checked="Boolean(values[field.fieldname])"
@@ -183,7 +192,8 @@
 </template>
 
 <script>
-const REQUIRED_COMPONENTS = ["EdgeAppShell", "EdgePageLayout", "EdgePageHeader", "EdgeLoadingState", "EdgeErrorState", "EdgeDropdown", "EdgeLinkField"];
+const REQUIRED_COMPONENTS = ["EdgeAppShell", "EdgePageLayout", "EdgePageHeader", "EdgeLoadingState", "EdgeErrorState", "EdgeDropdown", "EdgeLinkField", "EdgeCheckbox"];
+const POSTING_FIELD = "enable_stock_count_reconciliation_posting";
 const CONTEXT_METHOD = "retailedge.retailedge.page.retail_settings.retail_settings.get_settings_context";
 const SAVE_METHOD = "retailedge.retailedge.page.retail_settings.retail_settings.save_settings";
 
@@ -207,6 +217,9 @@ export default {
 			saveError: "",
 			groups: [],
 			values: {},
+			postingField: POSTING_FIELD,
+			postingInitialValue: undefined,
+			settingsModified: "",
 			roleDraft: {},
 			activeKey: "",
 			canWrite: false,
@@ -246,6 +259,7 @@ export default {
 				next[field.fieldname] = field.fieldtype === "RoleList" ? [...(field.value || [])] : field.value;
 			})));
 			this.values = next;
+			this.postingInitialValue = next[POSTING_FIELD];
 			if (!this.activeKey || !this.groups.some((group) => group.key === this.activeKey)) this.activeKey = this.groups[0]?.key || "";
 			this.dirty = false;
 		},
@@ -258,6 +272,7 @@ export default {
 					: callMethod("retailedge.master_experience.get_retailedge_business_hub_context");
 				const [context, navigation] = await Promise.all([callMethod(CONTEXT_METHOD), navigationPromise]);
 				this.hydrate(context.groups || []);
+				this.settingsModified = context.modified ?? "";
 				this.canWrite = Boolean(context.can_write);
 				this.tenantName = navigation.context?.company || "";
 				this.branchName = navigation.context?.branch || "";
@@ -273,7 +288,11 @@ export default {
 			if (!this.canWrite || this.saving || !this.dirty) return;
 			this.saving = true; this.saveError = "";
 			try {
-				const result = await callMethod(SAVE_METHOD, { values: this.values });
+				const values = { ...this.values };
+				// An unrelated settings save must not resubmit an old posting preference.
+				if (values[POSTING_FIELD] === this.postingInitialValue) delete values[POSTING_FIELD];
+				const result = await callMethod(SAVE_METHOD, { values, modified: this.settingsModified });
+				this.settingsModified = result.modified ?? "";
 				this.hydrate(result.groups || []);
 				frappe.show_alert?.({ message: "Settings saved", indicator: "green" });
 			} catch (error) { this.saveError = userError(error, "Settings could not be saved."); }

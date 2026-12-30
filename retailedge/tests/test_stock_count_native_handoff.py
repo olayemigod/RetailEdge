@@ -18,6 +18,8 @@ from erpnext.stock.utils import get_stock_balance
 from retailedge import stock_count_reconciliation as service
 from retailedge import stock_count_workspace as workspace
 from retailedge import stock_count_recount as recount
+from retailedge import stock_count_posting_settings as posting
+from retailedge.retailedge.page.retail_settings import retail_settings as settings_page
 from retailedge.branch_context import BRANCH_FIELD_CANDIDATES, get_first_existing_field
 from retailedge.stock_count_access import COUNT, COUNT_VALUATION
 from retailedge.stock_count_valuation import get_approved_valuation
@@ -1649,10 +1651,19 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 		count = self._count_and_approve(3)
 		with (
 			patch("retailedge.guided_entry_context.get_operating_context", return_value={"company": COMPANY}),
-			patch.object(service, "posting_enabled", return_value=True),
+			patch.dict(frappe.conf),
 			stock_fixture.TestQARuntimeSupplierStockAcceptance._temporary_perpetual_inventory(self),
 		):
+			frappe.conf.pop(posting.POSTING_CONFIG, None)
+			context = settings_page.get_settings_context()
+			disabled = settings_page.save_settings({posting.POSTING_FIELD: 0}, modified=context["modified"])
+			self.assertFalse(service.posting_enabled())
 			result = service.create_reconciliation_draft(count.name)
+			with self.assertRaises(frappe.ValidationError):
+				frappe.get_doc(service.NATIVE, result["name"]).submit()
+			self.assertEqual(frappe.db.get_value(service.NATIVE, result["name"], "docstatus"), 0)
+			enabled = settings_page.save_settings({posting.POSTING_FIELD: 1}, modified=disabled["modified"])
+			self.assertTrue(service.posting_enabled())
 			draft = frappe.get_doc(service.NATIVE, result["name"])
 			draft.submit()
 			self.assertEqual(draft.docstatus, 1)
@@ -1673,6 +1684,14 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 			self.assertAlmostEqual(sum(row.debit for row in gl), 200)
 			self.assertAlmostEqual(sum(row.credit for row in gl), 200)
 			self.assertFalse(recount.can_start_recount(count))
+			# Disabling is immediately effective, including on the native reversal,
+			# but does not modify stock or cancel already posted documents.
+			disabled = settings_page.save_settings({posting.POSTING_FIELD: 0}, modified=enabled["modified"])
+			with self.assertRaises(frappe.ValidationError):
+				frappe.get_doc(service.NATIVE, draft.name).cancel()
+			self.assertEqual(frappe.db.get_value(service.NATIVE, draft.name, "docstatus"), 1)
+			settings_page.save_settings({posting.POSTING_FIELD: 1}, modified=disabled["modified"])
+			draft = frappe.get_doc(service.NATIVE, draft.name)
 			draft.cancel()
 			self.assertEqual(draft.docstatus, 2)
 			self._assert_register_status(count.name, "Reconciliation Cancelled", "Reconciled")
@@ -1681,6 +1700,56 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 			self.assertTrue(recount.can_start_recount(count))
 			self.assertTrue(frappe.db.exists(service.HANDOFF, {"stock_count": count.name}))
 			self.assertEqual(get_approved_valuation(count.name)["net_variance_value"], -200)
+			settings_page.save_settings({posting.POSTING_FIELD: 0}, modified=settings_page.get_settings_context()["modified"])
+			self.assertFalse(service.posting_enabled())
+
+	def test_posting_setting_is_admin_only_revision_checked_and_versioned(self):
+		settings = posting.RETAILEDGE_SETTINGS_DOCTYPE
+		with patch.dict(frappe.conf):
+			frappe.conf.pop(posting.POSTING_CONFIG, None)
+			frappe.set_user(self.reviewer)
+			context = settings_page.get_settings_context()
+			disabled = settings_page.save_settings({posting.POSTING_FIELD: 0}, modified=context["modified"])
+			with self.assertRaises(frappe.TimestampMismatchError):
+				settings_page.save_settings({posting.POSTING_FIELD: 1}, modified="stale")
+			with patch.dict(frappe.conf, {posting.POSTING_CONFIG: 0}):
+				locked = settings_page.get_settings_context()
+				field = next(field for group in locked["groups"] for section in group["sections"]
+					for field in section["fields"] if field["fieldname"] == posting.POSTING_FIELD)
+				self.assertTrue(field["read_only"])
+				self.assertEqual(field["value"], 0)
+				with self.assertRaises(frappe.ValidationError):
+					settings_page.save_settings({posting.POSTING_FIELD: 1}, modified=locked["modified"])
+				native = frappe.get_single(settings)
+				native.set(posting.POSTING_FIELD, 1)
+				with self.assertRaises(frappe.ValidationError):
+					native.save()
+			enabled = settings_page.save_settings({posting.POSTING_FIELD: 1}, modified=disabled["modified"])
+			self.assertTrue(service.posting_enabled())
+			versions = frappe.get_all("Version", filters={"ref_doctype": settings, "docname": settings, "owner": self.reviewer},
+				fields=["data"], order_by="creation desc", limit=10)
+			self.assertTrue(any(
+				change[0] == posting.POSTING_FIELD and change[1] != change[2]
+				for version in versions for change in frappe.parse_json(version.data).get("changed", [])
+			))
+			frappe.set_user("Administrator")
+			user = f"stock-posting-settings-{uuid4().hex[:10]}@example.invalid"
+			_ensure_permission_user(user, "Stock Settings Denial", ("Stock User",))
+			frappe.set_user(user)
+			for action in (
+				settings_page.get_settings_context,
+				lambda: settings_page.save_settings({posting.POSTING_FIELD: 0}, modified=enabled["modified"]),
+			):
+				with self.assertRaises(frappe.PermissionError):
+					action()
+			native = frappe.get_single(settings)
+			native.set(posting.POSTING_FIELD, 0)
+			with self.assertRaises(frappe.PermissionError):
+				native.save()
+			self.assertTrue(service.posting_enabled())
+			frappe.set_user(self.reviewer)
+			settings_page.save_settings({posting.POSTING_FIELD: 0}, modified=enabled["modified"])
+			self.assertFalse(service.posting_enabled())
 
 	def test_guarded_posting_rejects_intervening_receipt(self):
 		count = self._count_and_approve(3)

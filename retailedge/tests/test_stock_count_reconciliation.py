@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 import frappe
 
 from retailedge import stock_count_reconciliation as service
+from retailedge import stock_count_posting_settings as posting
 
 
 class TestStockCountReconciliation(unittest.TestCase):
@@ -147,6 +148,7 @@ class TestStockCountReconciliation(unittest.TestCase):
 		validate.assert_not_called()
 		with (
 			patch.object(service, "_linked_count", return_value=frappe._dict(stock_count="SC-1")),
+			patch.object(service, "posting_enabled", return_value=False),
 			patch.object(service, "validate_linked_reconciliation") as validate,
 			self.assertRaises(frappe.ValidationError),
 		):
@@ -167,6 +169,42 @@ class TestStockCountReconciliation(unittest.TestCase):
 		for event in ("validate", "before_submit", "before_cancel", "on_trash"):
 			self.assertTrue(any("stock_count_reconciliation" in handler for handler in hooks[event]))
 
+
+	def test_posting_preference_default_and_explicit_site_override(self):
+		with (
+			patch.dict(frappe.conf),
+			patch.object(frappe, "get_meta") as meta,
+			patch.object(frappe.db, "get_single_value") as read,
+		):
+			frappe.conf.pop(posting.POSTING_CONFIG, None)
+			meta.return_value.has_field.return_value = False
+			self.assertFalse(service.posting_enabled())
+			read.assert_not_called()
+			meta.return_value.has_field.return_value = True
+			read.return_value = None
+			self.assertFalse(service.posting_enabled())
+			read.return_value = 1
+			self.assertTrue(service.posting_enabled(lock=True))
+			read.assert_called_with(posting.RETAILEDGE_SETTINGS_DOCTYPE, posting.POSTING_FIELD, cache=False, for_update=True)
+			read.reset_mock()
+			frappe.conf[posting.POSTING_CONFIG] = 0
+			self.assertFalse(service.posting_enabled())
+			frappe.conf[posting.POSTING_CONFIG] = 1
+			self.assertTrue(service.posting_enabled())
+			frappe.conf[posting.POSTING_CONFIG] = "invalid"
+			self.assertFalse(service.posting_enabled())
+			frappe.conf[posting.POSTING_CONFIG] = "1.5"
+			self.assertFalse(service.posting_enabled())
+			read.assert_not_called()
+
+	def test_stock_permission_cannot_become_settings_authority(self):
+		with (
+			patch.dict(frappe.session, {"user": "stock-user@example.invalid"}),
+			patch.object(frappe, "get_roles", return_value=["Stock Manager"]),
+			patch.object(frappe, "has_permission", return_value=True),
+			self.assertRaises(frappe.PermissionError),
+		):
+			posting.require_posting_preference_change()
 
 	def test_release_gate_requires_current_lock_and_native_submit(self):
 		doc = self._native_doc()

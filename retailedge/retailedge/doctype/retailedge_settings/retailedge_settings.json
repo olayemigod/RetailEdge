@@ -14,6 +14,8 @@
   "cost_visibility_section",
   "hide_cost_price_for_selected_roles",
   "cost_price_hidden_roles",
+  "inventory_controls_section",
+  "enable_stock_count_reconciliation_posting",
   "audit_foundation_section",
   "enable_sales_payment_audit",
   "price_list_governance_tab",
@@ -185,6 +187,18 @@
    "fieldtype": "Table",
    "label": "Roles Restricted from Cost Price",
    "options": "RetailEdge Hidden Cost Price Role"
+  },
+  {
+   "fieldname": "inventory_controls_section",
+   "fieldtype": "Section Break",
+   "label": "Inventory Controls"
+  },
+  {
+   "default": "0",
+   "description": "Allow authorized users to post or cancel a stock reconciliation linked to an approved stock count across this site. Counts, approval and reconciliation drafts remain available when disabled. Batch and serial posting require separate authorization. An explicit site administrator override takes precedence.",
+   "fieldname": "enable_stock_count_reconciliation_posting",
+   "fieldtype": "Check",
+   "label": "Enable Stock Count Reconciliation Posting"
   },
   {
    "fieldname": "audit_foundation_section",
@@ -927,6 +941,7 @@
   }
  ],
  "issingle": 1,
+ "track_changes": 1,
  "module": "RetailEdge",
  "name": "RetailEdge Settings",
  "owner": "Administrator",

@@ -6,6 +6,13 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt
 
+from retailedge.stock_count_posting_settings import (
+	POSTING_FIELD,
+	can_manage_posting_preference,
+	require_posting_preference_change,
+	site_posting_override,
+)
+
 
 SETTINGS_DOCTYPE = "RetailEdge Settings"
 
@@ -77,6 +84,17 @@ SETTINGS_GROUPS = (
 					"cost_price_hidden_roles",
 					"enable_sales_payment_audit",
 				),
+			},
+		),
+	},
+	{
+		"key": "inventory-controls",
+		"label": "Inventory Controls",
+		"description": "Control posting of approved stock count adjustments across this site.",
+		"sections": (
+			{
+				"label": "Stock Count Reconciliation",
+				"fields": (POSTING_FIELD,),
 			},
 		),
 	},
@@ -351,7 +369,15 @@ def _field_schema(df, value: Any) -> dict[str, Any]:
 		"link_doctype": "",
 		"value": _customer_copy(value) if read_only and isinstance(value, str) else value,
 	}
-	if fieldtype == "Select":
+	if df.fieldname == POSTING_FIELD:
+		override = site_posting_override()
+		result["value"] = int(override) if override is not None else int(cint(value) == 1)
+		result["read_only"] = read_only or override is not None or not can_manage_posting_preference()
+		if override is not None:
+			result["description"] = _("Posting is locked by the site administrator: {0}. The setting can be changed here when that override is removed.").format(
+				_("Enabled") if override else _("Disabled"),
+			)
+	elif fieldtype == "Select":
 		result["options"] = [line.strip() for line in str(df.options or "").splitlines() if line.strip()]
 	elif fieldtype == "Link":
 		result["link_doctype"] = str(df.options or "")
@@ -396,6 +422,7 @@ def get_settings_context() -> dict[str, Any]:
 		"title": _("Settings"),
 		"groups": _serialize_settings(doc),
 		"can_write": bool(frappe.has_permission(SETTINGS_DOCTYPE, ptype="write")),
+		"modified": str(doc.modified or ""),
 	}
 
 
@@ -444,8 +471,8 @@ def _set_role_rows(doc, fieldname: str, values: Any) -> None:
 	doc.set(fieldname, [{"role": role} for role in roles])
 
 
-@frappe.whitelist()
-def save_settings(values: dict[str, Any] | str) -> dict[str, Any]:
+@frappe.whitelist(methods=["POST"])
+def save_settings(values: dict[str, Any] | str, modified: str | None = None) -> dict[str, Any]:
 	_assert_permission("write")
 	if isinstance(values, str):
 		values = frappe.parse_json(values)
@@ -455,20 +482,34 @@ def save_settings(values: dict[str, Any] | str) -> dict[str, Any]:
 	doc = frappe.get_single(SETTINGS_DOCTYPE)
 	meta = frappe.get_meta(SETTINGS_DOCTYPE)
 	allowed = _fieldnames()
+	posting_changed = False
 	for fieldname, value in values.items():
 		if fieldname not in allowed:
 			continue
 		df = meta.get_field(fieldname)
 		if not df or cint(df.read_only):
 			continue
+		if fieldname == POSTING_FIELD:
+			if value not in (0, 1, "0", "1"):
+				frappe.throw(_("Select a valid stock count posting setting."))
+			if cint(value) == cint(doc.get(POSTING_FIELD)):
+				continue
+			require_posting_preference_change()
+			if modified is None or str(doc.modified or "") != str(modified):
+				frappe.throw(_("Settings have changed. Refresh and review before changing stock count posting."), frappe.TimestampMismatchError)
+			posting_changed = True
 		if df.fieldtype == "Table":
 			_set_role_rows(doc, fieldname, value)
 		else:
 			doc.set(fieldname, _normalize_value(df, value))
 
-	doc.save()
+	if posting_changed:
+		doc.save(ignore_version=False)
+	else:
+		doc.save()
 	return {
 		"saved": True,
 		"groups": _serialize_settings(doc),
 		"can_write": True,
+		"modified": str(doc.modified or ""),
 	}

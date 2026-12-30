@@ -27,6 +27,7 @@ from retailedge.stock_count_serial_posting import (
 from retailedge.stock_count_movement_guard import assert_unchanged, lock_ledger_ranges, read_ledger_guard
 from retailedge.stock_count_valuation import get_approved_valuation
 from retailedge.stock_count_recount import assert_not_superseded
+from retailedge.stock_count_posting_settings import posting_preference_enabled
 
 NATIVE = "Stock Reconciliation"
 HANDOFF = "RetailEdge Stock Count Handoff"
@@ -254,7 +255,7 @@ def validate_linked_reconciliation(doc, method=None, *, lock=False):
 		frappe.throw(_("The reconciliation posting date and time must remain as recorded."))
 	if count_basis(count) == SERIAL_BASIS:
 		if lock:
-			if not posting_enabled() or not serial_posting_enabled():
+			if not posting_enabled(lock=True) or not serial_posting_enabled():
 				frappe.throw(_("Serial Count reconciliation is awaiting posting authorization."))
 			before_serial_post(doc, count, expected, valuation)
 		else:
@@ -263,7 +264,7 @@ def validate_linked_reconciliation(doc, method=None, *, lock=False):
 		return
 	if count_basis(count) == BATCH_BASIS:
 		if lock:
-			if not posting_enabled() or not batch_posting_enabled():
+			if not posting_enabled(lock=True) or not batch_posting_enabled():
 				frappe.throw(_("Batch Stock Count reconciliation is pending posting authorization."))
 			before_post(doc, count, expected, valuation)
 		else:
@@ -285,17 +286,15 @@ def before_submit_linked_reconciliation(doc, method=None):
 		frappe.throw(_("Serial Count reconciliation is awaiting posting authorization."))
 	if frappe.db.get_value(COUNT, link.stock_count, "count_basis") == BATCH_BASIS and not batch_posting_enabled():
 		frappe.throw(_("Batch Stock Count reconciliation is pending posting authorization."))
-	if not posting_enabled():
+	if not posting_enabled(lock=True):
 		validate_linked_reconciliation(doc)
 		frappe.throw(_("Stock Count reconciliation is pending posting authorization."))
 	_require_native("submit", doc)
 	validate_linked_reconciliation(doc, lock=True)
 
 
-def posting_enabled() -> bool:
-	# Explicit operational release gate. CI tests may patch this function but
-	# the site default stays disabled pending six-app qualification.
-	return bool(cint(frappe.conf.get("retailedge_stock_count_posting_enabled")))
+def posting_enabled(*, lock: bool = False) -> bool:
+	return posting_preference_enabled(lock=lock)
 
 
 def before_cancel_linked_reconciliation(doc, method=None):
@@ -306,7 +305,7 @@ def before_cancel_linked_reconciliation(doc, method=None):
 		frappe.throw(_("Serial Count reconciliation is awaiting posting authorization."))
 	if frappe.db.get_value(COUNT, link.stock_count, "count_basis") == BATCH_BASIS and not batch_posting_enabled():
 		frappe.throw(_("Batch Stock Count reconciliation is pending posting authorization."))
-	if not posting_enabled():
+	if not posting_enabled(lock=True):
 		frappe.throw(_("Stock Count reconciliation is pending posting authorization."))
 	_require_native("cancel", doc)
 	count = _load_count(link.stock_count, lock=True)
