@@ -3,7 +3,7 @@ from __future__ import annotations
 import csv
 import unittest
 from io import BytesIO, StringIO
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import frappe
 from openpyxl import Workbook
@@ -102,12 +102,14 @@ class TestStockCountSheetCapture(unittest.TestCase):
 		item = frappe._dict(name="001", disabled=0, is_stock_item=1, has_batch_no=0, has_serial_no=0,
 			stock_uom="Nos", barcodes=[frappe._dict(barcode="01234567", uom="Box")],
 			uoms=[frappe._dict(uom="Box", conversion_factor=12)])
-		fields = ["barcodes", "stock_uom", "uoms", "barcode", "uom", "conversion_factor"]
+		# Native field lists contain scalar columns only, never parent Table fields.
+		fields = ["stock_uom", "barcode", "uom", "conversion_factor"]
 		with (
 			patch.object(capture, "_editable_sheet", return_value=self.doc),
 			patch("erpnext.stock.utils.scan_barcode", return_value={"barcode": "01234567", "item_code": "001"}),
 			patch.object(capture.frappe, "has_permission", return_value=True),
 			patch.object(capture, "get_permitted_fields", return_value=fields),
+			patch.object(capture, "_can_read_item_table", return_value=True) as table,
 			patch.object(capture.frappe, "get_doc", return_value=item),
 			patch.object(capture, "resolve_physical_count", return_value=(1, 12)) as resolve,
 		):
@@ -115,12 +117,50 @@ class TestStockCountSheetCapture(unittest.TestCase):
 			self.assertEqual(result["increment"], 12)
 			resolve.assert_called_once_with(1, 12, "Nos")
 			self.assertIsNone(capture.resolve_barcode(self.doc.name, self.doc.modified, "01234567")["increment"])
+			table.side_effect = lambda fieldname, _doctype: fieldname == "barcodes"
+			with self.assertRaises(frappe.PermissionError):
+				capture.resolve_barcode(self.doc.name, self.doc.modified, "01234567", "count")
+			table.side_effect = None
 			item.uoms = []
 			with self.assertRaises(frappe.ValidationError):
 				capture.resolve_barcode(self.doc.name, self.doc.modified, "01234567", "count")
 			item.barcodes = []
 			with self.assertRaises(frappe.ValidationError):
 				capture.resolve_barcode(self.doc.name, self.doc.modified, "01234567")
+
+	def test_item_table_permlevel_is_checked_separately_from_scalar_fields(self):
+		meta = Mock()
+		meta.get_field.return_value = frappe._dict(fieldtype="Table", options="Item Barcode", permlevel=2)
+		user = "count-user@example.invalid"
+		with (
+			patch.object(capture.frappe, "get_meta", return_value=meta),
+			patch.object(capture.frappe, "session", frappe._dict(user=user)),
+		):
+			meta.get_permlevel_access.return_value = [0]
+			self.assertFalse(capture._can_read_item_table("barcodes", "Item Barcode"))
+			meta.get_permlevel_access.assert_called_once_with("read", user=user)
+			meta.get_permlevel_access.return_value = [0, 2]
+			self.assertTrue(capture._can_read_item_table("barcodes", "Item Barcode"))
+			self.assertFalse(capture._can_read_item_table("barcodes", "UOM Conversion Detail"))
+			meta.get_field.return_value = None
+			self.assertFalse(capture._can_read_item_table("barcodes", "Item Barcode"))
+
+	def test_barcode_requires_both_parent_table_and_child_fields(self):
+		with (
+			patch.object(capture, "_editable_sheet", return_value=self.doc),
+			patch("erpnext.stock.utils.scan_barcode", return_value={"barcode": "01234567", "item_code": "001"}),
+			patch.object(capture.frappe, "has_permission", return_value=True),
+			patch.object(capture, "get_permitted_fields", return_value=["stock_uom", "barcode", "uom"]) as fields,
+			patch.object(capture, "_can_read_item_table", return_value=False) as table,
+			patch.object(capture.frappe, "get_doc") as native,
+		):
+			with self.assertRaises(frappe.PermissionError):
+				capture.resolve_barcode(self.doc.name, self.doc.modified, "01234567")
+			table.return_value = True
+			fields.return_value = ["stock_uom", "barcode"]  # No child UOM read permission.
+			with self.assertRaises(frappe.PermissionError):
+				capture.resolve_barcode(self.doc.name, self.doc.modified, "01234567")
+			native.assert_not_called()
 
 	def test_barcode_rejects_non_sheet_or_non_barcode_identity(self):
 		with patch.object(capture, "_editable_sheet", return_value=self.doc):

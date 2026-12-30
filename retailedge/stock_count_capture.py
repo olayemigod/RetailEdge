@@ -69,7 +69,7 @@ def _preview_rows(doc, content, filename):
 		if reason is not None and not isinstance(reason, str):
 			frappe.throw(_("Row {0}: enter the reason as text.").format(number))
 		try:
-			_, physical_qty = resolve_physical_count(1, qty, row.stock_uom)
+			_counted, physical_qty = resolve_physical_count(1, qty, row.stock_uom)
 		except (frappe.ValidationError, ArithmeticError, ValueError):
 			frappe.throw(_("Row {0}: enter a valid, non-negative physical quantity in the stock unit.").format(number))
 		quantities.append({
@@ -93,6 +93,17 @@ def preview_import():
 	return _preview_rows(doc, content, filename)
 
 
+def _can_read_item_table(fieldname, child_doctype):
+	# Native get_permitted_fields lists scalar values, not Table fields.
+	# Check the effective parent field permlevel separately from child columns.
+	meta = frappe.get_meta("Item")
+	field = meta.get_field(fieldname)
+	if not field or field.fieldtype != "Table" or field.options != child_doctype:
+		return False
+	user = frappe.session.user
+	return user == "Administrator" or field.permlevel in meta.get_permlevel_access("read", user=user)
+
+
 @frappe.whitelist(methods=["POST"])
 def resolve_barcode(name: str, modified: str, barcode: str, mode: str = "find"):
 	from erpnext.stock.utils import scan_barcode
@@ -109,7 +120,7 @@ def resolve_barcode(name: str, modified: str, barcode: str, mode: str = "find"):
 	if not row or result.get("barcode") != barcode or not frappe.has_permission("Item", "read", doc=code, ignore_share_permissions=True):
 		frappe.throw(_("This item barcode is not on the saved count sheet."))
 	fields = set(get_permitted_fields("Item", user=frappe.session.user, permission_type="read"))
-	if not {"barcodes", "stock_uom"}.issubset(fields) or not {"barcode", "uom"}.issubset(
+	if "stock_uom" not in fields or not _can_read_item_table("barcodes", "Item Barcode") or not {"barcode", "uom"}.issubset(
 		get_permitted_fields("Item Barcode", parenttype="Item", user=frappe.session.user, permission_type="read"),
 	):
 		frappe.throw(_("You do not have permission to read item barcodes."), frappe.PermissionError)
@@ -126,7 +137,7 @@ def resolve_barcode(name: str, modified: str, barcode: str, mode: str = "find"):
 		if scan_uom == item.stock_uom:
 			factor = 1
 		else:
-			if "uoms" not in fields or not {"uom", "conversion_factor"}.issubset(
+			if not _can_read_item_table("uoms", "UOM Conversion Detail") or not {"uom", "conversion_factor"}.issubset(
 				get_permitted_fields("UOM Conversion Detail", parenttype="Item", user=frappe.session.user, permission_type="read"),
 			):
 				frappe.throw(_("You do not have permission to read item unit conversions."), frappe.PermissionError)
@@ -134,7 +145,7 @@ def resolve_barcode(name: str, modified: str, barcode: str, mode: str = "find"):
 			if len(factors) != 1 or not factors[0]:
 				frappe.throw(_("No exact stock-unit conversion is configured for this barcode. Find the item and enter the physical quantity."))
 			factor = factors[0]
-		_, increment = resolve_physical_count(1, factor, row.stock_uom)
+		_counted, increment = resolve_physical_count(1, factor, row.stock_uom)
 		if increment <= 0:
 			frappe.throw(_("The barcode unit conversion must be positive."))
 	return {"item_code": code, "scan_uom": scan_uom, "stock_uom": row.stock_uom, "increment": increment}
