@@ -127,7 +127,9 @@ def test_visual_payload_exposes_six_drillable_owner_views(
 		"rows": [{"posting_date": "2026-09-01", "money_in": 100000, "money_out": 25000}]
 	}
 	expenses.return_value = {
-		"rows": [{"expense_category": "Transport", "amount": 15000}]
+		"rows": [{"expense_category": "Transport", "amount": 15000, "is_posted_expense": 1},
+			{"expense_category": "Transport", "amount": 4000, "is_posted_expense": 0},
+			{"expense_category": "Other Cashier", "amount": 2500, "is_posted_expense": 0}]
 	}
 	receivables.return_value = {
 		"rows": [{"ageing_bucket": "Current", "outstanding": 50000}]
@@ -165,6 +167,12 @@ def test_visual_payload_exposes_six_drillable_owner_views(
 	assert result["visuals"][0]["chart_type"] == "line"
 	assert result["visuals"][1]["title"] == "Sales by Branch"
 	assert result["visuals"][2]["chart_type"] == "grouped_bar"
+	assert result["visuals"][3]["chart_type"] == "grouped_bar"
+	assert result["visuals"][3]["rows"][0]["posted"] == 15000
+	assert result["visuals"][3]["rows"][0]["unposted"] == 4000
+	assert result["visuals"][3]["rows"][1]["posted"] == 0
+	assert result["visuals"][3]["rows"][1]["unposted"] == 2500
+	assert expenses.call_args.args[0]["include_unposted_cashier_expenses"] == 1
 	assert result["visuals"][4]["time_basis"] == "current"
 	assert result["visuals"][5]["rows"][1]["drill_value"] == "Reorder Due"
 

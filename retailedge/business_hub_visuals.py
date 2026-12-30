@@ -125,7 +125,7 @@ def _business_hub_visuals(company, branch, from_date, to_date):
 			"composition": "existing_retailedge_reporting_authorities",
 			"sales_truth": "submitted_sales_invoice",
 			"cash_truth": "posted_cash_and_bank_gl_entries",
-			"expense_truth": "consolidated_posted_expense_reporting",
+			"expense_truth": "posted_expense_reporting_separate_from_unposted_cashier_exposure",
 			"receivable_payable_truth": "current_erpnext_outstanding",
 			"stock_truth": "current_bin_and_item_reorder_state",
 		},
@@ -413,32 +413,39 @@ def _cash_visual(
 
 def _expense_visual(filters: dict[str, Any], *, currency: str) -> dict[str, Any]:
 	dataset = get_expense_register_export(
-		{
-			**filters,
-			"view_mode": "consolidated",
-			"include_unposted_cashier_expenses": 0,
-		}
+		{**filters, "view_mode": "consolidated", "include_unposted_cashier_expenses": 1}
 	)
-	buckets: dict[str, float] = defaultdict(float)
+	buckets = defaultdict(lambda: {"posted": 0.0, "unposted": 0.0})
 	for row in dataset.get("rows") or []:
 		label = str(row.get("expense_category") or _("Unspecified")).strip() or _("Unspecified")
-		buckets[label] += flt(row.get("amount"))
-	rows = _top_mix_rows(buckets, drill_field="expense_category")
-	for row in rows:
-		if row.get("key") == "Unspecified":
-			row.pop("drill_field", None)
-			row.pop("drill_value", None)
+		# The register owns the posting criterion (ledger status plus posting reference).
+		# A missing discriminator is a broken contract, not an implicit accounting amount.
+		if row.get("is_posted_expense") not in (0, 1):
+			frappe.throw(_("Expense posting classification is unavailable."))
+		key = "posted" if row["is_posted_expense"] else "unposted"
+		buckets[label][key] += flt(row.get("amount"))
+	ordered = sorted(buckets.items(), key=lambda item: (-max(abs(item[1]["posted"]), abs(item[1]["unposted"])), item[0]))
+	rows = [
+		{"key": label, "label": label, **amounts, **({"drill_field": "expense_category", "drill_value": label} if label != _("Unspecified") else {})}
+		for label, amounts in ordered[:TOP_MIX_ROWS]
+	]
+	if len(ordered) > TOP_MIX_ROWS:
+		remaining = ordered[TOP_MIX_ROWS:]
+		rows.append({
+			"key": "__other__", "label": _("Other"),
+			"posted": sum(amounts["posted"] for _, amounts in remaining),
+			"unposted": sum(amounts["unposted"] for _, amounts in remaining),
+		})
 	return {
-		"description": _("Largest posted expense categories in the selected period."),
-		"chart_type": "bar",
+		"description": _("Posted expenses and recorded unposted cashier exposure by category. Unposted records are not ledger expenses."),
+		"chart_type": "grouped_bar",
 		"currency": currency,
-		"series": [{"key": "value", "label": _("Expenses"), "datatype": "Currency"}],
+		"series": [
+			{"key": "posted", "label": _("Posted Expenses"), "datatype": "Currency"},
+			{"key": "unposted", "label": _("Unposted Cashier Expenses"), "datatype": "Currency"},
+		],
 		"rows": rows,
-		"route_filters": {
-			**dict(filters),
-			"view_mode": "consolidated",
-			"include_unposted_cashier_expenses": 0,
-		},
+		"route_filters": {**dict(filters), "view_mode": "consolidated", "include_unposted_cashier_expenses": 1},
 	}
 
 

@@ -330,6 +330,7 @@ def _query_rows(
 				expense_rows.amount,
 				expense_rows.expense_status,
 				expense_rows.ledger_status,
+				expense_rows.is_posted_expense,
 				expense_rows.posting_ready,
 				expense_rows.description,
 				expense_rows.source_type,
@@ -370,8 +371,7 @@ def _query_summary(query: dict[str, Any]) -> dict[str, Any]:
 				COALESCE(SUM(expense_rows.amount), 0) AS total_amount,
 				COALESCE(SUM(
 					CASE
-						WHEN expense_rows.source_type <> 'Cashier / POS'
-							OR expense_rows.ledger_status = 'Posted'
+						WHEN expense_rows.is_posted_expense = 1
 						THEN expense_rows.amount
 						ELSE 0
 					END
@@ -379,7 +379,7 @@ def _query_summary(query: dict[str, Any]) -> dict[str, Any]:
 				COALESCE(SUM(
 					CASE
 						WHEN expense_rows.source_type = 'Cashier / POS'
-							AND COALESCE(expense_rows.ledger_status, '') <> 'Posted'
+							AND expense_rows.is_posted_expense = 0
 						THEN expense_rows.amount
 						ELSE 0
 					END
@@ -412,6 +412,8 @@ def _query_summary(query: dict[str, Any]) -> dict[str, Any]:
 				COALESCE(SUM(
 					CASE
 						WHEN expense_rows.source_type = 'Cashier / POS'
+							AND expense_rows.is_posted_expense = 0
+							AND expense_rows.expense_status IN ('Pending Ledger', 'Posted')
 							AND expense_rows.posting_ready = 0
 						THEN 1
 						ELSE 0
@@ -440,6 +442,8 @@ def _union_sql(query: dict[str, Any]) -> tuple[str, list[Any]]:
 					ce.amount AS amount,
 					COALESCE(ce.expense_status, 'Draft') AS expense_status,
 					COALESCE(ce.ledger_status, 'Not Applicable') AS ledger_status,
+					CASE WHEN COALESCE(ce.ledger_status, '') = 'Posted'
+						AND COALESCE(ce.posting_reference, '') <> '' THEN 1 ELSE 0 END AS is_posted_expense,
 					COALESCE(ce.posting_ready, 0) AS posting_ready,
 					COALESCE(ce.description, '') AS description,
 					'Cashier / POS' AS source_type,
@@ -467,6 +471,7 @@ def _union_sql(query: dict[str, Any]) -> tuple[str, list[Any]]:
 					be.amount AS amount,
 					'Posted' AS expense_status,
 					'Posted' AS ledger_status,
+					1 AS is_posted_expense,
 					1 AS posting_ready,
 					COALESCE(be.description, '') AS description,
 					'Business Expense' AS source_type,
@@ -498,6 +503,7 @@ def _union_sql(query: dict[str, Any]) -> tuple[str, list[Any]]:
 					(0 - be.amount) AS amount,
 					'Reversed' AS expense_status,
 					'Reversed' AS ledger_status,
+					1 AS is_posted_expense,
 					0 AS posting_ready,
 					CONCAT('Reversal: ', COALESCE(be.reversal_reason, '')) AS description,
 					'Business Expense Reversal' AS source_type,
@@ -529,6 +535,7 @@ def _union_sql(query: dict[str, Any]) -> tuple[str, list[Any]]:
 					(gle.debit - gle.credit) AS amount,
 					'Posted' AS expense_status,
 					'Posted' AS ledger_status,
+					1 AS is_posted_expense,
 					1 AS posting_ready,
 					{query["remarks_expression"]} AS description,
 					CASE
@@ -1055,6 +1062,7 @@ def _serialise_row(row) -> dict[str, Any]:
 		"amount": flt(row.amount),
 		"expense_status": row.expense_status or "",
 		"ledger_status": row.ledger_status or "",
+		"is_posted_expense": cint(row.is_posted_expense),
 		"posting_ready": cint(row.posting_ready),
 		"description": row.description or "",
 		"source_type": row.source_type or "",
