@@ -61,6 +61,7 @@
 				<span>Bounded review dataset · {{ providerDatasetLimit.toLocaleString() }} row cap</span>
 				<span v-if="canReview">Reviewer actions enabled</span>
 				<span v-else>Read-only review access</span>
+				<button v-if="canBulkPost" class="edge-button edge-button--primary" type="button" :disabled="loading || !appliedFilters.company || !appliedFilters.from_date || !appliedFilters.to_date" @click="openBulkPosting">Bulk Post to Accounts</button>
 			</template>
 		</EdgeReportShell>
 	</EdgeAppShell>
@@ -73,10 +74,12 @@
 		@close="closeCashierExpenseDetail"
 		@changed="handleCashierExpenseChanged"
 	/>
+	<BulkCashierPostingDialog :open="bulkPostingOpen" :scope="bulkPostingScope" @close="bulkPostingOpen = false" @changed="fetchData(true)" />
 </template>
 
 <script>
 import CashierExpenseDetailDialog from "../expense_register/CashierExpenseDetailDialog.vue";
+import BulkCashierPostingDialog from "./BulkCashierPostingDialog.vue";
 const REQUIRED_COMPONENTS = ["EdgeAppShell", "EdgeReportShell", "EdgeLinkField", "EdgeDropdown", "EdgeSmartDateRange"];
 const REPORT_PRODUCT = "RetailEdge";
 const REPORT_KEY = "expense-review";
@@ -89,12 +92,14 @@ export default {
 	components: {
 		...Object.fromEntries(REQUIRED_COMPONENTS.map((name) => [name, runtimeComponents()[name]])),
 		CashierExpenseDetailDialog,
+		BulkCashierPostingDialog,
 	},
 	data() {
 		return {
 			edgeUIValid: true, missingComponents: [], metadataLoading: true, loading: false, error: "",
 			rows: [], columns: [], summary: [], reportSort: null, appliedFilters: {}, requestSequence: 0,  pagination: {}, scan: {}, menuItems: [], tenantName: "", branchName: "", userName: "", cashierLabel: "", canReview: false, canUseNativeDesk: false, currentPage: 1,
 			cashierExpenseDetailOpen: false, cashierExpenseDetailName: "",
+			canBulkPost: false, bulkPostingOpen: false, bulkPostingScope: {},
 			smartDate: {}, smartDateReference: "",
 			filters: { company: "", branch: "", cashier: "", expense_category: "", expense_status: "", daily_audit_inclusion_status: "Pending Review", posting_ready: "", from_date: "", to_date: "", page_size: 50 },
 			expenseStatuses: ["Draft", "Submitted", "Pending Ledger", "Rejected", "Posted", "Cancelled"],
@@ -122,6 +127,7 @@ export default {
 				this.branchName = hubHandoff.branch || context.branch_name || this.filters.branch || "";
 				this.userName = context.user_name || "";
 				this.canReview = Boolean(context.can_review);
+				this.canBulkPost = Boolean(context.can_bulk_post);
 				this.canUseNativeDesk = Boolean(navigation.access?.can_use_native_desk);
 				this.menuItems = this.mapNavigationGroups(navigation.navigation_groups || []);
 				if (this.filters.company) await this.fetchData();
@@ -173,6 +179,11 @@ export default {
 		openCashierExpenseDetail(expenseName) { const name = String(expenseName || "").trim(); if (!name) return; this.cashierExpenseDetailName = name; this.cashierExpenseDetailOpen = true; },
 		closeCashierExpenseDetail() { this.cashierExpenseDetailOpen = false; this.cashierExpenseDetailName = ""; },
 		async handleCashierExpenseChanged() { await this.fetchData(); },
+		openBulkPosting() {
+			if (!this.canBulkPost || this.loading || !this.appliedFilters.company) return;
+			this.bulkPostingScope = { ...this.appliedFilters };
+			this.bulkPostingOpen = true;
+		},
 		openReviewDialog(row) {
 			if (!this.canReview) { frappe.msgprint({ title: __("Read-only access"), message: __("You do not have reviewer permission for cashier expense actions."), indicator: "orange" }); return; }
 			frappe.prompt([

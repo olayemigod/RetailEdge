@@ -222,7 +222,7 @@ def _post_cashier_expense_to_accounts(
 	automatic: bool,
 ) -> dict[str, Any]:
 	_lock_cashier_expense(expense_name)
-	doc = frappe.get_doc("RetailEdge Cashier Expense", expense_name)
+	doc = frappe.get_doc("RetailEdge Cashier Expense", expense_name, for_update=True)
 
 	existing = _posting_reference_state(doc)
 	if existing["submitted"]:

@@ -43,6 +43,7 @@
 				<template v-else>
 					<button v-if="config.cashierOnly && hasPageTarget('expense-register')" type="button" class="secondary-action" @click="openExpenseRegister">Expense Register</button>
 					<button type="button" class="secondary-action" @click="openExpenseCategories">Expense Categories</button>
+					<button v-if="canBulkPost" type="button" class="secondary-action" :disabled="loading || !appliedFilters.company || !appliedFilters.from_date || !appliedFilters.to_date" @click="openBulkPosting">Bulk Post Cashier Expenses</button>
 					<button type="button" class="primary-action" @click="recordExpense">{{ config.cashierOnly ? "Record Cashier Expense" : (consolidatedViewAvailable && hasPageTarget("business-expenses") ? "Record Business Expense" : "Record Cashier Expense") }}</button>
 				</template>
 				<EdgeExportMenu
@@ -137,10 +138,12 @@
 		@close="closeCashierExpenseDetail"
 		@changed="handleCashierExpenseChanged"
 	/>
+	<BulkCashierPostingDialog :open="bulkPostingOpen" :scope="bulkPostingScope" @close="bulkPostingOpen = false" @changed="fetchData(true)" />
 </template>
 
 <script>
 import CashierExpenseDetailDialog from "./CashierExpenseDetailDialog.vue";
+import BulkCashierPostingDialog from "../expense_review/BulkCashierPostingDialog.vue";
 import SimpleCashierExpenseDialog from "../retailedge_business_hub/SimpleCashierExpenseDialog.vue";
 const REQUIRED_COMPONENTS = [
 	"EdgeAppShell",
@@ -203,6 +206,7 @@ export default {
 	components: {
 		...Object.fromEntries(REQUIRED_COMPONENTS.map((name) => [name, runtimeComponents()[name]])),
 		CashierExpenseDetailDialog,
+		BulkCashierPostingDialog,
 		SimpleCashierExpenseDialog,
 	},
 	data() {
@@ -219,6 +223,7 @@ export default {
 			scope: {},
 			menuItems: [],
 			canUseNativeDesk: false,
+			canBulkPost: false, bulkPostingOpen: false, bulkPostingScope: {},
 			cashierExpenseOpen: false,
 			cashierExpenseDetailOpen: false,
 			cashierExpenseDetailName: "",
@@ -339,6 +344,11 @@ export default {
 		this.fetchMetadata();
 	},
 	methods: {
+		openBulkPosting() {
+			if (this.config.analysis || !this.canBulkPost || this.loading || !this.appliedFilters.company) return;
+			this.bulkPostingScope = { ...this.appliedFilters };
+			this.bulkPostingOpen = true;
+		},
 		async fetchMetadata() {
 			this.metadataLoading = true;
 			this.error = "";
@@ -365,6 +375,7 @@ export default {
 				this.branchName = hubHandoff.branch || context.branch_name || this.filters.branch || "";
 				this.userName = context.user_name || "";
 				this.showCashier = Boolean(Number(context.show_cashier));
+				this.canBulkPost = Boolean(context.can_bulk_post);
 				this.consolidatedViewAvailable = Boolean(Number(context.consolidated_view_available));
 				this.sourceTypes = context.source_types || [];
 				this.statuses = context.statuses || [];
