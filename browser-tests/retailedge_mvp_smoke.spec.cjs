@@ -1000,10 +1000,12 @@ test("serial counts retain exact identity and require an explicit presence choic
     await second.getByRole("button",{name:"Missing",exact:true}).click();
     await expect(first.getByRole("button",{name:"Present",exact:true})).toHaveAttribute("aria-pressed","true");
     await expect(second.getByRole("button",{name:"Missing",exact:true})).toHaveAttribute("aria-pressed","true");
+    await second.getByRole("button",{name:"Reason for difference: TRACKED / LOT-1 / SER-2",exact:true}).click();
+    await page.getByRole("option",{name:"Missing stock",exact:true}).click();
     await page.getByRole("button",{name:"Save Draft",exact:true}).click();
     await expect.poll(()=>saved).toEqual([
       expect.objectContaining({serial_no:"SER-1",batch_no:"LOT-1",counted:1,physical_qty:1}),
-      expect.objectContaining({serial_no:"SER-2",batch_no:"LOT-1",counted:1,physical_qty:0}),
+      expect.objectContaining({serial_no:"SER-2",batch_no:"LOT-1",counted:1,physical_qty:0,reason:"Missing stock"}),
     ]);
     for(const label of ["Remove","Approve Count","Review Valuation","Prepare Reconciliation"])
       await expect(page.getByRole("button",{name:label,exact:true})).toHaveCount(0);
@@ -1051,14 +1053,33 @@ test("ordinary 500-row stock sheet preserves keyboard progression and explicit z
     await expect(quantity("002")).toBeFocused();
     await expect(quantity("002")).toHaveValue("");
     await quantity("002").fill("5");
+    const reason = code => page.getByRole("button",{name:"Reason for difference: COUNT-"+code,exact:true});
+    const custom = code => page.getByRole("textbox",{name:"Custom reason: COUNT-"+code,exact:true});
+    await expect(reason("002")).toHaveCount(0);
+    await expect(reason("001")).toHaveText(/Select reason/);
+    await reason("001").press("Enter");
+    await reason("001").press("Home");
+    await reason("001").press("Enter");
+    await expect(reason("001")).toHaveText(/Counting error/);
     await quantity("050").fill("8");
+    await reason("050").click();
+    await page.getByRole("option",{name:"Other / Custom reason",exact:true}).click();
+    await expect(custom("050")).toHaveValue("");
+    await custom("050").fill("Found during shelf inspection");
     await quantity("050").press("Enter");
     await expect(quantity("051")).toBeFocused();
     await quantity("051").fill("4");
+    await reason("051").click();
+    await page.getByRole("option",{name:"Other / Custom reason",exact:true}).click();
+    await expect(custom("051")).toHaveValue("");
+    await expect(page.getByText(/1 difference needs a reason before approval/)).toBeVisible();
     await expect(page.getByText(/500 selected · 4 counted · 496 pending/)).toBeVisible();
     await page.getByRole("button",{name:"Save Draft",exact:true}).click();
     await expect.poll(()=>saved?.length).toBe(500);
-    expect(saved[0]).toMatchObject({item_code:"COUNT-001",counted:1});
+    expect(saved[0]).toMatchObject({item_code:"COUNT-001",counted:1,reason:"Counting error"});
+    expect(saved[1]).toMatchObject({item_code:"COUNT-002",reason:""});
+    expect(saved[49]).toMatchObject({item_code:"COUNT-050",reason:"Found during shelf inspection"});
+    expect(saved[50]).toMatchObject({item_code:"COUNT-051",reason:""});
     expect(Number(saved[0].physical_qty)).toBe(0);
     expect(saved[2]).toMatchObject({item_code:"COUNT-003",counted:0,physical_qty:0});
     expect(saved[50]).toMatchObject({item_code:"COUNT-051",counted:1});
@@ -1067,10 +1088,27 @@ test("ordinary 500-row stock sheet preserves keyboard progression and explicit z
     await page.getByRole("button",{name:"Previous items",exact:true}).click();
     await expect(quantity("001")).toHaveValue("0");
     await expect(quantity("003")).toHaveValue("");
+    await expect(reason("001")).toHaveText(/Counting error/);
+    await expect(custom("050")).toHaveValue("Found during shelf inspection");
     await page.getByRole("button",{name:"Back to Register",exact:true}).click();
     await page.getByText(sheet.name,{exact:true}).click();
     await expect(quantity("001")).toHaveValue("0");
     await expect(quantity("003")).toHaveValue("");
+    await expect(reason("001")).toHaveText(/Counting error/);
+    await expect(custom("050")).toHaveValue("Found during shelf inspection");
+    await reason("001").click();
+    await page.getByRole("option",{name:"Clear reason",exact:true}).click();
+    await expect(reason("001")).toHaveText(/Select reason/);
+    await reason("001").click();
+    await page.getByRole("option",{name:"Counting error",exact:true}).click();
+    // Simulate a submitted count returned by the governed endpoint; reason
+    // controls must disappear while the approved evidence remains readable.
+    sheet={...sheet,docstatus:1,can_edit:false,action_status:"Reconciled"};
+    await page.getByRole("button",{name:"Back to Register",exact:true}).click();
+    await page.getByText(sheet.name,{exact:true}).click();
+    await expect(page.getByText("Counting error",{exact:true})).toBeVisible();
+    await expect(reason("001")).toHaveCount(0);
+    await expect(page.getByRole("button",{name:"Save Draft",exact:true})).toHaveCount(0);
   } finally {
     await context.close().catch(()=>{});
   }
@@ -1116,6 +1154,7 @@ test("stock count spreadsheet preview and barcode scan update only the editable 
     await expect(first).toHaveValue("");
     await page.getByRole("button",{name:"Apply Quantities",exact:true}).click();
     await expect(first).toHaveValue("0");
+    await expect(page.getByRole("textbox",{name:"Custom reason: CAP-1",exact:true})).toHaveValue("No stock");
     await expect(second).toHaveValue("");
     await page.getByRole("button",{name:"Barcode action"}).click();
     await page.getByRole("option",{name:"Add scanned unit to count",exact:true}).click();
@@ -1129,6 +1168,8 @@ test("stock count spreadsheet preview and barcode scan update only the editable 
     expect(saves).toBe(0);
     await page.getByRole("button",{name:"Save Draft",exact:true}).click();
     await expect.poll(()=>saves).toBe(1);
+    expect(sheet.items[0].reason).toBe("No stock");
+    await expect(page.getByRole("textbox",{name:"Custom reason: CAP-1",exact:true})).toHaveValue("No stock");
     await expect(first).toHaveValue("0");
     await expect(second).toHaveValue("24");
   }finally{await context.close().catch(()=>{});}

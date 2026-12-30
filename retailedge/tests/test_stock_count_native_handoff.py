@@ -1695,6 +1695,31 @@ class TestStockCountNativeHandoff(IntegrationTestCase):
 			self.assertEqual(frappe.db.get_value(service.NATIVE, result["name"], "docstatus"), 0)
 
 
+	def test_difference_reason_is_required_for_both_workspace_and_native_approval(self):
+		with patch("retailedge.guided_entry_context.get_operating_context", return_value={"company": COMPANY}):
+			values = {
+				"company": COMPANY, "branch": self.branch, "warehouse": self.warehouse,
+				"as_at_date": nowdate(), "items": [{"item_code": self.item, "counted": 1,
+					"physical_qty": 3, "reason": "  "}],
+			}
+			sheet = workspace.save_count(values)
+			name = sheet["name"]
+			frappe.set_user(self.reviewer)
+			self.assertFalse(workspace.get_count(name)["can_approve"])
+			with self.assertRaises(frappe.PermissionError):
+				workspace.approve_count(name, str(sheet["modified"]))
+			with self.assertRaisesRegex(frappe.ValidationError, "Enter a reason for every stock difference"):
+				frappe.get_doc(COUNT, name).submit()
+			self.assertEqual(frappe.db.get_value(COUNT, name, "docstatus"), 0)
+			frappe.set_user("Administrator")
+			values["items"][0]["reason"] = "Damaged stock"
+			sheet = workspace.save_count(values, name=name, modified=str(sheet["modified"]))
+			frappe.set_user(self.reviewer)
+			self.assertTrue(workspace.get_count(name)["can_approve"])
+			approved = workspace.approve_count(name, str(sheet["modified"]))
+			self.assertEqual(approved["docstatus"], 1)
+			self.assertEqual(approved["items"][0]["reason"], "Damaged stock")
+
 	def test_workspace_count_sheet_and_permission_aware_register(self):
 		with patch("retailedge.guided_entry_context.get_operating_context", return_value={"company": COMPANY}):
 			values = {

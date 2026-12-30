@@ -45,6 +45,7 @@
 							</template>
 						</div>
 						<p v-if="canChangeSelection && !isTracked">Load ordinary stock items with movement history as at the selected date. Tracked items have separate counts. Select an item group to load only that group, or add individual items.</p>
+						<p v-if="!draft.docstatus && !draft.recount && !needsBaseline && missingReasonCount" role="status">{{ missingReasonCount }} {{ missingReasonCount === 1 ? "difference needs" : "differences need" }} a reason before approval. {{ canEdit ? "You can save an incomplete count." : "Ask the counter to complete the reasons." }}</p>
 						<EdgeDataTable v-if="!canEdit" :columns="itemColumns" :rows="displayItems" />
 						<div v-else-if="!isTracked" class="count-sheet">
 							<div v-if="draft.items.length" class="count-actions">
@@ -91,7 +92,13 @@
 											<td data-label="Physical quantity"><EdgeInput :modelValue="Number(item.counted) ? item.physical_qty : ''" :aria-label="'Physical quantity: ' + item.item_code" :data-count-index="index" type="number" :min="0" step="any" inputmode="decimal" :disabled="busy || needsBaseline" @update:modelValue="value => updatePhysical(item, value)" @keydown.enter.prevent="nextQuantity(index)" /></td>
 											<td data-label="Difference">{{ difference(item) == null ? "—" : quantity(difference(item)) }}</td>
 											<td data-label="Status"><EdgeStatusBadge :label="itemStatus(item)" :status="itemStatus(item)" /></td>
-											<td data-label="Reason for difference"><EdgeTextarea v-model="item.reason" :aria-label="'Reason for difference: ' + item.item_code" :rows="1" :disabled="busy || needsBaseline" /></td>
+											<td data-label="Reason for difference">
+												<div v-if="showReason(item)" class="count-reason">
+													<EdgeDropdown :modelValue="reasonChoice(item)" :options="reasonOptions" placeholder="Select reason" :aria-label="'Reason for difference: ' + reasonIdentity(item)" :disabled="busy || needsBaseline" @update:modelValue="value => setReasonChoice(item, value)" />
+													<EdgeTextarea v-if="reasonChoice(item) === customReason" v-model="item.reason" :aria-label="'Custom reason: ' + reasonIdentity(item)" placeholder="Enter custom reason" :rows="1" :disabled="busy || needsBaseline" />
+												</div>
+												<span v-else>—</span>
+											</td>
 											<td v-if="canChangeSelection" data-label="Actions"><button type="button" class="edge-button edge-button--compact" :disabled="busy" :aria-label="'Remove ' + item.item_code" @click="removeItem(draft.items.indexOf(item))">Remove</button></td>
 										</tr></tbody>
 									</table>
@@ -117,7 +124,10 @@
 									</div>
 									<small v-if="isSerial">{{ Number(item.counted) ? (Number(item.physical_qty) === 1 ? "Present" : "Missing") : "Not counted" }}</small>
 									<div><small>Quantity difference</small><div>{{ Number(item.counted) && item.physical_qty !== '' && item.physical_qty != null && !needsBaseline ? quantity(Number(item.physical_qty) - Number(item.system_qty)) : "—" }}</div></div>
-									<EdgeTextarea v-model="item.reason" label="Reason for difference" :disabled="busy || needsBaseline" :rows="2" />
+									<div v-if="showReason(item)" class="count-reason">
+										<EdgeDropdown :modelValue="reasonChoice(item)" :options="reasonOptions" label="Reason for difference" placeholder="Select reason" :aria-label="'Reason for difference: ' + reasonIdentity(item)" :disabled="busy || needsBaseline" @update:modelValue="value => setReasonChoice(item, value)" />
+										<EdgeTextarea v-if="reasonChoice(item) === customReason" v-model="item.reason" label="Custom reason" :aria-label="'Custom reason: ' + reasonIdentity(item)" placeholder="Enter custom reason" :disabled="busy || needsBaseline" :rows="2" />
+									</div>
 								</div>
 								<small v-if="item.counted_by">Recorded by {{ item.counted_by }} · {{ item.counted_on }}</small>
 							</article>
@@ -189,6 +199,10 @@
 const API = "retailedge.stock_count_workspace.";
 const CAPTURE_API = "retailedge.stock_count_capture.";
 const COMPONENTS = ["EdgeAppShell", "EdgeDocumentForm", "EdgeDataTable", "EdgeLinkField", "EdgeDropdown", "EdgeCheckbox", "EdgeInput", "EdgeTextarea", "EdgeStatusBadge", "EdgeLoadingState", "EdgeErrorState", "EdgeEmptyState"];
+// Persist only the selected or typed explanation, never the UI-only choice.
+const REASON_PRESETS = ["Counting error", "Unrecorded stock receipt", "Unrecorded sale or stock issue", "Stock transfer discrepancy", "Damaged stock", "Expired stock", "Missing stock", "Found stock"];
+const CUSTOM_REASON = "__custom_reason__";
+const CLEAR_REASON = "__clear_reason__";
 const clone = (value) => JSON.parse(JSON.stringify(value));
 function call(method, args = {}) {
 	return new Promise((resolve, reject) => frappe.call({method, args, callback: response => resolve(response.message), error: reject}));
@@ -213,7 +227,7 @@ export default {
 	data() {
 		return {context: {}, userName: "", menuItems: [], canUseNativeDesk: false, filters: {},
 			register: {rows: [], page: 1}, basis:"Item", draft: null, saved: "", needsBaseline: false, selectedItem: "", recountReason: "",
-			importPreview:null, importPage:1, scanMode:"find", scanValue:"", scanQueue:[], scanning:false, scanMessage:"", scanError:"",
+			customReasonRows: new Set(), importPreview:null, importPage:1, scanMode:"find", scanValue:"", scanQueue:[], scanning:false, scanMessage:"", scanError:"",
 			loadGroup: "", findItemKey: "", sheetFilter: "All", sheetFilterKeys: [], sheetPage: 1, sheetPageSize: 50,
 			initializing: true, startupError: "", busy: false, error: "", sequence: 0};
 	},
@@ -241,6 +255,9 @@ export default {
 			shortage_qty: this.unitDifferences(row.quantity_differences, "shortage_qty"),
 			excess_qty: this.unitDifferences(row.quantity_differences, "excess_qty"),
 			shortage: this.money(row.shortage_value,row.currency),excess: this.money(row.excess_value,row.currency),net_value: this.money(row.net_variance_value,row.currency)})); },
+		customReason() { return CUSTOM_REASON; },
+		reasonOptions() { return [...REASON_PRESETS.map(value=>({value,label:value})), {value:CUSTOM_REASON,label:"Other / Custom reason"}, {value:CLEAR_REASON,label:"Clear reason"}]; },
+		missingReasonCount() { return (this.draft?.items || []).filter(row=>this.hasDifference(row) && !String(row.reason || "").trim()).length; },
 		captureReady() { return this.canEdit && !this.isTracked && !!this.draft?.name && !this.needsBaseline; },
 		scanModes() { return [{value:"find",label:"Find item"},{value:"count",label:"Add scanned unit to count"}]; },
 		importColumns() { return [field("item_name","Item"),field("item_code","Item Code"),field("stock_uom","Stock Unit"),field("previous_qty","Previous Quantity"),field("physical_qty","Imported Quantity"),field("reason","Reason for Difference")]; },
@@ -262,6 +279,24 @@ export default {
 	beforeUnmount() { window.removeEventListener("beforeunload", this.beforeUnload); },
 	methods: {
 		rowKey(row) { return JSON.stringify([row.item_code, row.batch_no || "", row.serial_no || ""]); },
+		reasonIdentity(row) { return [row.item_code,row.batch_no,row.serial_no].filter(Boolean).join(" / "); },
+		hasDifference(row) { const value=this.difference(row);return value != null && value !== 0; },
+		reasonChoice(row) {
+			if(this.customReasonRows.has(this.rowKey(row)))return CUSTOM_REASON;
+			if(!row.reason)return "";
+			return REASON_PRESETS.includes(row.reason) ? row.reason : CUSTOM_REASON;
+		},
+		showReason(row) { return this.hasDifference(row) || !!row.reason || this.customReasonRows.has(this.rowKey(row)); },
+		setReasonChoice(row,value) {
+			if(!this.canEdit || this.busy || this.needsBaseline)return;
+			const key=this.rowKey(row);
+			if(value === CUSTOM_REASON){
+				if(this.reasonChoice(row) !== CUSTOM_REASON)row.reason="";
+				this.customReasonRows.add(key);
+			}else if(value === CLEAR_REASON || REASON_PRESETS.includes(value)){
+				this.customReasonRows.delete(key);row.reason=value === CLEAR_REASON ? "" : value;
+			}
+		},
 		wasCounted(row) {
 			if (!this.saved) return false;
 			return (JSON.parse(this.saved).items || []).some(saved => this.rowKey(saved) === this.rowKey(row) && Number(saved.counted));
@@ -338,7 +373,7 @@ export default {
 			if(preview.rows.some(value=>!rows.has(value.item_code) || rows.get(value.item_code).stock_uom!==value.stock_uom || value.physical_qty===null || value.physical_qty==="" || !Number.isFinite(Number(value.physical_qty)) || Number(value.physical_qty)<0)){
 				this.error="The imported quantities no longer match the count sheet.";return;
 			}
-			for(const value of preview.rows){const row=rows.get(value.item_code);this.updatePhysical(row,value.physical_qty);row.reason=value.reason||"";}
+			for(const value of preview.rows){const row=rows.get(value.item_code);this.updatePhysical(row,value.physical_qty);this.customReasonRows.delete(this.rowKey(row));row.reason=value.reason||"";}
 			this.importPreview=null;this.sheetFilter="All";this.sheetPage=1;this.error="";
 		},
 		queueBarcode() {
@@ -420,7 +455,7 @@ export default {
 			if(changed){this.needsBaseline=true;next.valuation=null;this.loadGroup="";}
 			this.draft=next;
 		},
-		installDraft(doc) { this.draft=clone(doc);this.saved=JSON.stringify(editableData(this.draft));this.needsBaseline=!doc.name;this.selectedItem="";this.recountReason="";this.loadGroup="";this.findItemKey="";this.sheetFilter="All";this.sheetFilterKeys=[];this.sheetPage=1;this.importPreview=null;this.importPage=1;this.scanMode="find";this.scanValue="";this.scanQueue=[];this.scanning=false;this.scanMessage="";this.scanError=""; },
+		installDraft(doc) { this.draft=clone(doc);this.saved=JSON.stringify(editableData(this.draft));this.needsBaseline=!doc.name;this.customReasonRows.clear();this.selectedItem="";this.recountReason="";this.loadGroup="";this.findItemKey="";this.sheetFilter="All";this.sheetFilterKeys=[];this.sheetPage=1;this.importPreview=null;this.importPage=1;this.scanMode="find";this.scanValue="";this.scanQueue=[];this.scanning=false;this.scanMessage="";this.scanError=""; },
 		switchBasis(basis) {
 			if(this.busy || this.draft || !["Item","Batch","Serial"].includes(basis) || (basis==="Batch"&&!this.context.can_view_batch) || (basis==="Serial"&&!this.context.can_view_serial))return;
 			this.basis=basis;this.filters={...this.filters,count_status:"",reference:""};
@@ -433,10 +468,10 @@ export default {
 			finally{this.busy=false;}
 		},
 		addItem(option) {if(!this.canChangeSelection || this.busy)return;const code=option.value;if(code && !this.draft.items.some(row=>row.item_code===code)){this.draft.items.push({item_code:code,item_name:option.label,stock_uom:option.description,counted:0,physical_qty:0,reason:""});this.needsBaseline=true;this.sheetFilter="All";this.sheetPage=this.sheetPages;}this.selectedItem="";},
-		removeItem(index) {if(!this.canChangeSelection || this.busy)return;this.draft.items.splice(index,1);this.needsBaseline=true;this.sheetPage=Math.min(this.sheetPage,this.sheetPages);},
+		removeItem(index) {if(!this.canChangeSelection || this.busy)return;this.customReasonRows.delete(this.rowKey(this.draft.items[index]));this.draft.items.splice(index,1);this.needsBaseline=true;this.sheetPage=Math.min(this.sheetPage,this.sheetPages);},
 		setCounted(row,value){if(!value && this.isTracked && this.wasCounted(row))return;row.counted=value?1:0;if(!value)row.physical_qty=0;else row.physical_qty="";},
 		setPresence(row,qty){if(!this.canEdit || this.busy || this.needsBaseline || ![0,1].includes(qty))return;row.counted=1;row.physical_qty=qty;},
-		clearCounts(){if(!window.confirm("Clear unsaved physical quantities? Saved counts must be replaced using Start Recount."))return;for(const row of this.draft.items){row.counted=0;row.physical_qty=0;row.reason="";}this.needsBaseline=true;},
+		clearCounts(){if(!window.confirm("Clear unsaved physical quantities? Saved counts must be replaced using Start Recount."))return;for(const row of this.draft.items){row.counted=0;row.physical_qty=0;row.reason="";}this.customReasonRows.clear();this.needsBaseline=true;},
 		async save() {
 			if(!this.canEdit || this.busy)return;
 			if(this.draft.items.some(row=>Number(row.counted)&&(row.physical_qty===""||row.physical_qty==null||!Number.isFinite(Number(row.physical_qty))||Number(row.physical_qty)<0))){this.error=this.isSerial?"Mark every counted serial as present or missing.":this.isBatch?"Enter a physical quantity for every counted batch.":"Enter a physical quantity for every counted item.";return;}
@@ -453,7 +488,7 @@ export default {
 			catch(error){this.error=this.message(error,"Unable to complete this action.");}finally{this.busy=false;} },
 		recount(){if(this.draft.can_recount && this.recountReason.trim() && window.confirm("Preserve this count and start a new count sheet for the same items?"))return this.action(this.isSerial?"start_serial_recount":this.isBatch?"start_batch_recount":"start_recount",{reason:this.recountReason.trim()});},
 		abandon(){if(this.draft.can_abandon && this.recountReason.trim() && window.confirm("Close this count without posting stock or creating a replacement? The original evidence will be preserved."))return this.action(this.isSerial?"abandon_serial_count":this.isBatch?"abandon_batch_count":"abandon_saved_count",{reason:this.recountReason.trim()});},
-		approve(){if(window.confirm("Approve this saved count and preserve its evidence?"))return this.action(this.isSerial?"approve_serial_count":this.isBatch?"approve_batch_count":"approve_count");},
+		approve(){if(this.missingReasonCount){this.error="Enter a reason for every stock difference before approving.";return;}if(window.confirm("Approve this saved count and preserve its evidence?"))return this.action(this.isSerial?"approve_serial_count":this.isBatch?"approve_batch_count":"approve_count");},
 		async preview(){if(this.busy||this.dirty)return;this.busy=true;this.error="";try{this.draft.valuation=await call(API+(this.isSerial?"preview_serial_valuation":this.isBatch?"preview_batch_valuation":"preview_valuation"),{name:this.draft.name});}catch(error){this.error=this.message(error,"Unable to review the valuation.");}finally{this.busy=false;}},
 		async prepare(){if(this.busy||this.dirty||!window.confirm("Prepare a native stock reconciliation draft from these approved differences?"))return;this.busy=true;this.error="";try{await call("retailedge.stock_count_reconciliation.create_reconciliation_draft",{stock_count:this.draft.name});this.installDraft(await call(API+(this.isSerial?"get_serial_count":this.isBatch?"get_batch_count":"get_count"),{name:this.draft.name}));}catch(error){this.error=this.message(error,"Unable to prepare reconciliation.");}finally{this.busy=false;}},
 		async uploadEvidence(){
@@ -483,7 +518,11 @@ export default {
 .count-entry-table { min-width:920px; }
 .count-entry-table th,.count-entry-table td { vertical-align:middle; }
 .count-entry-table td:nth-child(4) { min-width:120px; }
-.count-entry-table td:nth-child(7) { min-width:180px; }
+.count-entry-table td:nth-child(7) { min-width:200px; }
+.count-reason { display:grid;gap:6px;min-width:0; }
+/* The shared dropdown menu needs to be in flow in the scrolling count sheet,
+   otherwise the last rows can clip the options. Keep shared theme/controls. */
+.count-entry-table .count-reason :deep(.edge-dropdown__menu) { position:static; }
 .count-code { display:block; }
 .count-error { color:var(--edge-danger); }
 small { color:var(--edge-text-muted); }
