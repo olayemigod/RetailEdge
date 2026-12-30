@@ -215,6 +215,44 @@ class TestCashierExpensePermissionDeferralAcceptance(IntegrationTestCase):
 			)
 
 
+	def test_bulk_preview_and_independent_journal_idempotency(self):
+		from retailedge import cashier_expense_bulk_posting as bulk
+
+		with _direct_posting_policy():
+			first, second = self._make_cashier_expense(), self._make_cashier_expense()
+			# A cashier denied by native JE ACL must not obtain a posting preview.
+			with self.assertRaises(frappe.PermissionError):
+				bulk.preview_bulk_cashier_expense_posting(COMPANY, nowdate(), nowdate(), BRANCH)
+			frappe.set_user(POSTER)
+			identity = {"user": POSTER, "sid_hash": "qa-bound-session"}
+			with patch.object(bulk, "_identity", return_value=identity):
+				plan = bulk.preview_bulk_cashier_expense_posting(COMPANY, nowdate(), nowdate(), BRANCH)
+				preview_token = plan["preview_token"]
+				token = bulk.confirm_bulk_cashier_expense_posting(preview_token, [first.name, second.name])["execution_token"]
+				try:
+					eligible = {r["name"] for r in plan["rows"] if r["state"] == "Eligible"}
+					self.assertTrue({first.name, second.name} <= eligible)
+					self.assertFalse(frappe.db.get_value("RetailEdge Cashier Expense", first.name, "posting_reference"))
+					a = bulk.post_bulk_cashier_expense_item(token, first.name)
+					self.assertTrue(a["posted"])
+					self.assertFalse(a["idempotent"])
+					self.assertTrue(bulk.post_bulk_cashier_expense_item(token, first.name)["idempotent"])
+					# The second expense has not posted merely because it was eligible.
+					self.assertFalse(frappe.db.get_value("RetailEdge Cashier Expense", second.name, "posting_reference"))
+					b = bulk.post_bulk_cashier_expense_item(token, second.name)
+					self.assertTrue(b["posted"])
+					self.assertNotEqual(a["posting_reference"], b["posting_reference"])
+					for reference in (a["posting_reference"], b["posting_reference"]):
+						self.assertEqual(frappe.db.get_value("Journal Entry", reference, "docstatus"), 1)
+						self.assertGreater(frappe.db.count("GL Entry", {"voucher_type":"Journal Entry","voucher_no":reference,"is_cancelled":0}), 0)
+					with self.assertRaises(frappe.PermissionError):
+						bulk.post_bulk_cashier_expense_item(token, "Unreviewed expense")
+				finally:
+					frappe.cache.delete_value(bulk._cache_key(token))
+					frappe.cache.delete_value(bulk._cache_key(preview_token))
+
+
+
 class TestShiftReconciliationRealDataAcceptance(IntegrationTestCase):
 	@classmethod
 	def setUpClass(cls):
