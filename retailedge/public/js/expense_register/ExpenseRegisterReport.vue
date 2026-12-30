@@ -292,7 +292,7 @@ export default {
 		exportDataset() {
 			return {
 				title: this.config.title,
-				filename: (`ProcessEdge Retail ${this.config.title} ${this.filters.company || ""}`).trim(),
+				filename: (`ProcessEdge Retail ${this.config.title} ${this.appliedFilters.company || ""}`).trim(),
 				columns: this.exportColumns(this.columns),
 				rows: this.rows,
 				filters: this.exportFilters,
@@ -317,16 +317,16 @@ export default {
 				.map(([key, label]) => ({
 					label,
 					value: key === "include_unposted_cashier_expenses"
-						? (this.filters[key] ? "Yes" : "No")
-						: this.filters[key],
+						? (this.appliedFilters[key] ? "Yes" : "No")
+						: this.appliedFilters[key],
 				}))
 				.filter((entry) => entry.value !== "" && entry.value !== null && entry.value !== undefined);
 		},
 		exportMetadata() {
 			return [
-				{ label: "Source", value: this.config.analysis ? "Governed consolidated Expense Register" : (this.filters.view_mode === "consolidated" ? "Consolidated business expenses" : "Cashier Expense") },
+				{ label: "Source", value: this.config.analysis ? "Governed consolidated Expense Register" : (this.appliedFilters.view_mode === "consolidated" ? "Consolidated business expenses" : "Cashier Expense") },
 				{ label: "Scope", value: this.scopeLabel },
-				{ label: "Grouping", value: this.config.analysis ? this.filters.group_by : "Transaction detail" },
+				{ label: "Grouping", value: this.config.analysis ? this.appliedFilters.group_by : "Transaction detail" },
 			];
 		},
 	},

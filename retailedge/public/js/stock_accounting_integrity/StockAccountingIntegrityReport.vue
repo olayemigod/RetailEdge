@@ -51,7 +51,7 @@
 						{{ canUseNativeDesk ? "Open Advanced Report" : "Advanced Report Unavailable" }}
 					</button>
 					<EdgeExportMenu
-						v-if="rows.length"
+						v-if="rows.length && !loading && !metadataLoading"
 						:dataset="exportDataset"
 						:loadDataset="loadExportDataset"
 					/>
@@ -190,7 +190,7 @@ export default {
 		exportDataset() {
 			return {
 				title: "Stock & Accounting Integrity",
-				filename: `ProcessEdge Retail Stock Accounting Integrity ${this.filters.company || ""}`.trim(),
+				filename: `ProcessEdge Retail Stock Accounting Integrity ${this.appliedFilters.company || ""}`.trim(),
 				columns: this.columns,
 				rows: this.rows,
 				filters: this.exportFilters,
@@ -200,10 +200,10 @@ export default {
 		},
 		exportFilters() {
 			return [
-				{ label: "Company", value: this.filters.company },
-				{ label: "Stock Account", value: this.filters.account },
-				{ label: "From Date", value: this.filters.from_date },
-				{ label: "As On Date", value: this.filters.as_on_date },
+				{ label: "Company", value: this.appliedFilters.company },
+				{ label: "Stock Account", value: this.appliedFilters.account },
+				{ label: "From Date", value: this.appliedFilters.from_date },
+				{ label: "As On Date", value: this.appliedFilters.as_on_date },
 			].filter((entry) => entry.value);
 		},
 		exportMetadata() {

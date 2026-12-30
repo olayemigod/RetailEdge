@@ -293,7 +293,7 @@ export default {
 		exportDataset() {
 			return {
 				title: this.config.title,
-				filename: `${this.config.filename} ${this.filters.from_date || ""} to ${this.filters.to_date || ""}`.trim(),
+				filename: `${this.config.filename} ${this.appliedFilters.from_date || ""} to ${this.appliedFilters.to_date || ""}`.trim(),
 				columns: this.columns,
 				rows: this.rows,
 				filters: this.exportFilters,
@@ -309,7 +309,7 @@ export default {
 			};
 			if (!this.config.analysis) delete labels.group_by;
 			return Object.entries(labels)
-				.map(([key, label]) => ({ label, value: this.filters[key] }))
+				.map(([key, label]) => ({ label, value: this.appliedFilters[key] }))
 				.filter((entry) => entry.value !== "" && entry.value !== null && entry.value !== undefined);
 		},
 		exportMetadata() {

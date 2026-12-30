@@ -219,7 +219,7 @@ export default {
 		exportDataset() {
 			return {
 				title: "Cash Movement",
-				filename: `ProcessEdge Retail Cash Movement ${this.filters.company || ""}`.trim(),
+				filename: `ProcessEdge Retail Cash Movement ${this.appliedFilters.company || ""}`.trim(),
 				columns: this.exportColumns(this.columns),
 				rows: this.rows,
 				filters: this.exportFilters,
@@ -237,7 +237,7 @@ export default {
 				movement_type: "Movement Type",
 			};
 			return Object.entries(labels)
-				.map(([key, label]) => ({ label, value: this.filters[key] }))
+				.map(([key, label]) => ({ label, value: this.appliedFilters[key] }))
 				.filter((entry) => entry.value !== "" && entry.value !== null && entry.value !== undefined);
 		},
 		exportMetadata() {

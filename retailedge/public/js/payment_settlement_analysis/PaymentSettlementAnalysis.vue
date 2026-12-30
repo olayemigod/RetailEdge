@@ -227,7 +227,7 @@ export default {
 		exportDataset() {
 			return {
 				title: "Payment & Settlement Analysis",
-				filename: ("ProcessEdge Retail Payment Settlement Analysis " + (this.filters.company || "")).trim(),
+				filename: ("ProcessEdge Retail Payment Settlement Analysis " + (this.appliedFilters.company || "")).trim(),
 				columns: this.exportColumns(this.columns),
 				rows: this.rows,
 				filters: this.exportFilters,
@@ -236,7 +236,7 @@ export default {
 					{ label: "Source", value: "Submitted Payment Entries and original invoice tender" },
 					{ label: "Invoice sources not included", value: this.excludedInvoiceSources.join(", ") || "None" },
 					{ label: "Scope", value: this.scopeLabel },
-					{ label: "Grouping", value: this.filters.group_by },
+					{ label: "Grouping", value: this.appliedFilters.group_by },
 				],
 			};
 		},
@@ -253,7 +253,7 @@ export default {
 				mode_of_payment: "Mode of Payment",
 			};
 			return Object.entries(labels)
-				.map(([key, label]) => ({ label, value: this.filters[key] }))
+				.map(([key, label]) => ({ label, value: this.appliedFilters[key] }))
 				.filter((entry) => entry.value !== "" && entry.value !== "All" && entry.value !== null && entry.value !== undefined);
 		},
 	},

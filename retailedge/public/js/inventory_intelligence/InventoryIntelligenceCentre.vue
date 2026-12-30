@@ -196,7 +196,7 @@ export default {
 				lookback_days: "Evidence Window (Days)",
 			};
 			return Object.entries(labels)
-				.map(([key, label]) => ({ label, value: this.filters[key] }))
+				.map(([key, label]) => ({ label, value: this.appliedFilters[key] }))
 				.filter((entry) => entry.value !== "" && entry.value !== null && entry.value !== undefined && entry.value !== "All");
 		},
 		exportMetadata() {
@@ -204,7 +204,7 @@ export default {
 				{ label: "Current Stock Source", value: "Current stock balances" },
 				{ label: "Demand Source", value: "Bounded historical outward stock movement" },
 				{ label: "Replenishment Source", value: "Configured item reorder rules" },
-				{ label: "Zero-stock Visibility", value: this.includeZero ? "Included" : "Excluded by filter" },
+				{ label: "Zero-stock Visibility", value: Number(this.appliedFilters.include_zero) ? "Included" : "Excluded by filter" },
 				{ label: "Stock Cover", value: "Historical estimate, not forecast" },
 				{ label: "Cost Visibility", value: this.showCosts ? "Included" : "Hidden by cost-visibility settings" },
 			];

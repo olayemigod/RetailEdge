@@ -131,6 +131,17 @@ class TestReportSortingWorkstream(TestCase):
 		self.assertEqual(source.count("sort: this.$attrs.sort || null"), 2)
 		self.assertIn("filters, sort });", source)
 
+	def test_direct_export_labels_follow_applied_scope(self):
+		for relative in (
+			"inventory_intelligence/InventoryIntelligenceCentre.vue",
+			"stock_accounting_integrity/StockAccountingIntegrityReport.vue",
+		):
+			source = (ROOT / "public/js" / relative).read_text(encoding="utf-8")
+			export = source.split("exportDataset() {", 1)[1].split("\n\t},\n\tcreated()", 1)[0]
+			self.assertIn("this.appliedFilters.company", export)
+			self.assertNotIn("this.filters.", export)
+			self.assertNotIn("this.filters[", export)
+
 	def test_managed_review_does_not_sort_a_truncated_preview(self):
 		source = (ROOT / "public/js/managed_review_reports/ManagedReviewReport.vue").read_text(encoding="utf-8")
 		self.assertIn(':sort="sort"', source)
