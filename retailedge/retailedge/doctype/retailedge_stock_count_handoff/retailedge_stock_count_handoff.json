@@ -1,0 +1,104 @@
+{
+ "doctype": "DocType",
+ "name": "RetailEdge Stock Count Handoff",
+ "module": "RetailEdge",
+ "owner": "Administrator",
+ "creation": "2026-12-26 00:00:00.000000",
+ "modified": "2026-12-29 08:17:00.000000",
+ "engine": "InnoDB",
+ "autoname": "field:stock_count",
+ "fields": [
+  {
+   "fieldname": "stock_count",
+   "fieldtype": "Link",
+   "label": "Stock Count",
+   "options": "RetailEdge Stock Count",
+   "unique": 1,
+   "reqd": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "stock_reconciliation",
+   "fieldtype": "Link",
+   "label": "Stock Reconciliation",
+   "options": "Stock Reconciliation",
+   "unique": 1,
+   "reqd": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "posting_date",
+   "fieldtype": "Date",
+   "label": "Posting Date",
+   "reqd": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "posting_time",
+   "fieldtype": "Time",
+   "label": "Posting Time",
+   "reqd": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "created_by",
+   "fieldtype": "Link",
+   "label": "Created By",
+   "options": "User",
+   "reqd": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "batch_posted_cutoff",
+   "fieldtype": "Datetime",
+   "label": "Batch Posting Cutoff",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "batch_posted_fingerprint",
+   "fieldtype": "Data",
+   "label": "Batch Posting Fingerprint",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "serial_posted_cutoff",
+   "fieldtype": "Datetime",
+   "label": "Serial Posting Cutoff",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "serial_posted_fingerprint",
+   "fieldtype": "Data",
+   "label": "Serial Posting Fingerprint",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
+  }
+ ],
+ "field_order": [
+  "stock_count",
+  "stock_reconciliation",
+  "posting_date",
+  "posting_time",
+  "created_by",
+  "batch_posted_cutoff",
+  "batch_posted_fingerprint",
+  "serial_posted_cutoff",
+  "serial_posted_fingerprint"
+ ],
+ "permissions": [],
+ "allow_rename": 0,
+ "allow_import": 0,
+ "track_changes": 0
+}

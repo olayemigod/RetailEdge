@@ -174,6 +174,7 @@ jobs:
           grep -Eq 'stock_movement_history\.bundle' sites/assets/assets.json
           grep -Eq 'sales_reporting\.bundle' sites/assets/assets.json
           grep -Eq 'stock_position\.bundle' sites/assets/assets.json
+          grep -Eq 'stock_count\.bundle' sites/assets/assets.json
           grep -Eq 'action_center\.bundle' sites/assets/assets.json
           grep -Eq 'expense_review\.bundle' sites/assets/assets.json
           grep -Eq 'cash_shift_verification\.bundle' sites/assets/assets.json
@@ -212,6 +213,18 @@ jobs:
           fi
         env:
           CI: "Yes"
+
+      - name: Probe Stock Count native ledger concurrency
+        working-directory: frappe-bench
+        env:
+          CI: "Yes"
+        run: bench --site retail-ci.localhost execute retailedge.tests.stock_count_concurrency_probe.run
+
+      - name: Qualify large Stock Count native background posting
+        working-directory: frappe-bench
+        env:
+          CI: "Yes"
+        run: bench --site retail-ci.localhost execute retailedge.tests.stock_count_large_queue_probe.run
 
       - name: Preserve RetailEdge test failure log
         if: failure()

@@ -725,3 +725,580 @@ test("Vue runtime contract: Professional Selling preserves nested template refs"
     await context.close().catch(() => {});
   }
 });
+
+
+test("Stock Count register uses the existing inventory menu and a date-only count sheet", async ({ browser }) => {
+  const { context, page } = await newPersona(browser, USERS.manager);
+  try {
+    await openProductPage(page, "stock-count", "Stock Count Register", "Stock Count");
+    await expect(page.getByRole("button", { name: "New Stock Count", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Batch Counts", exact: true })).toHaveCount(0);
+    const denied = await context.request.get(`${BASE_URL}/api/method/retailedge.stock_count_workspace.get_register?basis=Batch`);
+    expect(denied.ok()).toBeFalsy();
+    expect(await denied.text()).toMatch(/PermissionError|permission|access/i);
+    await page.getByRole("button", { name: "New Stock Count", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "New Stock Count", exact: true })).toBeVisible();
+    await expect(page.getByLabel("As at Date", { exact: true })).toHaveAttribute("type", "date");
+    await expect(page.locator(".count-page input[type='datetime-local'], .count-page input[type='time']")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Save Draft", exact: true })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Approve Count", exact: true })).toHaveCount(0);
+    await page.getByRole("button", { name: "Back to Register", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Stock Count Register", exact: true })).toBeVisible();
+  } finally {
+    await context.close().catch(() => {});
+  }
+});
+
+test("unauthorized user cannot access Stock Count register directly", async ({ browser }) => {
+  const { context } = await newPersona(browser, USERS.noAccess);
+  try {
+    const response = await context.request.get(`${BASE_URL}/api/method/retailedge.stock_count_workspace.get_register`);
+    expect(response.ok()).toBeFalsy();
+    expect(await response.text()).toMatch(/PermissionError|permission|access/i);
+  } finally {
+    await context.close().catch(() => {});
+  }
+});
+
+
+// Simulate only the gated browser contract; the native integration test
+// verifies the real Administrator-only endpoints and persisted evidence.
+test("batch count presentation preserves lot rows and immutable recount history without approval actions", async ({ browser }) => {
+  const { context, page } = await newPersona(browser, USERS.manager);
+  const batch = {
+    name: "SC-QA-BATCH", count_basis: "Batch", docstatus: 0, count_status: "Counting",
+    action_status: "Counting", company: "Example Company", branch: "Example Branch",
+    warehouse: "Example Warehouse", as_at_date: "2026-12-26", modified: "saved",
+    can_edit: true, can_approve: false, can_recount: true, can_abandon: true,
+    can_prepare_reconciliation: false, items_counted: 2, variance_items: 2, notes: "",
+    items: [
+      { item_code: "LOT-QA", item_name: "Batch QA Item", batch_no: "LOT-A", stock_uom: "Nos", counted: 1, system_qty: 4, physical_qty: 3, variance_qty: -1 },
+      { item_code: "LOT-QA", item_name: "Batch QA Item", batch_no: "LOT-B", stock_uom: "Nos", counted: 1, system_qty: 2, physical_qty: 3, variance_qty: 1 },
+    ],
+    quantity_differences: [{ stock_uom: "Nos", shortage_qty: 1, excess_qty: 1 }],
+  };
+  const replacement = {
+    ...batch, name: "SC-QA-REPLACEMENT", is_recount: true, items_counted: 0, variance_items: 0,
+    items: batch.items.map(row => ({ ...row, counted: 0, physical_qty: 0, variance_qty: 0 })),
+    quantity_differences: [],
+  };
+  const closed = {
+    ...batch, action_status: "Recounted", can_edit: false, can_recount: false, can_abandon: false,
+    recount: { status: "Recounted", reason: "Repeat physical count", requested_by: "Administrator", replacement_count: replacement.name },
+  };
+  let recounted = false;
+  try {
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_context*", async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      json.message.can_view_batch = true;
+      json.message.can_capture_batch = true;
+      await route.fulfill({ response, json });
+    });
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_register*", async (route) => {
+      const request = route.request();
+      const isBatch = (request.postData() || "").includes("Batch") || request.url().includes("basis=Batch");
+      await route.fulfill({ json: { message: { rows: isBatch ? (recounted ? [closed, replacement] : [batch]) : [], page: 1, has_next: false, has_previous: false } } });
+    });
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_batch_count*", (route) => {
+      const request = route.request();
+      const isReplacement = (request.postData() || "").includes(replacement.name) || request.url().includes(replacement.name);
+      return route.fulfill({ json: { message: isReplacement ? replacement : recounted ? closed : batch } });
+    });
+    await page.route("**/api/method/retailedge.stock_count_workspace.start_batch_recount*", (route) => {
+      recounted = true;
+      return route.fulfill({ json: { message: replacement } });
+    });
+    await openProductPage(page, "stock-count", "Stock Count Register", "Stock Count");
+    await page.getByRole("button", { name: "Batch Counts", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Batch Count Register", exact: true })).toBeVisible();
+    await expect(page.getByText("Batches Counted", { exact: true })).toBeVisible();
+    await page.getByText(batch.name, { exact: true }).click();
+    await expect(page.getByRole("heading", { name: batch.name, exact: true })).toBeVisible();
+    await expect(page.getByText("LOT-A", { exact: true })).toBeVisible();
+    await expect(page.getByText("LOT-B", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Save Draft", exact: true })).toBeVisible();
+    for (const label of ["Remove", "Approve Count", "Review Valuation", "Prepare Reconciliation"]) {
+      await expect(page.getByRole("button", { name: label, exact: true })).toHaveCount(0);
+    }
+    const start = page.getByRole("button", { name: "Start Recount", exact: true });
+    await expect(start).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Abandon Count", exact: true })).toBeDisabled();
+    await page.locator(".count-card").filter({ has: page.getByRole("heading", { name: "Recount or abandon", exact: true }) }).locator("textarea").fill("Repeat physical count");
+    await expect(start).toBeEnabled();
+    page.once("dialog", dialog => dialog.accept());
+    await start.click();
+    await expect(page.getByRole("heading", { name: replacement.name, exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Back to Register", exact: true }).click();
+    await page.getByText(batch.name, { exact: true }).click();
+    await expect(page.getByRole("heading", { name: batch.name, exact: true })).toBeVisible();
+    await expect(page.getByText("Recount reason: Repeat physical count", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Save Draft", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Start Recount", exact: true })).toHaveCount(0);
+    await page.getByRole("button", { name: "Open Replacement Count", exact: true }).click();
+    await expect(page.getByRole("heading", { name: replacement.name, exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Back to Register", exact: true }).click();
+    await page.getByRole("button", { name: "Item Counts", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Stock Count Register", exact: true })).toBeVisible();
+  } finally {
+    await context.close().catch(() => {});
+  }
+});
+
+
+// Presentation contract only; the native integration fixture exercises actual read permissions.
+test("batch count read-only persona can open evidence without creating or editing counts", async ({ browser }) => {
+  const { context, page } = await newPersona(browser, USERS.manager);
+  const count = {
+    name: "SC-QA-READ-ONLY", count_basis: "Batch", docstatus: 0, count_status: "Counting",
+    action_status: "Counting", company: "Example Company", branch: "Example Branch",
+    warehouse: "Example Warehouse", as_at_date: "2026-12-26", modified: "saved",
+    can_edit: false, can_approve: false, can_recount: false, can_abandon: false,
+    can_prepare_reconciliation: false, items_counted: 1, variance_items: 1,
+    items: [{ item_code: "LOT-READ", item_name: "Batch Evidence Item", batch_no: "LOT-READ-A", stock_uom: "Nos", counted: 1, system_qty: 4, physical_qty: 3, variance_qty: -1 }],
+  };
+  try {
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_context*", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      Object.assign(json.message, { can_view_batch: true, can_capture_batch: false, can_create: true });
+      await route.fulfill({ response, json });
+    });
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_register*", route => {
+      const request = route.request();
+      const batch = (request.postData() || "").includes("Batch") || request.url().includes("basis=Batch");
+      return route.fulfill({ json: { message: { rows: batch ? [count] : [], page: 1, has_next: false, has_previous: false } } });
+    });
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_batch_count*", route => route.fulfill({ json: { message: count } }));
+    await openProductPage(page, "stock-count", "Stock Count Register", "Stock Count");
+    await expect(page.getByRole("button", { name: "New Stock Count", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Batch Counts", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Batch Count Register", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "New Batch Count", exact: true })).toHaveCount(0);
+    await page.getByText(count.name, { exact: true }).click();
+    await expect(page.getByText("LOT-READ-A", { exact: true })).toBeVisible();
+    await expect(page.getByText(/This batch count is read-only/)).toBeVisible();
+    for (const label of ["Save Draft", "Start Recount", "Abandon Count", "Approve Count", "Review Valuation", "Prepare Reconciliation"]) {
+      await expect(page.getByRole("button", { name: label, exact: true })).toHaveCount(0);
+    }
+    await page.getByRole("button", { name: "Back to Register", exact: true }).click();
+    await page.getByRole("button", { name: "Item Counts", exact: true }).click();
+    await expect(page.getByRole("button", { name: "New Stock Count", exact: true })).toBeVisible();
+  } finally {
+    await context.close().catch(() => {});
+  }
+});
+
+
+// Simulated qualified review contract; native fixture exercises actual ERPNext
+// valuation, independent submit, selected-lot draft and posting denial.
+test("batch review displays separate costs and uses batch approval and native draft actions", async ({ browser }) => {
+  const { context, page } = await newPersona(browser, USERS.manager);
+  const valuation = { currency: "NGN", cost_available: true, shortage_value: 100, excess_value: 160, net_variance_value: 60 };
+  const count = {
+    name: "SC-QA-REVIEW", count_basis: "Batch", docstatus: 0, count_status: "Ready for Review",
+    action_status: "Ready for Review", company: "Example Company", branch: "Example Branch",
+    warehouse: "Example Warehouse", as_at_date: "2026-12-26", modified: "saved",
+    can_edit: false, can_approve: true, can_recount: false, can_abandon: false,
+    can_prepare_reconciliation: false, items_counted: 2, variance_items: 2,
+    items: [
+      { item_code: "LOT-COST", item_name: "Costed Item", batch_no: "LOT-COST-A", stock_uom: "Nos", counted: 1, system_qty: 4, physical_qty: 3, variance_qty: -1, reason: "Damaged stock" },
+      { item_code: "LOT-COST", item_name: "Costed Item", batch_no: "LOT-COST-B", stock_uom: "Nos", counted: 1, system_qty: 2, physical_qty: 3, variance_qty: 1, reason: "Found stock" },
+    ],
+  };
+  const approved = { ...count, docstatus: 1, count_status: "Awaiting Reconciliation", action_status: "Awaiting Reconciliation",
+    can_approve: false, can_prepare_reconciliation: true, approved_by: "Reviewer", valuation };
+  const prepared = { ...approved, action_status: "Reconciliation Draft", can_prepare_reconciliation: false,
+    reconciliation: { name: "SR-QA-BATCH", status: "Reconciliation Draft", docstatus: 0 } };
+  let current = count;
+  try {
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_context*", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      Object.assign(json.message, { can_view_batch: true, can_capture_batch: false, show_batch_costs: true });
+      await route.fulfill({ response, json });
+    });
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_register*", route => {
+      const req = route.request();
+      const batch = (req.postData() || "").includes("Batch") || req.url().includes("basis=Batch");
+      return route.fulfill({ json: { message: { rows: batch ? [current] : [], page: 1, has_next: false, has_previous: false } } });
+    });
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_batch_count*", route => route.fulfill({ json: { message: current } }));
+    await page.route("**/api/method/retailedge.stock_count_workspace.preview_batch_valuation*", route => route.fulfill({ json: { message: valuation } }));
+    await page.route("**/api/method/retailedge.stock_count_workspace.approve_batch_count*", route => {
+      current = approved;
+      return route.fulfill({ json: { message: current } });
+    });
+    await page.route("**/api/method/retailedge.stock_count_reconciliation.create_reconciliation_draft*", route => {
+      current = prepared;
+      return route.fulfill({ json: { message: { name: "SR-QA-BATCH", docstatus: 0 } } });
+    });
+    await openProductPage(page, "stock-count", "Stock Count Register", "Stock Count");
+    await page.getByRole("button", { name: "Batch Counts", exact: true }).click();
+    await page.getByText(count.name, { exact: true }).click();
+    await page.getByRole("button", { name: "Review Valuation", exact: true }).click();
+    await expect(page.getByText("Shortage value", { exact: true })).toBeVisible();
+    await expect(page.getByText("Excess value", { exact: true })).toBeVisible();
+    await expect(page.getByText("Net variance value", { exact: true })).toBeVisible();
+    page.once("dialog", dialog => dialog.accept());
+    await page.getByRole("button", { name: "Approve Count", exact: true }).click();
+    await expect(page.getByText(/Approved by Reviewer/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Approve Count", exact: true })).toHaveCount(0);
+    page.once("dialog", dialog => dialog.accept());
+    await page.getByRole("button", { name: "Prepare Reconciliation", exact: true }).click();
+    await expect(page.getByText("This adjustment is awaiting stock posting authorization.", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Prepare Reconciliation", exact: true })).toHaveCount(0);
+  } finally {
+    await context.close().catch(() => {});
+  }
+});
+
+
+test("serial counts retain exact identity and require an explicit presence choice", async ({ browser }) => {
+  const { context, page } = await newPersona(browser, USERS.manager);
+  let sheet = {
+    name: "SC-QA-SERIAL", count_basis: "Serial", docstatus: 0, count_status: "Counting", action_status: "Counting",
+    company: "Example Company", branch: "Example Branch", warehouse: "Example Warehouse",
+    as_at_date: "2026-12-26", modified: "saved", can_edit: true, native_editable: false,
+    can_approve: false, can_recount: false, can_abandon: false, can_prepare_reconciliation: false,
+    items_counted: 0, variance_items: 0, items: [
+      {item_code:"TRACKED", item_name:"Tracked item", serial_no:"SER-1", batch_no:"LOT-1", stock_uom:"Nos", counted:0, system_qty:1, physical_qty:0, variance_qty:0},
+      {item_code:"TRACKED", item_name:"Tracked item", serial_no:"SER-2", batch_no:"LOT-1", stock_uom:"Nos", counted:0, system_qty:1, physical_qty:0, variance_qty:0},
+    ],
+  };
+  try {
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_context*", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      Object.assign(json.message, { can_view_serial:true, can_capture_serial:true, can_create:true });
+      await route.fulfill({ response, json });
+    });
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_register*", route => {
+      const req = route.request();
+      const serial = (req.postData() || "").includes("Serial") || req.url().includes("basis=Serial");
+      return route.fulfill({ json: { message: { rows:serial?[sheet]:[], page:1, has_next:false, has_previous:false } } });
+    });
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_serial_count*", route => route.fulfill({json:{message:sheet}}));
+    let saved;
+    await page.route("**/api/method/retailedge.stock_count_workspace.save_serial_count*", async route => {
+      const payload = new URLSearchParams(route.request().postData() || "");
+      let values = payload.get("values");
+      if (!values) values = route.request().postDataJSON().values;
+      const parsed = typeof values === "string" ? JSON.parse(values) : values;
+      saved = parsed.items;
+      sheet = {...sheet, items_counted:2, variance_items:1, items:sheet.items.map((row,i)=>({...row,...saved[i]}))};
+      await route.fulfill({json:{message:sheet}});
+    });
+    await openProductPage(page, "stock-count", "Stock Count Register", "Stock Count");
+    await page.getByRole("button",{name:"Serial Counts",exact:true}).click();
+    await expect(page.getByRole("heading",{name:"Serial Count Register",exact:true})).toBeVisible();
+    await page.getByText(sheet.name,{exact:true}).click();
+    const first = page.locator(".count-item").filter({has:page.getByText("SER-1",{exact:true})});
+    const second = page.locator(".count-item").filter({has:page.getByText("SER-2",{exact:true})});
+    await expect(first.getByText("Not counted",{exact:true})).toBeVisible();
+    await first.getByRole("button",{name:"Present",exact:true}).click();
+    await second.getByRole("button",{name:"Missing",exact:true}).click();
+    await expect(first.getByRole("button",{name:"Present",exact:true})).toHaveAttribute("aria-pressed","true");
+    await expect(second.getByRole("button",{name:"Missing",exact:true})).toHaveAttribute("aria-pressed","true");
+    await second.getByRole("button",{name:"Reason for difference: TRACKED / LOT-1 / SER-2",exact:true}).click();
+    await page.getByRole("option",{name:"Missing stock",exact:true}).click();
+    await page.getByRole("button",{name:"Save Draft",exact:true}).click();
+    await expect.poll(()=>saved).toEqual([
+      expect.objectContaining({serial_no:"SER-1",batch_no:"LOT-1",counted:1,physical_qty:1}),
+      expect.objectContaining({serial_no:"SER-2",batch_no:"LOT-1",counted:1,physical_qty:0,reason:"Missing stock"}),
+    ]);
+    for(const label of ["Remove","Approve Count","Review Valuation","Prepare Reconciliation"])
+      await expect(page.getByRole("button",{name:label,exact:true})).toHaveCount(0);
+    await page.getByRole("button",{name:"Back to Register",exact:true}).click();
+    await page.getByRole("button",{name:"Item Counts",exact:true}).click();
+    await expect(page.getByRole("heading",{name:"Stock Count Register",exact:true})).toBeVisible();
+  } finally {
+    await context.close().catch(()=>{});
+  }
+});
+
+// The real native integration test covers the scoped loader. This mocked
+// browser contract exercises the full 500-row payload without posting stock.
+test("ordinary 500-row stock sheet preserves keyboard progression and explicit zero", async ({ browser }) => {
+  const { context, page } = await newPersona(browser, USERS.manager);
+  const items = Array.from({length:500}, (_,i)=>({
+    item_code:"COUNT-" + String(i+1).padStart(3,"0"), item_name:"Item " + (i+1),
+    stock_uom:"Nos", counted:0, system_qty:5, physical_qty:0, variance_qty:0,
+  }));
+  let sheet = {
+    name:"SC-QA-HIGH-VOLUME",count_basis:"Item",docstatus:0,count_status:"Counting",action_status:"Counting",
+    company:"Example Company",branch:"Example Branch",warehouse:"Example Warehouse",as_at_date:"2026-12-26",
+    modified:"saved",can_edit:true,can_approve:false,items_counted:0,variance_items:0,items,
+  };
+  let saved;
+  try {
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_register*", route =>
+      route.fulfill({json:{message:{rows:[sheet],page:1,has_next:false,has_previous:false}}}));
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_count*", route =>
+      route.fulfill({json:{message:sheet}}));
+    await page.route("**/api/method/retailedge.stock_count_workspace.save_count*", async route => {
+      let values = new URLSearchParams(route.request().postData() || "").get("values");
+      if(!values) values=route.request().postDataJSON().values;
+      saved=(typeof values==="string" ? JSON.parse(values) : values).items;
+      sheet={...sheet,items_counted:saved.filter(row=>row.counted).length,
+        items:items.map((row,i)=>({...row,...saved[i]}))};
+      await route.fulfill({json:{message:sheet}});
+    });
+    await openProductPage(page,"stock-count","Stock Count Register","Stock Count");
+    await page.getByText(sheet.name,{exact:true}).click();
+    const quantity = code => page.getByRole("spinbutton",{name:"Physical quantity: COUNT-"+code,exact:true});
+    await expect(quantity("001")).toHaveValue("");
+    await quantity("001").fill("0");
+    await quantity("001").press("Enter");
+    await expect(quantity("002")).toBeFocused();
+    await expect(quantity("002")).toHaveValue("");
+    await quantity("002").fill("5");
+    const reason = code => page.getByRole("button",{name:"Reason for difference: COUNT-"+code,exact:true});
+    const custom = code => page.getByRole("textbox",{name:"Custom reason: COUNT-"+code,exact:true});
+    await expect(reason("002")).toHaveCount(0);
+    await expect(reason("001")).toHaveText(/Select reason/);
+    await reason("001").press("Enter");
+    await reason("001").press("Home");
+    await reason("001").press("Enter");
+    await expect(reason("001")).toHaveText(/Counting error/);
+    await quantity("050").fill("8");
+    await reason("050").click();
+    await page.getByRole("option",{name:"Other / Custom reason",exact:true}).click();
+    await expect(custom("050")).toHaveValue("");
+    await custom("050").fill("Found during shelf inspection");
+    await quantity("050").press("Enter");
+    await expect(quantity("051")).toBeFocused();
+    await quantity("051").fill("4");
+    await reason("051").click();
+    await page.getByRole("option",{name:"Other / Custom reason",exact:true}).click();
+    await expect(custom("051")).toHaveValue("");
+    await expect(page.getByText(/1 difference needs a reason before approval/)).toBeVisible();
+    await expect(page.getByText(/500 selected · 4 counted · 496 pending/)).toBeVisible();
+    await page.getByRole("button",{name:"Save Draft",exact:true}).click();
+    await expect.poll(()=>saved?.length).toBe(500);
+    expect(saved[0]).toMatchObject({item_code:"COUNT-001",counted:1,reason:"Counting error"});
+    expect(saved[1]).toMatchObject({item_code:"COUNT-002",reason:""});
+    expect(saved[49]).toMatchObject({item_code:"COUNT-050",reason:"Found during shelf inspection"});
+    expect(saved[50]).toMatchObject({item_code:"COUNT-051",reason:""});
+    expect(Number(saved[0].physical_qty)).toBe(0);
+    expect(saved[2]).toMatchObject({item_code:"COUNT-003",counted:0,physical_qty:0});
+    expect(saved[50]).toMatchObject({item_code:"COUNT-051",counted:1});
+    expect(Number(saved[50].physical_qty)).toBe(4);
+    await expect(quantity("051")).toHaveValue("4");
+    await page.getByRole("button",{name:"Previous items",exact:true}).click();
+    await expect(quantity("001")).toHaveValue("0");
+    await expect(quantity("003")).toHaveValue("");
+    await expect(reason("001")).toHaveText(/Counting error/);
+    await expect(custom("050")).toHaveValue("Found during shelf inspection");
+    await page.getByRole("button",{name:"Back to Register",exact:true}).click();
+    await page.getByText(sheet.name,{exact:true}).click();
+    await expect(quantity("001")).toHaveValue("0");
+    await expect(quantity("003")).toHaveValue("");
+    await expect(reason("001")).toHaveText(/Counting error/);
+    await expect(custom("050")).toHaveValue("Found during shelf inspection");
+    await reason("001").click();
+    await page.getByRole("option",{name:"Clear reason",exact:true}).click();
+    await expect(reason("001")).toHaveText(/Select reason/);
+    await reason("001").click();
+    await page.getByRole("option",{name:"Counting error",exact:true}).click();
+    // Simulate a submitted count returned by the governed endpoint; reason
+    // controls must disappear while the approved evidence remains readable.
+    sheet={...sheet,docstatus:1,can_edit:false,action_status:"Reconciled"};
+    await page.getByRole("button",{name:"Back to Register",exact:true}).click();
+    await page.getByText(sheet.name,{exact:true}).click();
+    await expect(page.getByText("Counting error",{exact:true})).toBeVisible();
+    await expect(reason("001")).toHaveCount(0);
+    await expect(page.getByRole("button",{name:"Save Draft",exact:true})).toHaveCount(0);
+  } finally {
+    await context.close().catch(()=>{});
+  }
+});
+
+test("ordinary saved count can add an uncounted item and read complete difference reasons", async ({ browser }) => {
+  const { context, page } = await newPersona(browser, USERS.manager);
+  let sheet = {
+    name:"SC-QA-APPEND",count_basis:"Item",docstatus:0,count_status:"Ready for Review",action_status:"Ready for Review",
+    company:"Example Company",branch:"Example Branch",warehouse:"Example Warehouse",as_at_date:"2026-12-26",
+    modified:"saved",can_edit:true,can_approve:true,items_counted:1,variance_items:1,
+    items:[{item_code:"COUNT-OLD",item_name:"Original item",stock_uom:"Nos",counted:1,system_qty:5,physical_qty:4,
+      variance_qty:-1,reason:"Damaged stock"}],
+  };
+  let submitted;
+  try {
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_register*", route =>
+      route.fulfill({json:{message:{rows:[sheet],page:1,has_next:false,has_previous:false}}}));
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_count*", route =>
+      route.fulfill({json:{message:sheet}}));
+    await page.route("**/api/method/retailedge.stock_count_workspace.search_options*", route =>
+      route.fulfill({json:{message:[{value:"COUNT-NEW",label:"Additional item",description:"Nos"}]}}));
+    await page.route("**/api/method/retailedge.stock_count_workspace.save_count*", async route => {
+      let values = new URLSearchParams(route.request().postData() || "").get("values");
+      if(!values) values=route.request().postDataJSON().values;
+      submitted=(typeof values==="string" ? JSON.parse(values) : values).items;
+      sheet={...sheet,modified:"expanded",count_status:"Counting",action_status:"Counting",can_approve:false,
+        items:submitted.map(row=>row.item_code==="COUNT-OLD" ? {...sheet.items[0],...row} :
+          {...row,item_name:"Additional item",stock_uom:"Nos",system_qty:7,variance_qty:0})};
+      await route.fulfill({json:{message:sheet}});
+    });
+    await openProductPage(page,"stock-count","Stock Count Register","Stock Count");
+    await page.getByText(sheet.name,{exact:true}).click();
+    const reason=page.getByRole("button",{name:"Reason for difference: COUNT-OLD",exact:true});
+    await reason.click();
+    const option=page.getByRole("option",{name:"Unrecorded sale or stock issue",exact:true});
+    await expect(option).toBeVisible();
+    const fullLabel = element => {
+      const style = getComputedStyle(element);
+      return style.whiteSpace === "normal" && element.scrollWidth <= element.clientWidth + 1;
+    };
+    expect(await option.locator(".edge-dropdown__option-label").evaluate(fullLabel)).toBe(true);
+    await option.click();
+    await expect(reason).toHaveText(/Unrecorded sale or stock issue/);
+    expect(await reason.locator(".edge-dropdown__value").evaluate(fullLabel)).toBe(true);
+
+    const addItem=page.getByRole("combobox",{name:"Add item",exact:true});
+    await expect(addItem).toBeEnabled();
+    await expect(page.getByRole("button",{name:"Remove COUNT-OLD",exact:true})).toHaveCount(0);
+    await expect(page.getByRole("button",{name:"Load Warehouse Items",exact:true})).toHaveCount(0);
+    await addItem.fill("Additional item");
+    await page.getByRole("option",{name:/Additional item/}).click();
+    const quantity=code=>page.getByRole("spinbutton",{name:"Physical quantity: "+code,exact:true});
+    await expect(quantity("COUNT-NEW")).toBeDisabled();
+    await expect(page.getByRole("button",{name:"Approve Count",exact:true})).toBeDisabled();
+    await page.getByRole("button",{name:"Save Draft",exact:true}).click();
+    await expect.poll(()=>submitted?.length).toBe(2);
+    expect(submitted[0]).toMatchObject({item_code:"COUNT-OLD",counted:1,reason:"Unrecorded sale or stock issue"});
+    expect(Number(submitted[0].physical_qty)).toBe(4);
+    expect(submitted[1]).toMatchObject({item_code:"COUNT-NEW",counted:0,physical_qty:0});
+    await expect(quantity("COUNT-NEW")).toBeEnabled();
+    await expect(quantity("COUNT-NEW")).toHaveValue("");
+    await expect(quantity("COUNT-OLD")).toHaveValue("4");
+    await expect(page.getByText("2 selected · 1 counted · 1 pending · 1 with differences",{exact:true})).toBeVisible();
+    await page.getByRole("button",{name:"Back to Register",exact:true}).click();
+    sheet={...sheet,is_recount:true};
+    await page.getByText(sheet.name,{exact:true}).click();
+    await expect(addItem).toHaveCount(0);
+    await page.getByRole("button",{name:"Back to Register",exact:true}).click();
+    sheet={...sheet,is_recount:false,can_edit:false,docstatus:1};
+    await page.getByText(sheet.name,{exact:true}).click();
+    await expect(addItem).toHaveCount(0);
+    await expect(page.getByRole("button",{name:"Save Draft",exact:true})).toHaveCount(0);
+  } finally {
+    await context.close().catch(()=>{});
+  }
+});
+
+test("stock count spreadsheet preview and barcode scan update only the editable draft", async ({browser})=>{
+  const {context,page}=await newPersona(browser,USERS.manager);
+  let sheet={name:"SC-CAPTURE-QA",count_basis:"Item",docstatus:0,count_status:"Counting",action_status:"Counting",
+    company:"Example Company",branch:"Example Branch",warehouse:"Example Warehouse",as_at_date:"2026-12-26",
+    modified:"saved",can_edit:true,can_approve:false,items_counted:0,variance_items:0,items:[
+      {item_code:"CAP-1",item_name:"Widget",stock_uom:"Nos",counted:0,physical_qty:0,system_qty:5},
+      {item_code:"CAP-2",item_name:"Gadget",stock_uom:"Nos",counted:0,physical_qty:0,system_qty:2},
+    ]};
+  let saves=0;
+  try {
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_register*",route=>
+      route.fulfill({json:{message:{rows:[sheet],page:1}}}));
+    await page.route("**/api/method/retailedge.stock_count_workspace.get_count*",route=>
+      route.fulfill({json:{message:sheet}}));
+    await page.route("**/api/method/retailedge.stock_count_capture.resolve_barcode*",route=>
+      route.fulfill({json:{message:{item_code:"CAP-2",stock_uom:"Nos",scan_uom:"Box",increment:12}}}));
+    await page.route("**/api/method/retailedge.stock_count_workspace.save_count*",route=>{
+      saves++;
+      const raw=new URLSearchParams(route.request().postData()||"").get("values")||route.request().postDataJSON().values;
+      const values=typeof raw==="string"?JSON.parse(raw):raw;
+      sheet={...sheet,items:sheet.items.map((row,i)=>({...row,...values.items[i]})),items_counted:2};
+      return route.fulfill({json:{message:sheet}});
+    });
+    await openProductPage(page,"stock-count","Stock Count Register","Stock Count");
+    await page.getByText(sheet.name,{exact:true}).click();
+    const first=page.getByRole("spinbutton",{name:"Physical quantity: CAP-1",exact:true});
+    const second=page.getByRole("spinbutton",{name:"Physical quantity: CAP-2",exact:true});
+    await expect(first).toHaveValue("");
+    await page.evaluate(()=>{window.frappe.ui.FileUploader=function(options){window.__stockImport=options;};});
+    await page.getByRole("button",{name:"Import Excel / CSV",exact:true}).click();
+    await page.waitForFunction(()=>!!window.__stockImport);
+    await page.evaluate(()=>{
+      window.__stockImport.on_success(null,{message:{name:"SC-CAPTURE-QA",modified:"saved",rows:[
+        {item_code:"CAP-1",item_name:"Widget",stock_uom:"Nos",physical_qty:0,previous_qty:null,reason:"No stock"},
+      ]}});
+    });
+    await expect(page.getByRole("heading",{name:"Review imported quantities",exact:true})).toBeVisible();
+    await expect(first).toHaveValue("");
+    await page.getByRole("button",{name:"Apply Quantities",exact:true}).click();
+    await expect(first).toHaveValue("0");
+    await expect(page.getByRole("textbox",{name:"Custom reason: CAP-1",exact:true})).toHaveValue("No stock");
+    await expect(second).toHaveValue("");
+    await page.getByRole("button",{name:"Barcode action"}).click();
+    await page.getByRole("option",{name:"Add scanned unit to count",exact:true}).click();
+    const barcode=page.getByLabel("Item barcode",{exact:true});
+    await barcode.fill("0123456789");
+    await barcode.press("Enter");
+    await expect(second).toHaveValue("12");
+    await barcode.fill("0123456789");
+    await barcode.press("Enter");
+    await expect(second).toHaveValue("24");
+    expect(saves).toBe(0);
+    await page.getByRole("button",{name:"Save Draft",exact:true}).click();
+    await expect.poll(()=>saves).toBe(1);
+    expect(sheet.items[0].reason).toBe("No stock");
+    await expect(page.getByRole("textbox",{name:"Custom reason: CAP-1",exact:true})).toHaveValue("No stock");
+    await expect(first).toHaveValue("0");
+    await expect(second).toHaveValue("24");
+  }finally{await context.close().catch(()=>{});}
+});
+
+
+// The real integration test persists and audits the setting and submits the
+// linked native reconciliation. This browser test verifies the UI contract
+// without changing the browser fixture site's stock-posting configuration.
+test("system manager can change stock count posting in Inventory Controls", async ({browser}) => {
+  const { context, page } = await newPersona(browser, USERS.native);
+  const fieldname = "enable_stock_count_reconciliation_posting";
+  const api = "**/api/method/retailedge.retailedge.page.retail_settings.retail_settings.";
+  let model, savedPayload, locked = false;
+  const getField = groups => groups.flatMap(group => group.sections).flatMap(section => section.fields)
+    .find(field => field.fieldname === fieldname);
+  try {
+    await page.route(api + "get_settings_context*", async route => {
+      const response = await route.fetch();
+      const json = await response.json();
+      if (!model) {
+        expect(json.message.can_write).toBe(true);
+        const target = getField(json.message.groups);
+        expect(target).toBeTruthy();
+        model = json.message;
+        Object.assign(target, {value:0,read_only:false});
+      }
+      if (locked) Object.assign(getField(model.groups), {value:1,read_only:true,description:"Posting is locked by the site administrator."});
+      await route.fulfill({response,json:{message:model}});
+    });
+    await page.route(api + "save_settings*", async route => {
+      const raw = new URLSearchParams(route.request().postData() || "");
+      let values = raw.get("values"), modified = raw.get("modified");
+      if (!values) ({values,modified} = route.request().postDataJSON());
+      savedPayload = {values:typeof values === "string" ? JSON.parse(values) : values,modified};
+      getField(model.groups).value = 1;
+      model.modified = "saved-revision";
+      await route.fulfill({json:{message:{...model,saved:true}}});
+    });
+    await openProductPage(page,"retail-settings","Settings");
+    await page.getByRole("button",{name:/Inventory Controls/}).click();
+    const checkbox = page.getByRole("checkbox",{name:"Enable Stock Count Reconciliation Posting",exact:true});
+    await expect(checkbox).not.toBeChecked();
+    const initialRevision = model.modified;
+    await checkbox.check();
+    await page.getByRole("button",{name:"Save Changes",exact:true}).click();
+    await expect.poll(()=>savedPayload?.values?.[fieldname]).toBe(1);
+    expect(savedPayload.modified).toBe(initialRevision);
+    await expect(checkbox).toBeChecked();
+    await expect(page.getByRole("button",{name:"Save Changes",exact:true})).toBeDisabled();
+    locked = true;
+    await page.getByRole("button",{name:"Refresh",exact:true}).click();
+    await expect(checkbox).toBeDisabled();
+    await expect(checkbox).toBeChecked();
+    await expect(page.getByText("Posting is locked by the site administrator.",{exact:true})).toBeVisible();
+  } finally {
+    await context.close().catch(()=>{});
+  }
+});

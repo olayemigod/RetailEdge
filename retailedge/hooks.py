@@ -183,6 +183,8 @@ jinja = {
 # Document Events
 # ---------------
 doc_events = {
+	"Version": {"before_insert": "retailedge.stock_count_versions.sanitize_count_version"},
+	"DocShare": {"validate": "retailedge.stock_count_access.reject_count_share"},
 	"Bank Account": {
 		"validate": "retailedge.bank_account_policy.validate_bank_account_branch",
 	},
@@ -218,7 +220,16 @@ doc_events = {
 		"validate": "retailedge.branch_defaults_application.apply_branch_attribution_and_defaults",
 	},
 	"Stock Reconciliation": {
-		"validate": "retailedge.transaction_branch_attribution.apply_transaction_branch_attribution",
+		"validate": [
+			"retailedge.transaction_branch_attribution.apply_transaction_branch_attribution",
+			"retailedge.stock_count_reconciliation.validate_linked_reconciliation",
+		],
+		"before_submit": "retailedge.stock_count_reconciliation.before_submit_linked_reconciliation",
+		"on_submit": "retailedge.stock_count_reconciliation.after_submit_linked_reconciliation",
+		"before_cancel": "retailedge.stock_count_reconciliation.before_cancel_linked_reconciliation",
+		"on_cancel": "retailedge.stock_count_reconciliation.after_cancel_linked_reconciliation",
+		"on_trash": "retailedge.stock_count_reconciliation.prevent_linked_removal",
+		"before_rename": "retailedge.stock_count_reconciliation.prevent_linked_removal",
 	},
 	"Purchase Order": {
 		"validate": "retailedge.branch_defaults_application.apply_branch_attribution_and_defaults",
@@ -275,6 +286,10 @@ boot_session = "retailedge.boot.boot_session"
 # Permission scope
 # ------------------------------
 permission_query_conditions = {
+	"Version": "retailedge.stock_count_versions.get_version_permission_query_conditions",
+	"File": "retailedge.stock_count_attachments.get_file_permission_query_conditions",
+	"RetailEdge Stock Count": "retailedge.stock_count_access.get_permission_query_conditions",
+	"RetailEdge Stock Count Item": "retailedge.stock_count_access.get_child_permission_query_conditions",
 	"Price List": "retailedge.pricing_promotions_workspace.get_price_list_permission_query_conditions",
 	"Item Price": "retailedge.pricing_promotions_workspace.get_item_price_permission_query_conditions",
 	"RetailEdge Action Follow Up": "retailedge.action_follow_up.get_permission_query_conditions",
@@ -296,6 +311,9 @@ permission_query_conditions = {
 	"Stock Reconciliation": "retailedge.transaction_read_scope.get_stock_reconciliation_permission_query_conditions",
 }
 has_permission = {
+	"Version": "retailedge.stock_count_versions.has_version_permission",
+	"File": "retailedge.stock_count_attachments.has_file_permission",
+	"RetailEdge Stock Count": "retailedge.stock_count_access.has_permission",
 	"Price List": "retailedge.pricing_promotions_workspace.has_price_list_permission",
 	"Item Price": "retailedge.pricing_promotions_workspace.has_item_price_permission",
 	"RetailEdge Action Follow Up": "retailedge.action_follow_up.has_permission",
@@ -319,7 +337,9 @@ has_permission = {
 
 # Extend DocType Class
 # ------------------------------
-# extend_doctype_class = {}
+extend_doctype_class = {
+	"File": ["retailedge.stock_count_attachments.StockCountFileEvidenceMixin"],
+}
 
 # Overriding Methods
 # ------------------------------

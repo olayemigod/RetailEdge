@@ -1,0 +1,215 @@
+{
+ "doctype": "DocType",
+ "name": "RetailEdge Stock Count",
+ "module": "RetailEdge",
+ "owner": "Administrator",
+ "creation": "2026-12-26 00:00:00.000000",
+ "modified": "2026-12-28 22:30:00.000000",
+ "engine": "InnoDB",
+ "field_order": [
+  "company",
+  "branch",
+  "warehouse",
+  "as_at_date",
+  "count_basis",
+  "baseline_cutoff",
+  "ledger_fingerprint",
+  "later_movements",
+  "count_status",
+  "currency",
+  "items",
+  "items_counted",
+  "variance_items",
+  "notes",
+  "evidence",
+  "evidence_sha256",
+  "approved_by",
+  "approved_on",
+  "quantity_only"
+ ],
+ "fields": [
+  {
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "label": "Company",
+   "options": "Company",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "branch",
+   "fieldtype": "Link",
+   "label": "Branch",
+   "options": "Branch",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "warehouse",
+   "fieldtype": "Link",
+   "label": "Warehouse",
+   "options": "Warehouse",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "as_at_date",
+   "fieldtype": "Date",
+   "label": "As at Date",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "count_basis",
+   "fieldtype": "Select",
+   "label": "Count Basis",
+   "options": "Item\nBatch\nSerial",
+   "default": "Item",
+   "read_only": 1,
+   "no_copy": 1,
+   "depends_on": "eval:doc.count_basis != 'Item'"
+  },
+  {
+   "fieldname": "baseline_cutoff",
+   "fieldtype": "Datetime",
+   "label": "Stock Balance Cutoff",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "ledger_fingerprint",
+   "fieldtype": "Data",
+   "label": "Stock Movement Fingerprint",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1,
+   "permlevel": 1
+  },
+  {
+   "fieldname": "later_movements",
+   "fieldtype": "Check",
+   "label": "Stock Movements After Count Date",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "count_status",
+   "fieldtype": "Select",
+   "label": "Count Status",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "Counting\nReady for Review\nBalanced\nAwaiting Reconciliation\nMovement Review Required\nValuation Review Required",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "currency",
+   "fieldtype": "Link",
+   "label": "Currency",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "Currency"
+  },
+  {
+   "fieldname": "items",
+   "fieldtype": "Table",
+   "label": "Items",
+   "options": "RetailEdge Stock Count Item",
+   "reqd": 1
+  },
+  {
+   "fieldname": "items_counted",
+   "fieldtype": "Int",
+   "label": "Items Counted",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "variance_items",
+   "fieldtype": "Int",
+   "label": "Items with Differences",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "notes",
+   "fieldtype": "Small Text",
+   "label": "Count Notes"
+  },
+  {
+   "fieldname": "evidence",
+   "fieldtype": "Attach",
+   "label": "Count Sheet"
+  },
+  {
+   "fieldname": "approved_by",
+   "fieldtype": "Link",
+   "label": "Approved By",
+   "options": "User",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "approved_on",
+   "fieldtype": "Datetime",
+   "label": "Approved On",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "quantity_only",
+   "fieldtype": "Check",
+   "label": "Quantity Evidence",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1,
+   "default": "0"
+  },
+  {
+   "fieldname": "evidence_sha256",
+   "fieldtype": "Data",
+   "label": "Count Sheet Fingerprint",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1,
+   "permlevel": 1
+  }
+ ],
+ "permissions": [
+  {
+   "role": "Stock User",
+   "read": 1,
+   "write": 1,
+   "create": 1
+  },
+  {
+   "role": "Stock Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "submit": 1
+  },
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "submit": 1
+  },
+  {
+   "role": "RetailEdgeAuditor",
+   "read": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "autoname": "format:SC-{YYYY}-{#####}",
+ "is_submittable": 1,
+ "track_changes": 1,
+ "allow_rename": 0,
+ "allow_import": 0,
+ "protect_attached_files": 1
+}

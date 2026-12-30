@@ -1,0 +1,108 @@
+{
+ "doctype": "DocType",
+ "name": "RetailEdge Stock Count Valuation",
+ "module": "RetailEdge",
+ "owner": "Administrator",
+ "creation": "2026-12-26 00:00:00.000000",
+ "modified": "2026-12-26 00:00:00.000000",
+ "engine": "InnoDB",
+ "autoname": "field:stock_count",
+ "field_order": [
+  "stock_count",
+  "currency",
+  "approved_by",
+  "approved_on",
+  "ledger_fingerprint",
+  "cost_available",
+  "shortage_value",
+  "excess_value",
+  "net_variance_value",
+  "items_json"
+ ],
+ "fields": [
+  {
+   "fieldname": "stock_count",
+   "fieldtype": "Link",
+   "label": "Stock Count",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "RetailEdge Stock Count",
+   "reqd": 1,
+   "unique": 1
+  },
+  {
+   "fieldname": "currency",
+   "fieldtype": "Link",
+   "label": "Currency",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "Currency"
+  },
+  {
+   "fieldname": "approved_by",
+   "fieldtype": "Link",
+   "label": "Approved By",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "User"
+  },
+  {
+   "fieldname": "approved_on",
+   "fieldtype": "Datetime",
+   "label": "Approved On",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "ledger_fingerprint",
+   "fieldtype": "Data",
+   "label": "Stock Balance Reference",
+   "read_only": 1,
+   "no_copy": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "cost_available",
+   "fieldtype": "Check",
+   "label": "Variance Value Available",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "shortage_value",
+   "fieldtype": "Currency",
+   "label": "Shortage Value",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "currency"
+  },
+  {
+   "fieldname": "excess_value",
+   "fieldtype": "Currency",
+   "label": "Excess Value",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "currency"
+  },
+  {
+   "fieldname": "net_variance_value",
+   "fieldtype": "Currency",
+   "label": "Net Variance Value",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "currency"
+  },
+  {
+   "fieldname": "items_json",
+   "fieldtype": "Long Text",
+   "label": "Item Valuation Evidence",
+   "read_only": 1,
+   "no_copy": 1,
+   "hidden": 1
+  }
+ ],
+ "permissions": [],
+ "allow_rename": 0,
+ "allow_import": 0,
+ "track_changes": 0
+}
