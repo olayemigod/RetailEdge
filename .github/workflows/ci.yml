@@ -54,6 +54,21 @@ jobs:
           python-version: "3.14"
           cache: pip
 
+      - name: Validate Frappe v16 packaging contract
+        run: |
+          python - <<'PY'
+          import tomllib
+          from pathlib import Path
+          data = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+          supported = {">=16.0.0-dev,<17.0.0", ">=16.0.0,<17.0.0"}
+          frappe_range = data.get("tool", {}).get("bench", {}).get("frappe-dependencies", {}).get("frappe")
+          if frappe_range not in supported:
+              raise SystemExit(f"Expected a bounded Frappe v16 compatibility declaration, got {frappe_range!r}")
+          if data["project"]["requires-python"] != ">=3.14":
+              raise SystemExit("Review the Frappe v16 Python compatibility contract before changing requires-python.")
+          print("Frappe v16 packaging contract verified:", frappe_range)
+          PY
+
       - name: Set up Node
         uses: actions/setup-node@v6
         with:
