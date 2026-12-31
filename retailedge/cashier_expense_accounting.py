@@ -222,7 +222,12 @@ def _post_cashier_expense_to_accounts(
 	automatic: bool,
 ) -> dict[str, Any]:
 	_lock_cashier_expense(expense_name)
-	doc = frappe.get_doc("RetailEdge Cashier Expense", expense_name)
+	doc = frappe.get_doc("RetailEdge Cashier Expense", expense_name, for_update=True)
+	# Authorize both new posting and idempotent replay under the same row lock.
+	# get_doc does not imply read access, even with for_update=True.
+	doc.check_permission("read")
+	settings = get_effective_cashier_expense_posting_settings(doc)
+	_assert_posting_access(doc, settings=settings, automatic=automatic)
 
 	existing = _posting_reference_state(doc)
 	if existing["submitted"]:
@@ -231,12 +236,10 @@ def _post_cashier_expense_to_accounts(
 	if expected_modified and str(getattr(doc, "modified", "") or "") != str(expected_modified):
 		frappe.throw(_("This Cashier Expense changed after you opened it. Refresh before posting."))
 
-	settings = get_effective_cashier_expense_posting_settings(doc)
 	if not settings["enabled"]:
 		frappe.throw(_("Cashier Expense accounting posting is disabled in RetailEdge Settings."))
 	if settings["posting_document_type"] != POSTING_DOCUMENT_TYPE:
 		frappe.throw(_("Cashier Expenses can currently post only through Journal Entry."))
-	_assert_posting_access(doc, settings=settings, automatic=automatic)
 
 	preview = build_cashier_expense_posting_preview(doc)
 	if not preview["posting_ready"]:

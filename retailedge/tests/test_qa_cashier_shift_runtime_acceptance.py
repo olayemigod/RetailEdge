@@ -9,8 +9,12 @@ import frappe
 from frappe.tests import IntegrationTestCase
 from frappe.utils import nowdate
 
-from retailedge.cashier_expense_accounting import post_cashier_expense_to_accounts
+from retailedge.cashier_expense_accounting import (
+	get_cashier_expense_posting_permissions,
+	post_cashier_expense_to_accounts,
+)
 from retailedge.managed_review_reports import run_review_report
+from retailedge.operating_context import get_operational_branch_scope
 from retailedge.patches.ensure_retailedge_cashier_company_read import execute as ensure_cashier_company_read
 from retailedge.tests.browser_persona_fixture import _ensure_user
 from retailedge.tests.rc3_browser_fixture import (
@@ -31,6 +35,8 @@ from retailedge.user_readiness import get_retailedge_user_readiness
 BRANCH = "RetailEdge QA Cashier Closure"
 CASHIER = "qa-cashier-closure@example.com"
 POSTER = "qa-cashier-poster@example.com"
+FOREIGN_BRANCH = "RetailEdge QA Cashier Other Branch"
+FOREIGN_POSTER = "qa-cashier-foreign-poster@example.com"
 EXPENSE_CATEGORY = "RetailEdge QA Cashier Closure Expense"
 
 
@@ -83,6 +89,10 @@ class TestCashierExpensePermissionDeferralAcceptance(IntegrationTestCase):
 		_ensure_user(POSTER, "QA Cashier Poster", ("RetailEdgeManager", "Accounts Manager"))
 		_ensure_assignment(CASHIER, BRANCH, "Cashier", is_primary=True, active=True)
 		_ensure_assignment(POSTER, BRANCH, "Manager", is_primary=True, active=True)
+		_ensure_branch(FOREIGN_BRANCH)
+		_ensure_branch_profile(FOREIGN_BRANCH, is_default=False)
+		_ensure_user(FOREIGN_POSTER, "QA Foreign Cashier Poster", ("RetailEdgeBranchManager", "Accounts User"))
+		_ensure_assignment(FOREIGN_POSTER, FOREIGN_BRANCH, "Manager", is_primary=True, active=True)
 		# Match the migration hook even when this class runs in isolation.
 		ensure_cashier_company_read()
 
@@ -188,10 +198,33 @@ class TestCashierExpensePermissionDeferralAcceptance(IntegrationTestCase):
 			)
 			self.assertGreater(gl_before, 0)
 
-			second = post_cashier_expense_to_accounts(doc.name)
+			# A stale preimage is still a safe replay for an authorized actor.
+			second = post_cashier_expense_to_accounts(doc.name, expected_modified="stale")
 			self.assertTrue(second["posted"])
 			self.assertTrue(second["idempotent"])
 			self.assertEqual(second["posting_reference"], reference)
+
+			# Cashier owns the expense but cannot obtain posted-JE metadata via replay.
+			frappe.set_user(CASHIER)
+			self.assertFalse(frappe.has_permission("Journal Entry", "submit"))
+			with self.assertRaises(frappe.PermissionError):
+				post_cashier_expense_to_accounts(doc.name)
+
+			# An otherwise authorized poster in a different Branch must also fail.
+			frappe.set_user(FOREIGN_POSTER)
+			scope = get_operational_branch_scope(COMPANY, user=FOREIGN_POSTER)
+			self.assertTrue(scope["restricted"])
+			self.assertIn(FOREIGN_BRANCH, scope["allowed_branches"])
+			self.assertNotIn(BRANCH, scope["allowed_branches"])
+			permissions = get_cashier_expense_posting_permissions(posted, automatic=False)
+			self.assertTrue(permissions["role_allowed"])
+			for permission in ("journal_read_allowed", "journal_create_allowed", "journal_submit_allowed"):
+				self.assertTrue(permissions[permission], permission)
+			self.assertFalse(permissions["branch_allowed"])
+			with self.assertRaises(frappe.PermissionError):
+				post_cashier_expense_to_accounts(doc.name)
+
+			frappe.set_user(POSTER)
 			self.assertEqual(
 				frappe.db.count(
 					"GL Entry",
@@ -213,6 +246,44 @@ class TestCashierExpensePermissionDeferralAcceptance(IntegrationTestCase):
 				),
 				1,
 			)
+
+
+	def test_bulk_preview_and_independent_journal_idempotency(self):
+		from retailedge import cashier_expense_bulk_posting as bulk
+
+		with _direct_posting_policy():
+			first, second = self._make_cashier_expense(), self._make_cashier_expense()
+			# A cashier denied by native JE ACL must not obtain a posting preview.
+			with self.assertRaises(frappe.PermissionError):
+				bulk.preview_bulk_cashier_expense_posting(COMPANY, nowdate(), nowdate(), BRANCH)
+			frappe.set_user(POSTER)
+			identity = {"user": POSTER, "sid_hash": "qa-bound-session"}
+			with patch.object(bulk, "_identity", return_value=identity):
+				plan = bulk.preview_bulk_cashier_expense_posting(COMPANY, nowdate(), nowdate(), BRANCH)
+				preview_token = plan["preview_token"]
+				token = bulk.confirm_bulk_cashier_expense_posting(preview_token, [first.name, second.name])["execution_token"]
+				try:
+					eligible = {r["name"] for r in plan["rows"] if r["state"] == "Eligible"}
+					self.assertTrue({first.name, second.name} <= eligible)
+					self.assertFalse(frappe.db.get_value("RetailEdge Cashier Expense", first.name, "posting_reference"))
+					a = bulk.post_bulk_cashier_expense_item(token, first.name)
+					self.assertTrue(a["posted"])
+					self.assertFalse(a["idempotent"])
+					self.assertTrue(bulk.post_bulk_cashier_expense_item(token, first.name)["idempotent"])
+					# The second expense has not posted merely because it was eligible.
+					self.assertFalse(frappe.db.get_value("RetailEdge Cashier Expense", second.name, "posting_reference"))
+					b = bulk.post_bulk_cashier_expense_item(token, second.name)
+					self.assertTrue(b["posted"])
+					self.assertNotEqual(a["posting_reference"], b["posting_reference"])
+					for reference in (a["posting_reference"], b["posting_reference"]):
+						self.assertEqual(frappe.db.get_value("Journal Entry", reference, "docstatus"), 1)
+						self.assertGreater(frappe.db.count("GL Entry", {"voucher_type":"Journal Entry","voucher_no":reference,"is_cancelled":0}), 0)
+					with self.assertRaises(frappe.PermissionError):
+						bulk.post_bulk_cashier_expense_item(token, "Unreviewed expense")
+				finally:
+					frappe.cache.delete_value(bulk._cache_key(token))
+					frappe.cache.delete_value(bulk._cache_key(preview_token))
+
 
 
 class TestShiftReconciliationRealDataAcceptance(IntegrationTestCase):

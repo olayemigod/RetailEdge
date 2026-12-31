@@ -8,6 +8,7 @@ from frappe import _
 from frappe.utils import cint, flt, getdate, nowdate
 
 from retailedge.cashier_expense import user_is_reviewer
+from retailedge.cashier_expense_bulk_posting import can_bulk_post
 from retailedge.cashier_expense_audit import (
 	get_cashier_expenses_for_daily_audit,
 	mark_cashier_expense_excluded_from_daily_audit,
@@ -53,6 +54,7 @@ def get_expense_review_context() -> dict[str, Any]:
 		"branch_name": branch,
 		"user_name": frappe.db.get_value("User", frappe.session.user, "full_name") or frappe.session.user,
 		"can_review": bool(user_is_reviewer()),
+		"can_bulk_post": can_bulk_post(),
 		"limits": {"rows": MAX_REVIEW_ROWS, "page_size": MAX_PAGE_SIZE, "link_results": MAX_LINK_RESULTS},
 	}
 

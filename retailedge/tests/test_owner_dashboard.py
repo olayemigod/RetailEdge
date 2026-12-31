@@ -39,8 +39,17 @@ class TestOwnerDashboard(unittest.TestCase):
 			"stock": {"available": True, "show_costs": False, "summary": [{"label": "Items in Scope", "value": 15, "datatype": "Int"}]},
 		}
 		cards = _headline_summary(sections)
-		self.assertEqual([card["label"] for card in cards], ["Sales", "Expenses", "Receivables", "Payables"])
+		self.assertEqual([card["label"] for card in cards], ["Sales", "Posted Expenses", "Receivables", "Payables"])
 		self.assertNotIn("Stock Value", [card["label"] for card in cards])
+
+	def test_expense_headline_keeps_posted_and_recorded_exposure_separate(self):
+		cards = _headline_summary({"expenses": {"available": True, "summary": [
+			{"label": "Posted Expenses", "value": 0, "type": "Currency"},
+			{"label": "Unposted Cashier Exposure", "value": 2400, "type": "Currency"},
+		]}})
+		self.assertEqual([(card["label"], card["value"]) for card in cards], [
+			("Posted Expenses", 0), ("Unposted Cashier Expenses", 2400),
+		])
 
 	def test_attention_only_surfaces_positive_existing_exception_metrics(self):
 		sections = {
@@ -97,7 +106,7 @@ class TestOwnerDashboard(unittest.TestCase):
 			self.assertEqual(mock.call_count, 1)
 		expense_filters = expenses.call_args.kwargs["filters"]
 		self.assertEqual(expense_filters["view_mode"], "consolidated")
-		self.assertEqual(expense_filters["include_unposted_cashier_expenses"], 0)
+		self.assertEqual(expense_filters["include_unposted_cashier_expenses"], 1)
 		capability.assert_called_once_with("owner-dashboard", "view", company="Demo Company", branch="Aba")
 		self.assertEqual(result["metadata"]["composition"], "existing_retailedge_reporting_engines_plus_profitability_intelligence")
 
