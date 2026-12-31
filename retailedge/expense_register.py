@@ -57,6 +57,8 @@ _BASE_ROW_FIELDS = (
 
 @frappe.whitelist()
 def get_expense_register_context() -> dict[str, Any]:
+	from retailedge.cashier_expense_bulk_posting import can_bulk_post
+
 	_assert_expense_read_access()
 	user = frappe.session.user
 	operating = get_operating_context() or {}
@@ -92,6 +94,7 @@ def get_expense_register_context() -> dict[str, Any]:
 		"branch_name": branch or ("All Branches" if company_wide else ""),
 		"user_name": frappe.db.get_value("User", user, "full_name") or user,
 		"show_cashier": int(_can_view_other_cashiers(user=user)),
+		"can_bulk_post": can_bulk_post(),
 		"consolidated_view_available": int(can_view_consolidated_business_expenses(user=user)),
 		"source_types": list(CONSOLIDATED_SOURCE_TYPES),
 		"statuses": list(_EXPENSE_STATUSES),

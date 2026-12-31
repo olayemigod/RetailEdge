@@ -4,6 +4,9 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
+import frappe
+
+from retailedge import cashier_expense_accounting as accounting
 from retailedge.cashier_expense_accounting import (
 	_post_cashier_expense_to_accounts,
 	attempt_direct_cashier_expense_posting,
@@ -48,6 +51,7 @@ def _expense(*, mode: str, status: str = "Submitted"):
 		cost_center=None,
 		expense_category="General",
 		branch="Main",
+		check_permission=Mock(),
 	)
 
 
@@ -271,6 +275,62 @@ class CashierExpensePostingPolicySnapshotTests(unittest.TestCase):
 
 		context = mock_log.call_args.kwargs["context"]
 		self.assertEqual(context["posting_mode"], "Controlled Posting")
+
+	def test_replay_requires_document_read_before_link_metadata(self):
+		doc = _expense(mode="Controlled Posting", status="Posted")
+		doc.check_permission.side_effect = frappe.PermissionError("No expense read access")
+		with (
+			patch.object(accounting, "_lock_cashier_expense"),
+			patch.object(accounting.frappe, "get_doc", return_value=doc),
+			patch.object(accounting, "_assert_posting_access") as access,
+			patch.object(accounting, "_posting_reference_state") as reference,
+		):
+			with self.assertRaises(frappe.PermissionError):
+				_post_cashier_expense_to_accounts(doc.name, automatic=False)
+		doc.check_permission.assert_called_once_with("read")
+		access.assert_not_called()
+		reference.assert_not_called()
+
+	def test_replay_requires_posting_authority_before_link_metadata(self):
+		doc = _expense(mode="Controlled Posting", status="Posted")
+		settings = _settings("Controlled Posting")
+		with (
+			patch.object(accounting, "_lock_cashier_expense"),
+			patch.object(accounting.frappe, "get_doc", return_value=doc),
+			patch.object(accounting, "get_effective_cashier_expense_posting_settings", return_value=settings),
+			patch.object(
+				accounting, "_assert_posting_access", side_effect=frappe.PermissionError("Scope denied")
+			) as access,
+			patch.object(accounting, "_posting_reference_state") as reference,
+		):
+			with self.assertRaises(frappe.PermissionError):
+				_post_cashier_expense_to_accounts(doc.name, automatic=False)
+		doc.check_permission.assert_called_once_with("read")
+		access.assert_called_once_with(doc, settings=settings, automatic=False)
+		reference.assert_not_called()
+
+	def test_authorized_replay_remains_idempotent_when_new_posting_is_disabled(self):
+		doc = _expense(mode="Controlled Posting", status="Posted")
+		doc.ledger_status = "Posted"
+		doc.posting_reference = "ACC-JV-TEST-0001"
+		settings = {**_settings("Controlled Posting"), "enabled": False}
+		with (
+			patch.object(accounting, "_lock_cashier_expense"),
+			patch.object(accounting.frappe, "get_doc", return_value=doc),
+			patch.object(accounting, "get_effective_cashier_expense_posting_settings", return_value=settings),
+			patch.object(accounting, "_assert_posting_access") as access,
+			patch.object(
+				accounting, "_posting_reference_state", return_value={"submitted": True, "name": doc.posting_reference}
+			),
+			patch.object(accounting, "_build_journal_entry") as new_journal,
+		):
+			result = _post_cashier_expense_to_accounts(doc.name, expected_modified="stale", automatic=False)
+		self.assertTrue(result["posted"])
+		self.assertTrue(result["idempotent"])
+		self.assertEqual(result["posting_reference"], doc.posting_reference)
+		doc.check_permission.assert_called_once_with("read")
+		access.assert_called_once_with(doc, settings=settings, automatic=False)
+		new_journal.assert_not_called()
 
 
 if __name__ == "__main__":
