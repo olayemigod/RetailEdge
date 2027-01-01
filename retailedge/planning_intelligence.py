@@ -154,10 +154,18 @@ def _build_planning_dataset(filters: frappe._dict) -> dict[str, Any]:
 def _safe_domain(key: str, loader: Callable[[], dict[str, Any]]) -> dict[str, Any]:
 	try:
 		return {"available": True, **(loader() or {})}
-	except frappe.PermissionError:
-		return {"available": False, "key": key, "title": key.replace("_", " ").title(), "reason": _("Your permissions do not allow this forecast domain.")}
-	except frappe.ValidationError as exc:
-		return {"available": False, "key": key, "title": key.replace("_", " ").title(), "reason": str(exc)}
+	except (frappe.PermissionError, frappe.ValidationError) as exc:
+		# Frappe throw() queues a modal before raising. This exception is handled
+		# as domain availability, so remove only its own queued message, not
+		# unrelated warnings or messages from errors that propagate to the caller.
+		exception_id = getattr(exc, "__frappe_exc_id", None)
+		if exception_id:
+			frappe.local.message_log[:] = [
+				message for message in frappe.get_message_log()
+				if message.get("__frappe_exc_id") != exception_id
+			]
+		reason = _("Your permissions do not allow this forecast domain.") if isinstance(exc, frappe.PermissionError) else str(exc)
+		return {"available": False, "key": key, "title": key.replace("_", " ").title(), "reason": reason}
 
 
 def _sales_domain(filters: frappe._dict) -> dict[str, Any]:
@@ -438,8 +446,8 @@ def _require_current_inventory_snapshot(filters: frappe._dict) -> None:
 	if getdate(filters.as_of_date) != getdate(nowdate()):
 		frappe.throw(
 			_(
-				"Historical Inventory Planning is unavailable because current projected stock cannot be mixed with historical demand. "
-				"Use today's As of Date; saved scenarios preserve the inventory risk snapshot captured when they are saved."
+				"Historical Inventory Planning is unavailable. Select today's As of Date to check projected stock against demand. "
+				"Saved scenarios preserve the stock coverage recorded when they are saved."
 			)
 		)
 
@@ -531,16 +539,23 @@ def _flatten_domain_rows(domains: dict[str, dict[str, Any]]) -> list[dict[str, A
 
 
 def _summary_cards(domains: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-	def total(key: str, field: str) -> float:
-		domain = domains.get(key) or {}
-		return sum(flt(row.get(field)) for row in domain.get("future_rows") or []) if domain.get("available") else 0.0
+	def card(key: str, label: str, domain_key: str, field: str) -> dict[str, Any]:
+		domain = domains.get(domain_key) or {}
+		available = bool(domain.get("available"))
+		return {
+			"key": key,
+			"label": label,
+			"value": sum(flt(row.get(field)) for row in domain.get("future_rows") or []) if available else None,
+			"datatype": "Currency",
+			"available": available,
+		}
 
 	cards = [
-		{"key": "sales_forecast", "label": _("Sales Forecast"), "value": total("sales", "forecast"), "datatype": "Currency"},
-		{"key": "sales_plan", "label": _("Sales Plan"), "value": total("sales", "plan"), "datatype": "Currency"},
-		{"key": "cash_plan", "label": _("Cash Plan"), "value": total("cash", "plan"), "datatype": "Currency"},
-		{"key": "expense_plan", "label": _("Expense Plan"), "value": total("expenses", "plan"), "datatype": "Currency"},
-		{"key": "accounting_profit_forecast", "label": _("Accounting Profit Forecast"), "value": total("profitability", "forecast"), "datatype": "Currency"},
+		card("sales_forecast", _("Sales Forecast"), "sales", "forecast"),
+		card("sales_plan", _("Sales Plan"), "sales", "plan"),
+		card("cash_plan", _("Cash Plan"), "cash", "plan"),
+		card("expense_plan", _("Expense Plan"), "expenses", "plan"),
+		card("accounting_profit_forecast", _("Accounting Profit Forecast"), "profitability", "forecast"),
 	]
 	budget = domains.get("budget") or {}
 	if budget.get("available"):

@@ -44,7 +44,9 @@ def test_project_operations_formats_visible_timeline_and_payment_dates():
 
 def test_forecasting_visible_period_dates_are_formatted():
 	source = _source("forecasting_planning")
-	assert "formatDate(row.period_start)" in source
+	assert "formatMonth(row.period_start)" in source
+	assert "formatDate(this.scope.as_of_date)" in source
+	assert 'month: "short", year: "numeric", timeZone: "UTC"' in source
 	assert 'fieldname: "as_of_date", label: "As of Date", fieldtype: "Date"' in source
 	assert "EdgeDocumentForm" in source
 

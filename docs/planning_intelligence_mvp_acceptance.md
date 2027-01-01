@@ -20,3 +20,14 @@ Tracking: RetailEdge #297. Baseline: Frappe 16.52.0 (4515014c), ERPNext 16.51.1 
 5. Run targeted tests and exact-head CI, review tests and permissions; no merge until Mathew accepts; no production deployment.
 
 Post-MVP: larger inventory source paging or background forecast calculations beyond verified MVP scale, automatic rolling forecasts, advanced model selection, protected collaborative scenarios, multi-version optimization, and independent custom table sorting (#295). If the representative site reveals a launch-blocking source-limit failure, fix it in this workstream rather than defer a failed MVP gate.
+
+## Local business QA — 2027-01-01
+
+Evidence from the owner on activated candidate `a8fc298b4d1de0ac982c160e3bf890e64878ce26`:
+
+- Company-wide RetailEdge Consulting; 6 history months, 3 forecast months, date 2027-01-01. Baseline sales forecast ₦1,427,000; +20% sales plan ₦1,712,400; -10% expense plan ₦1,062,000; +10% cash plan ₦1,762,200; accounting profit forecast unchanged at ₦247,000. All three adjustment checks passed.
+- FP-QA-01: historical inventory (31 Dec versus 1 Jan) and missing budget correctly unavailable, but caught Frappe exceptions emitted modal messages. Keep expected availability inline; preserve unrelated and unhandled messages.
+- FP-QA-02/03: monthly date/currency wrapping, repetitive Type column and long mixed-domain table. Group historical actuals and forecast/plan, concise month labels, shared Area filter (display only), contained sticky-header scroll and unbroken numeric cells. Verify light/dark and narrow viewport again.
+- FP-QA-05: unavailable summary values must be null/not available, not numeric zero; preserve genuine zero and negative movement.
+- FP-QA-04 remains an accounting **verification**, not a confirmed calculation defect: August 2026 expense -₦6,665,000, accounting profit ₦8,398,000. Reconcile to native Profit and Loss and posted GL (company-wide, August only, same currency, no closing vouchers) before any calculation change.
+- Manual known due commitments, real inventory coverage, scenario save/reopen and comparison, budget match, permissions and export remain to be accepted. No merge or production deployment. Rerun all affected gates on the revised candidate.

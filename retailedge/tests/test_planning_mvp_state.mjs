@@ -140,3 +140,33 @@ test("read-only and no-native users cannot save a scenario; mismatched export re
 	complete(pending[1], planResult({...pending[1].args.filters, company: "Wrong Company"}));
 	await assert.rejects(download, /does not match the applied plan/);
 });
+
+test("monthly display groups actuals and forecasts, formats months, and filters without changing exports", async () => {
+	const {page, pending} = harness();
+	const loading = page.fetchData();
+	const rows = [
+		{domain: "Sales", actual: 0, period_start: "2026-12-01"},
+		{domain: "Cash Movement", actual: -1370000, period_start: "2026-12-01"},
+		{domain: "Sales", actual: null, forecast: 100, plan: 120, period_start: "2027-01-01"},
+	];
+	complete(pending[0], {...planResult(pending[0].args.filters), rows});
+	await loading;
+	assert.equal(page.formatMonth("2027-01-01"), "Jan 2027");
+	assert.equal(page.formatCard({available: false, value: null, datatype: "Currency"}), "Unavailable");
+	assert.equal(page.formatCard({available: true, value: 0, datatype: "Currency"}), "0");
+	assert.equal(page.monthlySections[0].label, "Historical actuals");
+	assert.equal(page.monthlySections[0].rows.length, 2);
+	assert.equal(page.monthlySections[1].label, "Forecast and plan");
+	assert.equal(page.planningAreaOptions[0].value, "all");
+	page.planningArea = "Sales";
+	assert.equal(page.monthlySections[0].rows.length, 1);
+	assert.equal(page.monthlySections[0].rows[0].actual, 0);
+	assert.equal(page.monthlySections[1].rows[0].forecast, 100);
+	assert.equal(page.exportDataset.rows.length, 3);
+	assert.equal(page.hasUnappliedChanges, false);
+	page.planningArea = "Cash Movement";
+	assert.equal(page.monthlySections.length, 1);
+	assert.equal(page.monthlySections[0].rows[0].actual, -1370000);
+	page.clearPlan();
+	assert.equal(page.planningArea, "all");
+});

@@ -5,7 +5,14 @@ from unittest.mock import patch
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
-from retailedge.planning_intelligence import _build_planning_export, _inventory_domain, _monthly_gl_actuals
+from retailedge.planning_intelligence import (
+	_budget_reference,
+	_build_planning_export,
+	_inventory_domain,
+	_monthly_gl_actuals,
+	_safe_domain,
+	_summary_cards,
+)
 from retailedge.planning_scenario_api import get_planning_scenario
 from retailedge.scenario_performance import get_scenario_performance
 
@@ -13,6 +20,52 @@ SCENARIO_CONTROLLER = "retailedge.retailedge.doctype.retailedge_planning_scenari
 
 
 class TestPlanningMVP(FrappeTestCase):
+	def test_expected_domain_unavailability_does_not_queue_error_modals(self):
+		# Exercise actual Frappe throw()/message-log behavior, not a mocked exception.
+		previous = frappe.get_message_log()
+		previous_mute = frappe.flags.mute_messages
+		try:
+			frappe.flags.mute_messages = False
+			frappe.msgprint("Unrelated notice")
+			before = frappe.get_message_log()
+			filters = frappe._dict(company="Company A", branch="", as_of_date="2026-12-30")
+			with (
+				patch("retailedge.planning_intelligence.nowdate", return_value="2026-12-31"),
+				patch("retailedge.planning_intelligence.get_budget_spend_control", return_value={
+					"available": False, "reason": "No submitted budget matches the selected period.",
+				}),
+			):
+				inventory = _safe_domain("inventory", lambda: _inventory_domain(filters))
+				budget = _safe_domain("budget", lambda: _budget_reference(filters))
+			self.assertFalse(inventory["available"])
+			self.assertFalse(budget["available"])
+			self.assertIn("Historical Inventory Planning is unavailable", inventory["reason"])
+			self.assertIn("No submitted budget matches", budget["reason"])
+			denied = _safe_domain("expenses", lambda: frappe.throw("Private detail", frappe.PermissionError))
+			self.assertFalse(denied["available"])
+			self.assertNotIn("Private detail", denied["reason"])
+			self.assertEqual(frappe.get_message_log(), before)
+			with self.assertRaises(RuntimeError):
+				_safe_domain("cash", lambda: frappe.throw("Unexpected failure", RuntimeError))
+			self.assertEqual(frappe.get_message_log()[-1]["message"], "Unexpected failure")
+		finally:
+			frappe.local.message_log = previous
+			frappe.flags.mute_messages = previous_mute
+
+	def test_summary_differentiates_unavailable_from_a_genuine_zero(self):
+		cards = {card["key"]: card for card in _summary_cards({
+			"sales": {"available": True, "future_rows": [{"forecast": 0, "plan": 0}]},
+			"cash": {"available": True, "future_rows": [{"plan": -50}]},
+			"expenses": {"available": False},
+			"profitability": {"available": False},
+		})}
+		self.assertEqual(cards["sales_forecast"]["value"], 0)
+		self.assertTrue(cards["sales_forecast"]["available"])
+		self.assertEqual(cards["cash_plan"]["value"], -50)
+		for key in ("expense_plan", "accounting_profit_forecast"):
+			self.assertIsNone(cards[key]["value"])
+			self.assertFalse(cards[key]["available"])
+
 	def test_frontend_context_races_and_inventory_pagination(self):
 		result = subprocess.run(
 			["node", "--test", str(Path(__file__).with_name("test_planning_mvp_state.mjs"))],

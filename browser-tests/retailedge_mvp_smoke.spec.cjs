@@ -1335,13 +1335,37 @@ test("Planning workspace separates applied assumptions and supports a 500-item c
           inventory_safety_percent: Number(applied.inventory_safety_percent),
         },
         company_currency: "NGN",
-        rows: [{ period_start: "2027-01-01", domain: "Sales", row_type: "Forecast / Plan", forecast: 100, plan: 150, variance: 50 }],
-        domains: { inventory: { available: true, rows: inventory, metadata: { lookback_days: 180 } } },
+        rows: [
+          { period_start: "2026-12-01", domain: "Cash Movement", row_type: "Actual", actual: -1370000 },
+          { period_start: "2027-01-01", domain: "Sales", row_type: "Forecast / Plan", forecast: 100, plan: 150, variance: 50 },
+        ],
+        summary: [{ key: "expense_plan", label: "Expense Plan", datatype: "Currency", value: null, available: false }],
+        domains: {
+          inventory: { available: true, rows: inventory, metadata: { lookback_days: 180 } },
+          budget: { available: false, reason: "No submitted budget matches the selected period." },
+        },
       } } });
     });
     await openProductPage(page, "forecasting-planning", "Forecasting & Planning");
     const planning = page.locator(".planning-page");
     await expect(planning.getByText("1–50 of 6000 item-month records", { exact: true })).toBeVisible();
+    const monthly = planning.getByRole("region", { name: "Monthly planning table" });
+    await expect(monthly.getByText("Historical actuals", { exact: true })).toBeVisible();
+    await expect(monthly.getByText("Forecast and plan", { exact: true })).toBeVisible();
+    await expect(monthly.getByText("Jan 2027", { exact: true })).toBeVisible();
+    await expect(monthly.locator("td.num").first()).toHaveCSS("white-space", "nowrap");
+    await expect(monthly.locator("thead th").first()).toHaveCSS("position", "sticky");
+    await expect(planning.locator(".metric-card").filter({hasText: "Expense Plan"})).toContainText("Unavailable");
+    await expect(planning.getByText("Budget comparison unavailable", { exact: true })).toBeVisible();
+    const area = planning.locator(".monthly-filter .edge-dropdown__trigger");
+    await area.click();
+    await page.getByRole("option", {name: "Sales", exact: true}).click();
+    await expect(monthly.getByText("Cash Movement", {exact: true})).toHaveCount(0);
+    await expect(monthly.getByText("Sales", {exact: true})).toBeVisible();
+    await expect(planning.getByText("Downloads include all areas in the applied plan.", {exact: true})).toBeVisible();
+    await area.click();
+    await page.getByRole("option", {name: "All areas", exact: true}).click();
+    await expect(monthly.getByText("Cash Movement", {exact: true})).toBeVisible();
     await expect(planning.locator("#edge-doc-as_of_date")).toHaveAttribute("type", "date");
     await planning.locator("#edge-doc-sales_adjustment_percent").fill("25");
     await expect(planning.getByText(/Changes have not been applied/)).toBeVisible();

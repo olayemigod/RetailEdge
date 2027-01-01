@@ -19,10 +19,11 @@ def test_branch_accounting_warning_describes_current_truth_without_false_setup_p
 	assert "complete Branch accounting setup" not in source
 
 
-def test_budget_unavailability_is_kept_out_of_generic_warning_cards():
+def test_budget_and_inventory_unavailability_are_kept_in_their_own_sections():
 	source = _source()
-	assert '.filter(([key, d]) => key !== "budget" && d && d.available === false)' in source
+	assert '.filter(([key, d]) => !["budget", "inventory"].includes(key) && d && d.available === false)' in source
 	assert "Budget comparison unavailable" in source
+	assert 'v-if="inventoryReason"' in source
 	assert "missing budget comparison does not block the rest of the forecast" in source
 	assert "Budget comparison is optional and does not block the rest of Forecasting & Planning" in source
 

@@ -52,7 +52,7 @@
 			<EdgeErrorState v-else-if="scenarioError" title="Planning Scenario could not load" :message="scenarioError" @retry="retryScenario" />
 			<EdgeErrorState v-else-if="dataError" title="Forecasting & Planning could not load" :message="dataError" @retry="fetchData" />
 			<EdgeLoadingState v-else-if="loading" message="Building forecast and plan…" :skeleton="true" />
-			<EdgeEmptyState v-else-if="!filters.company" title="Select a company" description="Choose a Company to build a governed forecast and operating plan." />
+			<EdgeEmptyState v-else-if="!filters.company" title="Select a company" description="Choose a company to build a forecast and operating plan." />
 
 			<EdgeEmptyState v-else-if="!hasAppliedPlan" title="Apply your plan" description="Select the planning date and assumptions, then Apply Plan." />
 
@@ -61,12 +61,24 @@
 					<div v-for="card in summary" :key="card.key || card.label" class="metric-card"><span>{{ card.label }}</span><strong>{{ formatCard(card) }}</strong></div>
 				</section>
 
-				<section class="panel">
-					<div class="panel-heading"><div><p class="eyebrow">Actual / Forecast / Plan</p><h3>Monthly planning view</h3></div><span class="muted">{{ scopeLabel }} · {{ assumptionLabel }}</span></div>
-					<div v-if="!rows.length" class="empty">No planning rows are available for this scope.</div>
-					<div v-else class="table-wrap">
-						<table><thead><tr><th>Month</th><th>Area</th><th>Type</th><th class="num">Actual</th><th class="num">Forecast</th><th class="num">Plan</th><th class="num">Plan vs Forecast</th></tr></thead>
-						<tbody><tr v-for="row in rows" :key="`${row.period_start}-${row.domain}-${row.row_type}`"><td>{{ formatDate(row.period_start) }}</td><td>{{ row.domain }}</td><td>{{ row.row_type }}</td><td class="num">{{ money(row.actual) }}</td><td class="num">{{ money(row.forecast) }}</td><td class="num">{{ money(row.plan) }}</td><td class="num">{{ money(row.variance) }}</td></tr></tbody></table>
+				<section class="panel monthly-panel">
+					<h3>Monthly planning view</h3>
+					<p class="muted">{{ scopeLabel }} · {{ assumptionLabel }}</p>
+					<div class="monthly-filter">
+						<EdgeDropdown :modelValue="planningArea" :options="planningAreaOptions" label="Area" @update:modelValue="planningArea = $event" />
+						<span v-if="planningArea !== 'all'" class="muted">Downloads include all areas in the applied plan.</span>
+					</div>
+					<div v-if="!monthlySections.length" class="empty">No planning rows are available for this selection.</div>
+					<div v-else class="table-wrap monthly-table-wrap" tabindex="0" role="region" aria-label="Monthly planning table">
+						<table>
+							<thead><tr><th scope="col">Month</th><th scope="col">Area</th><th scope="col" class="num">Actual</th><th scope="col" class="num">Forecast</th><th scope="col" class="num">Plan</th><th scope="col" class="num">Plan vs Forecast</th></tr></thead>
+							<tbody v-for="section in monthlySections" :key="section.label">
+								<tr class="period-band"><th scope="rowgroup" colspan="6">{{ section.label }}</th></tr>
+								<tr v-for="row in section.rows" :key="`${row.period_start}-${row.domain}-${row.row_type}`">
+									<td class="period">{{ formatMonth(row.period_start) }}</td><td>{{ row.domain }}</td><td class="num">{{ money(row.actual) }}</td><td class="num">{{ money(row.forecast) }}</td><td class="num">{{ money(row.plan) }}</td><td class="num">{{ money(row.variance) }}</td>
+								</tr>
+							</tbody>
+						</table>
 					</div>
 				</section>
 
@@ -85,9 +97,9 @@
 				</section>
 
 				<section class="panel">
-					<div class="panel-heading"><div><p class="eyebrow">Cash Planning</p><h3>Known due commitments</h3></div><span class="muted">Shown separately from the behaviour-based cash forecast; collection/payment is not assumed.</span></div>
+					<div class="panel-heading"><div><p class="eyebrow">Cash Planning</p><h3>Known due commitments</h3></div><span class="muted">Amounts due are shown separately from projected cash movement. On-time payment is not assumed.</span></div>
 					<div v-if="cashCommitmentReason" class="empty">{{ cashCommitmentReason }}</div>
-					<div v-else-if="cashCommitments.length" class="table-wrap"><table><thead><tr><th>Month</th><th class="num">Receivables Due</th><th class="num">Payables Due</th><th class="num">Net Known Due</th></tr></thead><tbody><tr v-for="row in cashCommitments" :key="row.period_start"><td>{{ formatDate(row.period_start) }}</td><td class="num">{{ money(row.receivables_due) }}</td><td class="num">{{ money(row.payables_due) }}</td><td class="num">{{ money(row.net_known_due) }}</td></tr></tbody></table></div>
+					<div v-else-if="cashCommitments.length" class="table-wrap"><table><thead><tr><th>Month</th><th class="num">Receivables Due</th><th class="num">Payables Due</th><th class="num">Net Known Due</th></tr></thead><tbody><tr v-for="row in cashCommitments" :key="row.period_start"><td class="period">{{ formatMonth(row.period_start) }}</td><td class="num">{{ money(row.receivables_due) }}</td><td class="num">{{ money(row.payables_due) }}</td><td class="num">{{ money(row.net_known_due) }}</td></tr></tbody></table></div>
 					<div v-else class="empty">No known due commitments fall inside this forecast horizon.</div>
 				</section>
 
@@ -105,7 +117,7 @@
 				</section>
 
 				<section class="panel inventory-panel">
-					<div class="panel-heading"><div><p class="eyebrow">Inventory Planning</p><h3>Cumulative demand vs projected stock</h3></div><span class="muted" v-if="domains.inventory?.metadata?.lookback_days">Based on {{ domains.inventory.metadata.lookback_days }} days of observed demand. No stock requests are created.</span></div>
+					<div class="panel-heading"><div><p class="eyebrow">Inventory Planning</p><h3>Cumulative demand vs projected stock</h3></div><span class="muted" v-if="domains.inventory?.metadata?.lookback_days">Based on {{ domains.inventory.metadata.lookback_days }} days of stock demand. No stock requests are created.</span></div>
 					<div v-if="inventoryReason" class="empty">{{ inventoryReason }}</div>
 					<template v-else-if="inventoryRows.length">
 						<div class="filter-grid">
@@ -129,7 +141,7 @@
 					<EdgeLoadingState v-if="performanceLoading" message="Loading scenario performance…" :skeleton="true" />
 					<EdgeErrorState v-else-if="performanceError" title="Scenario performance could not load" :message="performanceError" @retry="fetchPerformance" />
 					<EdgeEmptyState v-else-if="!performanceRows.length" title="No completed scenario periods" description="No forecast months in this scenario have completed actuals yet." />
-					<template v-else><div class="metric-grid compact"><div v-for="card in performanceSummary" :key="card.key || card.label" class="metric-card"><span>{{ card.label }}</span><strong>{{ formatCard(card) }}</strong></div></div><div class="table-wrap"><table><thead><tr><th>Month</th><th>Area</th><th class="num">Forecast</th><th class="num">Plan</th><th class="num">Actual</th><th class="num">Forecast Accuracy</th><th class="num">Plan Accuracy</th></tr></thead><tbody><tr v-for="row in performanceRows" :key="`${row.period_start}-${row.domain}`"><td>{{ formatDate(row.period_start) }}</td><td>{{ row.domain }}</td><td class="num">{{ money(row.forecast) }}</td><td class="num">{{ money(row.plan) }}</td><td class="num">{{ money(row.actual) }}</td><td class="num">{{ percent(row.forecast_accuracy_percent) }}</td><td class="num">{{ percent(row.plan_accuracy_percent) }}</td></tr></tbody></table></div></template>
+					<template v-else><div class="metric-grid compact"><div v-for="card in performanceSummary" :key="card.key || card.label" class="metric-card"><span>{{ card.label }}</span><strong>{{ formatCard(card) }}</strong></div></div><div class="table-wrap"><table><thead><tr><th>Month</th><th>Area</th><th class="num">Forecast</th><th class="num">Plan</th><th class="num">Actual</th><th class="num">Forecast Accuracy</th><th class="num">Plan Accuracy</th></tr></thead><tbody><tr v-for="row in performanceRows" :key="`${row.period_start}-${row.domain}`"><td class="period">{{ formatMonth(row.period_start) }}</td><td>{{ row.domain }}</td><td class="num">{{ money(row.forecast) }}</td><td class="num">{{ money(row.plan) }}</td><td class="num">{{ money(row.actual) }}</td><td class="num">{{ percent(row.forecast_accuracy_percent) }}</td><td class="num">{{ percent(row.plan_accuracy_percent) }}</td></tr></tbody></table></div></template>
 				</section>
 			</template>
 		</div>
@@ -181,7 +193,7 @@ export default {
 		edgeUIValid: true, missingComponents: [], metadataLoading: true, metadataError: "", loading: false, dataError: "",
 		rows: [], columns: [], summary: [], domains: {}, scope: {}, metadata: {}, companyCurrency: "",
 		planSequence: 0, scenarioSequence: 0, performanceSequence: 0, appliedInput: null, appliedFilters: null, exportError: "",
-		inventoryPage: 1, inventoryPageSize: 50, inventoryItem: "", inventoryRisk: "all",
+		planningArea: "all", inventoryPage: 1, inventoryPageSize: 50, inventoryItem: "", inventoryRisk: "all",
 		tenantName: "", branchName: "", userName: "", menuItems: [], canCreateScenario: false, canUseNativeDesk: false,
 		scenarioName: "", scenarioLabel: "", scenarioLoading: false, scenarioError: "", failedScenario: "", failedScenarioScope: null, performanceRows: [], performanceSummary: [], performanceLoading: false, performanceError: "",
 		filters: { company: "", branch: "", as_of_date: "", history_months: 6, forecast_months: 3, sales_adjustment_percent: 0, expense_adjustment_percent: 0, cash_adjustment_percent: 0, inventory_safety_percent: 10 },
@@ -201,9 +213,20 @@ export default {
 				{ fieldname: "inventory_safety_percent", label: "Inventory Safety Allowance (%)", fieldtype: "Float", description: "0–500%" },
 			] }] };
 		},
+		planningAreaOptions() {
+			return [{value: "all", label: "All areas"}, ...Array.from(new Set(this.rows.map(row => row.domain).filter(Boolean))).map(domain => ({value: domain, label: domain}))];
+		},
+		monthlySections() {
+			const rows = this.rows.filter(row => this.planningArea === "all" || row.domain === this.planningArea);
+			const isActual = row => row.actual !== null && row.actual !== undefined;
+			return [
+				{label: "Historical actuals", rows: rows.filter(isActual)},
+				{label: "Forecast and plan", rows: rows.filter(row => !isActual(row))},
+			].filter(section => section.rows.length);
+		},
 		domainWarnings() {
 			return Object.entries(this.domains || {})
-				.filter(([key, d]) => key !== "budget" && d && d.available === false)
+				.filter(([key, d]) => !["budget", "inventory"].includes(key) && d && d.available === false)
 				.map(([key, d]) => {
 					const item = { key, title: d.title || key.replace(/_/g, " "), reason: customerFacingCopy(d.reason, "Not available for this selection."), guidance: "" };
 					if (this.scope.branch && ["expenses", "profitability"].includes(key)) {
@@ -228,7 +251,7 @@ export default {
 			["projected", "Projected Stock"], ["shortfall", "Shortfall"], ["status", "Status"],
 		].map(([fieldname, label]) => ({ fieldname, label, ...(fieldname === "status" ? {status: true} : {}) })); },
 		inventoryPageRows() { return this.filteredInventoryRows.slice(this.inventoryStart, this.inventoryStart + this.inventoryPageSize).map(row => ({
-			row_key: `${row.period_start}-${row.item_code}`, period: this.formatDate(row.period_start),
+			row_key: `${row.period_start}-${row.item_code}`, period: this.formatMonth(row.period_start),
 			item_name: row.item_name || row.item_code, item_code: row.item_code, stock_uom: row.stock_uom,
 			forecast: this.qty(row.forecast_demand_qty), plan: this.qty(row.planned_demand_qty),
 			cumulative: this.qty(row.cumulative_planned_demand_qty), projected: this.qty(row.current_projected_qty),
@@ -265,6 +288,12 @@ export default {
 	mounted() { this.canCreateScenario = Boolean(frappe.model?.can_create?.("RetailEdge Planning Scenario")); this.bootstrap(); },
 	methods: {
 		formatDate(value) { if (!value) return "—"; try { return frappe.datetime.str_to_user(`${value} 00:00:00`).split(" ")[0]; } catch (_error) { return String(value); } },
+		formatMonth(value) {
+			if (!value) return "—";
+			try {
+				return new Intl.DateTimeFormat(frappe.boot?.lang || "en", {month: "short", year: "numeric", timeZone: "UTC"}).format(new Date(`${value}T00:00:00Z`));
+			} catch (_error) { return this.formatDate(value); }
+		},
 		async bootstrap() {
 			this.metadataLoading = true;
 			this.metadataError = "";
@@ -311,7 +340,7 @@ export default {
 			this.planSequence++;
 			this.appliedInput = null; this.appliedFilters = null;
 			this.rows = []; this.columns = []; this.summary = []; this.domains = {}; this.scope = {}; this.metadata = {};
-			this.loading = false; this.dataError = ""; this.exportError = ""; this.inventoryPage = 1; this.inventoryItem = ""; this.inventoryRisk = "all";
+			this.loading = false; this.dataError = ""; this.exportError = ""; this.planningArea = "all"; this.inventoryPage = 1; this.inventoryItem = ""; this.inventoryRisk = "all";
 		},
 		filterInventoryItem(value) { this.inventoryItem = value || ""; this.inventoryPage = 1; },
 		filterInventoryRisk(value) { this.inventoryRisk = value || "all"; this.inventoryPage = 1; },
@@ -416,7 +445,7 @@ export default {
 		money(value) { return value === null || value === undefined || value === "" ? "—" : format_currency(Number(value || 0), this.companyCurrency || undefined); },
 		percent(value) { return value === null || value === undefined || value === "" ? "—" : `${Number(value).toFixed(1)}%`; },
 		qty(value, uom) { return value === null || value === undefined ? "—" : `${Number(value || 0).toFixed(2)}${uom ? ` ${uom}` : ""}`; },
-		formatCard(card) { if (card.value === null || card.value === undefined) return "—"; if (card.datatype === "Currency") return this.money(card.value); if (card.datatype === "Percent") return this.percent(card.value); return String(card.value); },
+		formatCard(card) { if (card.available === false) return "Unavailable"; if (card.value === null || card.value === undefined) return "—"; if (card.datatype === "Currency") return this.money(card.value); if (card.datatype === "Percent") return this.percent(card.value); return String(card.value); },
 	},
 };
 </script>
@@ -442,7 +471,13 @@ export default {
 .metric-grid.compact { margin-top:.75rem; }
 .metric-card { border:1px solid var(--border-color,#dfe3e8); border-radius:10px; padding:.8rem; display:grid; gap:.3rem; }
 .metric-card span { font-size:.76rem; opacity:.7; } .metric-card strong { font-size:1.05rem; }
-.table-wrap { min-width:0; max-width:100%; overflow:auto; margin-top:.75rem; } table { width:100%; border-collapse:collapse; min-width:760px; } th,td { padding:.65rem; border-bottom:1px solid var(--border-color,#e8ebee); text-align:left; vertical-align:top; } th { font-size:.74rem; text-transform:uppercase; letter-spacing:.04em; } .num { text-align:right; font-variant-numeric:tabular-nums; } td small { display:block; opacity:.65; margin-top:.1rem; }
+.table-wrap { min-width:0; max-width:100%; overflow:auto; margin-top:.75rem; } table { width:100%; border-collapse:collapse; min-width:760px; } th,td { padding:.65rem; border-bottom:1px solid var(--border-color,#e8ebee); text-align:left; vertical-align:top; } th { font-size:.74rem; text-transform:uppercase; letter-spacing:.04em; } .num { text-align:right; font-variant-numeric:tabular-nums; } td.num,.period { white-space:nowrap; overflow-wrap:normal; word-break:normal; } td small { display:block; opacity:.65; margin-top:.1rem; }
+.monthly-panel h3 { margin:.15rem 0; }
+.monthly-filter { display:flex; flex-wrap:wrap; align-items:end; gap:.75rem; margin-top:.75rem; }
+.monthly-filter > :first-child { flex:0 1 18rem; min-width:0; }
+.monthly-table-wrap { max-height:min(60vh,36rem); }
+.monthly-table-wrap thead th { position:sticky; top:0; z-index:1; background:var(--card-bg,var(--fg-color,#fff)); }
+.period-band th { background:var(--control-bg,var(--fg-color,#fff)); text-transform:none; letter-spacing:normal; }
 .warning-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr)); gap:.75rem; margin-top:.75rem; }
 .warning-card,.setup-message { border:1px solid var(--border-color,#dfe3e8); border-radius:10px; padding:.8rem; display:grid; gap:.4rem; }
 .warning-card small,.setup-message small { opacity:.72; line-height:1.45; }
