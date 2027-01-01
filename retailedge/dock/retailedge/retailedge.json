@@ -1,0 +1,18 @@
+{
+ "doctype": "Dock",
+ "name": "retailedge",
+ "app": "retailedge",
+ "standard": 1,
+ "user": "",
+ "modified": "2026-12-25 19:30:00.000000",
+ "items": [
+  {
+   "link_type": "Sidebar",
+   "link_to": "RetailEdge",
+   "title": "RetailEdge",
+   "icon": "setting-gear",
+   "added": 0,
+   "hidden": 0
+  }
+ ]
+}
