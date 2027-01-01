@@ -8,6 +8,7 @@ from frappe.utils import add_months, flt, get_first_day, get_last_day, getdate, 
 
 from retailedge.cash_movement import get_cash_movement
 from retailedge.planning_intelligence import _monthly_gl_actuals
+from retailedge.planning_scenario_api import _assert_company_read
 from retailedge.planning_scope import resolve_planning_branch_scope
 from retailedge.sales_forecasting import get_sales_forecast
 
@@ -22,6 +23,7 @@ def get_scenario_performance(scenario: str) -> dict[str, Any]:
 	if not frappe.has_permission(SCENARIO_DOCTYPE, "read", doc=name):
 		frappe.throw(_("You do not have permission to view this Planning Scenario."), frappe.PermissionError)
 	doc = frappe.get_doc(SCENARIO_DOCTYPE, name)
+	_assert_company_read(doc.company)
 	resolved_branch = resolve_planning_branch_scope(doc.company, doc.branch or "", user=frappe.session.user)
 	if str(doc.branch or "") != resolved_branch:
 		frappe.throw(_("You do not have permission to view this company-wide Planning Scenario."), frappe.PermissionError)

@@ -19,10 +19,11 @@ def test_branch_accounting_warning_describes_current_truth_without_false_setup_p
 	assert "complete Branch accounting setup" not in source
 
 
-def test_budget_unavailability_is_kept_out_of_generic_warning_cards():
+def test_budget_and_inventory_unavailability_are_kept_in_their_own_sections():
 	source = _source()
-	assert '.filter(([key, d]) => key !== "budget" && d && d.available === false)' in source
+	assert '.filter(([key, d]) => !["budget", "inventory"].includes(key) && d && d.available === false)' in source
 	assert "Budget comparison unavailable" in source
+	assert 'v-if="inventoryReason"' in source
 	assert "missing budget comparison does not block the rest of the forecast" in source
 	assert "Budget comparison is optional and does not block the rest of Forecasting & Planning" in source
 
@@ -39,7 +40,8 @@ def test_budget_remediation_uses_only_existing_permission_aware_destinations():
 def test_planning_setup_guidance_preserves_accounting_and_scenario_boundaries():
 	source = _source()
 	assert "Forecast and Plan are analytical only and do not create transactions." in source
-	assert ':disabled="!filters.company || !canCreateScenario || !canUseNativeDesk"' in source
+	assert 'v-if="canUseNativeDesk && canCreateScenario"' in source
+	assert ':disabled="!canSaveScenario"' in source
 	assert "window.EdgeSuiteUI?.openCreateSurface" in source
 	assert "customerFacingCopy(d.reason" in source
 	assert "customerFacingCopy(meta.reason" in source

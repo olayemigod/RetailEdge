@@ -1302,3 +1302,100 @@ test("system manager can change stock count posting in Inventory Controls", asyn
     await context.close().catch(()=>{});
   }
 });
+
+test("Planning workspace separates applied assumptions and supports a 500-item coverage view", async ({ browser }) => {
+  const { context, page } = await newPersona(browser, USERS.manager);
+  const inventory = Array.from({ length: 6000 }, (_, i) => ({
+    item_code: "PLAN-" + String(Math.floor(i / 12)).padStart(3, "0"),
+    item_name: "Planning Product " + Math.floor(i / 12),
+    stock_uom: "Nos",
+    period_start: "2027-" + String(i % 12 + 1).padStart(2, "0") + "-01",
+    forecast_demand_qty: 2,
+    planned_demand_qty: 2,
+    cumulative_planned_demand_qty: (i % 12 + 1) * 2,
+    current_projected_qty: 10,
+    coverage_shortfall_qty: Math.max(0, (i % 12 + 1) * 2 - 10),
+    coverage_risk: i % 12 > 4,
+  }));
+  let applied;
+  try {
+    // Exercise the real mounted shared components using a representative
+    // response, without creating thousands of stock or accounting documents.
+    await page.route("**/api/method/retailedge.planning_intelligence.get_planning_intelligence*", async (route) => {
+      let filters = new URLSearchParams(route.request().postData() || "").get("filters");
+      if (!filters) filters = route.request().postDataJSON().filters;
+      applied = typeof filters === "string" ? JSON.parse(filters) : filters;
+      await route.fulfill({ json: { message: {
+        scope: { company: applied.company, branch: applied.branch || "", as_of_date: applied.as_of_date,
+          history_months: Number(applied.history_months), forecast_months: Number(applied.forecast_months) },
+        assumptions: {
+          sales_adjustment_percent: Number(applied.sales_adjustment_percent),
+          expense_adjustment_percent: Number(applied.expense_adjustment_percent),
+          cash_adjustment_percent: Number(applied.cash_adjustment_percent),
+          inventory_safety_percent: Number(applied.inventory_safety_percent),
+        },
+        company_currency: "NGN",
+        rows: [
+          { period_start: "2026-12-01", domain: "Cash Movement", row_type: "Actual", actual: -1370000 },
+          { period_start: "2027-01-01", domain: "Sales", row_type: "Forecast / Plan", forecast: 100, plan: 150, variance: 50 },
+        ],
+        summary: [{ key: "expense_plan", label: "Expense Plan", datatype: "Currency", value: null, available: false }],
+        domains: {
+          inventory: { available: true, rows: inventory, metadata: { lookback_days: 180 } },
+          budget: { available: false, reason: "No submitted budget matches the selected period." },
+        },
+      } } });
+    });
+    await openProductPage(page, "forecasting-planning", "Forecasting & Planning");
+    const planning = page.locator(".planning-page");
+    await expect(planning.getByText("1–50 of 6000 item-month records", { exact: true })).toBeVisible();
+    const monthly = planning.getByRole("region", { name: "Monthly planning table" });
+    await expect(monthly.getByText("Historical actuals", { exact: true })).toBeVisible();
+    await expect(monthly.getByText("Forecast and plan", { exact: true })).toBeVisible();
+    await expect(monthly.getByText("Jan 2027", { exact: true })).toBeVisible();
+    await expect(monthly.locator("td.num").first()).toHaveCSS("white-space", "nowrap");
+    await expect(monthly.locator("thead th").first()).toHaveCSS("position", "sticky");
+    await expect(planning.locator(".metric-card").filter({hasText: "Expense Plan"})).toContainText("Unavailable");
+    await expect(planning.getByText("Budget comparison unavailable", { exact: true })).toBeVisible();
+    const area = planning.locator(".monthly-filter .edge-dropdown__trigger");
+    await area.click();
+    await page.getByRole("option", {name: "Sales", exact: true}).click();
+    await expect(monthly.getByText("Cash Movement", {exact: true})).toHaveCount(0);
+    await expect(monthly.getByText("Sales", {exact: true})).toBeVisible();
+    await expect(planning.getByText("Downloads include all areas in the applied plan.", {exact: true})).toBeVisible();
+    await area.click();
+    await page.getByRole("option", {name: "All areas", exact: true}).click();
+    await expect(monthly.getByText("Cash Movement", {exact: true})).toBeVisible();
+    await expect(planning.locator("#edge-doc-as_of_date")).toHaveAttribute("type", "date");
+    await planning.locator("#edge-doc-sales_adjustment_percent").fill("25");
+    await expect(planning.getByText(/Changes have not been applied/)).toBeVisible();
+    expect(Number(applied.sales_adjustment_percent)).toBe(0);
+    await planning.getByRole("button", { name: "Apply Plan", exact: true }).click();
+    await expect.poll(() => Number(applied.sales_adjustment_percent)).toBe(25);
+    await expect(planning.getByText(/Changes have not been applied/)).toHaveCount(0);
+    // The wide ten-column table must not expand the whole page beyond the clipped shell.
+    await expect.poll(() => planning.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    const next = planning.getByRole("button", { name: "Next", exact: true });
+    await next.scrollIntoViewIfNeeded();
+    await expect(next).toBeInViewport();
+    await next.click();
+    await expect(planning.getByText("51–100 of 6000 item-month records", { exact: true })).toBeVisible();
+    await planning.getByRole("combobox", { name: "Find item", exact: true }).fill("Planning Product 499");
+    await page.getByRole("option", { name: /Planning Product 499/ }).first().click();
+    await expect(planning.getByText("1–12 of 12 item-month records", { exact: true })).toBeVisible();
+    await expect(planning.getByText("PLAN-499", { exact: true }).first()).toBeVisible();
+    await expect(planning.getByText("Nos", { exact: true }).first()).toBeVisible();
+
+    // The shared table switches to a card-like layout on narrow screens;
+    // the outer page and paging controls must remain within the viewport.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect.poll(() => planning.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    const previous = planning.getByRole("button", { name: "Previous", exact: true });
+    await previous.scrollIntoViewIfNeeded();
+    await expect(previous).toBeInViewport();
+    await expect(previous).toBeDisabled();
+    await expect(next).toBeDisabled();
+  } finally {
+    await context.close().catch(() => {});
+  }
+});

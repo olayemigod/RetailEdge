@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from calendar import monthrange
 from datetime import timedelta
+from functools import partial
 from math import isfinite
 from typing import Any, Callable
 
@@ -16,6 +17,7 @@ from retailedge.forecasting import MAX_FORECAST_HORIZON, apply_plan_adjustment, 
 from retailedge.inventory_demand import get_historical_inventory_demand
 from retailedge.inventory_replenishment import get_inventory_replenishment
 from retailedge.planning_scope import resolve_planning_branch_scope
+from retailedge.reporting_batches import batched_names, iter_named_rows
 from retailedge.sales_forecasting import get_sales_forecast
 from retailedge.sales_reporting import _company_currency, _coerce_filters
 from retailedge.stock_position import get_stock_position_export
@@ -24,8 +26,6 @@ from retailedge.supplier_payables import get_supplier_payables_export
 DEFAULT_HISTORY_MONTHS = 6
 DEFAULT_HORIZON_MONTHS = 3
 MAX_HISTORY_MONTHS = 24
-MAX_GL_SCAN_ROWS = 30000
-MAX_ACCOUNT_SCOPE = 5000
 MAX_INVENTORY_FORECAST_ITEMS = 5000
 
 
@@ -154,10 +154,18 @@ def _build_planning_dataset(filters: frappe._dict) -> dict[str, Any]:
 def _safe_domain(key: str, loader: Callable[[], dict[str, Any]]) -> dict[str, Any]:
 	try:
 		return {"available": True, **(loader() or {})}
-	except frappe.PermissionError:
-		return {"available": False, "key": key, "title": key.replace("_", " ").title(), "reason": _("Your permissions do not allow this forecast domain.")}
-	except frappe.ValidationError as exc:
-		return {"available": False, "key": key, "title": key.replace("_", " ").title(), "reason": str(exc)}
+	except (frappe.PermissionError, frappe.ValidationError) as exc:
+		# Frappe throw() queues a modal before raising. This exception is handled
+		# as domain availability, so remove only its own queued message, not
+		# unrelated warnings or messages from errors that propagate to the caller.
+		exception_id = getattr(exc, "__frappe_exc_id", None)
+		if exception_id:
+			frappe.local.message_log[:] = [
+				message for message in frappe.get_message_log()
+				if message.get("__frappe_exc_id") != exception_id
+			]
+		reason = _("Your permissions do not allow this forecast domain.") if isinstance(exc, frappe.PermissionError) else str(exc)
+		return {"available": False, "key": key, "title": key.replace("_", " ").title(), "reason": reason}
 
 
 def _sales_domain(filters: frappe._dict) -> dict[str, Any]:
@@ -344,7 +352,7 @@ def _inventory_domain(filters: frappe._dict) -> dict[str, Any]:
 		"lookback_days": lookback_days,
 	})
 	if len(demand.get("rows") or []) > MAX_INVENTORY_FORECAST_ITEMS:
-		frappe.throw(_("Inventory forecast scope is too broad. Narrow Branch, Warehouse, Item Group, or Item."))
+		frappe.throw(_("Inventory has too many items for this plan. Select a permitted Branch or reduce History Months."))
 
 	stock = get_stock_position_export({
 		"company": filters.company,
@@ -410,7 +418,7 @@ def _inventory_risk_signal(filters: frappe._dict) -> dict[str, Any]:
 		"lookback_days": lookback_days,
 	})
 	if len(demand.get("rows") or []) > MAX_INVENTORY_FORECAST_ITEMS:
-		frappe.throw(_("Inventory forecast scope is too broad. Narrow Branch, Warehouse, Item Group, or Item."))
+		frappe.throw(_("Inventory has too many items for this plan. Select a permitted Branch or reduce History Months."))
 	stock = get_stock_position_export({
 		"company": filters.company,
 		"branch": filters.branch,
@@ -438,8 +446,8 @@ def _require_current_inventory_snapshot(filters: frappe._dict) -> None:
 	if getdate(filters.as_of_date) != getdate(nowdate()):
 		frappe.throw(
 			_(
-				"Historical Inventory Planning is unavailable because current projected stock cannot be mixed with historical demand. "
-				"Use today's As of Date; saved scenarios preserve the inventory risk snapshot captured when they are saved."
+				"Historical Inventory Planning is unavailable. Select today's As of Date to check projected stock against demand. "
+				"Saved scenarios preserve the stock coverage recorded when they are saved."
 			)
 		)
 
@@ -467,40 +475,34 @@ def _budget_reference(filters: frappe._dict) -> dict[str, Any]:
 def _monthly_gl_actuals(company: str, from_date: str, to_date: str, *, root_type: str) -> list[dict[str, Any]]:
 	if not frappe.has_permission("GL Entry", "read"):
 		frappe.throw(_("You do not have permission to read ERPNext General Ledger entries."), frappe.PermissionError)
-	accounts = frappe.get_list(
-		"Account",
-		filters={"company": company, "root_type": root_type, "is_group": 0},
-		pluck="name",
-		order_by="name asc",
-		limit=MAX_ACCOUNT_SCOPE + 1,
-	)
-	if len(accounts) > MAX_ACCOUNT_SCOPE:
-		frappe.throw(_("Accounting account scope is too broad for planning. Narrow the company/account structure."))
+	accounts = [
+		row["name"]
+		for row in iter_named_rows(
+			partial(frappe.get_list, "Account"),
+			filters={"company": company, "root_type": root_type, "is_group": 0},
+			fields=["name"],
+		)
+	]
 	periods = _month_starts(from_date, to_date)
-	if not accounts:
-		return [{"period_start": period, "actual": 0.0} for period in periods]
-	rows = frappe.get_list(
-		"GL Entry",
-		filters={
-			"company": company,
-			"account": ["in", accounts],
-			"posting_date": ["between", [from_date, to_date]],
-			"voucher_type": ["!=", "Period Closing Voucher"],
-			"is_cancelled": 0,
-		},
-		fields=["posting_date", "debit", "credit"],
-		order_by="posting_date asc, name asc",
-		limit=MAX_GL_SCAN_ROWS + 1,
-	)
-	if len(rows) > MAX_GL_SCAN_ROWS:
-		frappe.throw(_("More than {0} General Ledger rows match this planning window. Narrow the history window.").format(MAX_GL_SCAN_ROWS))
 	by_period = {period: 0.0 for period in periods}
-	for row in rows:
-		period = f"{str(row.posting_date)[:7]}-01"
-		if period not in by_period:
-			continue
-		value = flt(row.credit) - flt(row.debit) if root_type == "Income" else flt(row.debit) - flt(row.credit)
-		by_period[period] += value
+	for account_batch in batched_names(accounts):
+		rows = iter_named_rows(
+			partial(frappe.get_list, "GL Entry"),
+			filters={
+				"company": company,
+				"account": ["in", account_batch],
+				"posting_date": ["between", [from_date, to_date]],
+				"voucher_type": ["!=", "Period Closing Voucher"],
+				"is_cancelled": 0,
+			},
+			fields=["name", "posting_date", "debit", "credit"],
+		)
+		for row in rows:
+			period = f"{str(row['posting_date'])[:7]}-01"
+			if period not in by_period:
+				continue
+			value = flt(row["credit"]) - flt(row["debit"]) if root_type == "Income" else flt(row["debit"]) - flt(row["credit"])
+			by_period[period] += value
 	return [{"period_start": period, "actual": flt(by_period.get(period))} for period in periods]
 
 
@@ -537,16 +539,23 @@ def _flatten_domain_rows(domains: dict[str, dict[str, Any]]) -> list[dict[str, A
 
 
 def _summary_cards(domains: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
-	def total(key: str, field: str) -> float:
-		domain = domains.get(key) or {}
-		return sum(flt(row.get(field)) for row in domain.get("future_rows") or []) if domain.get("available") else 0.0
+	def card(key: str, label: str, domain_key: str, field: str) -> dict[str, Any]:
+		domain = domains.get(domain_key) or {}
+		available = bool(domain.get("available"))
+		return {
+			"key": key,
+			"label": label,
+			"value": sum(flt(row.get(field)) for row in domain.get("future_rows") or []) if available else None,
+			"datatype": "Currency",
+			"available": available,
+		}
 
 	cards = [
-		{"key": "sales_forecast", "label": _("Sales Forecast"), "value": total("sales", "forecast"), "datatype": "Currency"},
-		{"key": "sales_plan", "label": _("Sales Plan"), "value": total("sales", "plan"), "datatype": "Currency"},
-		{"key": "cash_plan", "label": _("Cash Plan"), "value": total("cash", "plan"), "datatype": "Currency"},
-		{"key": "expense_plan", "label": _("Expense Plan"), "value": total("expenses", "plan"), "datatype": "Currency"},
-		{"key": "accounting_profit_forecast", "label": _("Accounting Profit Forecast"), "value": total("profitability", "forecast"), "datatype": "Currency"},
+		card("sales_forecast", _("Sales Forecast"), "sales", "forecast"),
+		card("sales_plan", _("Sales Plan"), "sales", "plan"),
+		card("cash_plan", _("Cash Plan"), "cash", "plan"),
+		card("expense_plan", _("Expense Plan"), "expenses", "plan"),
+		card("accounting_profit_forecast", _("Accounting Profit Forecast"), "profitability", "forecast"),
 	]
 	budget = domains.get("budget") or {}
 	if budget.get("available"):
@@ -623,6 +632,7 @@ def _build_planning_export(dataset: dict[str, Any]) -> dict[str, Any]:
 					section=_("Inventory Coverage"),
 					period_start=row.get("period_start"),
 					reference=row.get("item_code"),
+					item_name=row.get("item_name") or row.get("item_code"),
 					metric=metric,
 					value=row.get(fieldname),
 					unit=row.get("stock_uom"),
@@ -654,12 +664,18 @@ def _build_planning_export(dataset: dict[str, Any]) -> dict[str, Any]:
 				status=control.get("severity"),
 			)
 
+	assumption_labels = {
+		"sales_adjustment_percent": _("Sales Adjustment"),
+		"expense_adjustment_percent": _("Expense Adjustment"),
+		"cash_adjustment_percent": _("Cash Adjustment"),
+		"inventory_safety_percent": _("Inventory Safety Allowance"),
+	}
 	for key, value in (dataset.get("assumptions") or {}).items():
 		_append_export_metric(
 			rows,
 			domain=_("Planning Scenario"),
 			section=_("Assumptions"),
-			metric=key.replace("_", " ").title(),
+			metric=assumption_labels.get(key, key.replace("_", " ").title()),
 			value=value,
 			unit="%",
 		)
@@ -681,6 +697,8 @@ def _build_planning_export(dataset: dict[str, Any]) -> dict[str, Any]:
 		"rows": rows,
 		"summary": dataset.get("summary") or [],
 		"company_currency": currency,
+		"scope": dataset.get("scope") or {},
+		"assumptions": dataset.get("assumptions") or {},
 		"metadata": {
 			**(dataset.get("metadata") or {}),
 			"export_contract": "Long-form shared EdgeSuite dataset covering planning timeline, known due commitments, inventory coverage, budget governance, assumptions, and domain availability.",
@@ -697,6 +715,7 @@ def _append_export_metric(
 	value: Any = None,
 	period_start: Any = None,
 	reference: Any = None,
+	item_name: Any = None,
 	unit: Any = None,
 	status: Any = None,
 	notes: Any = None,
@@ -705,6 +724,7 @@ def _append_export_metric(
 		"domain": str(domain or ""),
 		"section": str(section or ""),
 		"period_start": str(period_start or ""),
+		"item_name": str(item_name or ""),
 		"reference": str(reference or ""),
 		"metric": str(metric or ""),
 		"value": value,
@@ -719,7 +739,8 @@ def _export_columns() -> list[dict[str, Any]]:
 		{"fieldname": "domain", "label": _("Domain"), "fieldtype": "Data"},
 		{"fieldname": "section", "label": _("Section"), "fieldtype": "Data"},
 		{"fieldname": "period_start", "label": _("Period"), "fieldtype": "Data"},
-		{"fieldname": "reference", "label": _("Reference"), "fieldtype": "Data"},
+		{"fieldname": "item_name", "label": _("Item Name"), "fieldtype": "Data"},
+		{"fieldname": "reference", "label": _("Reference / Item Code"), "fieldtype": "Data"},
 		{"fieldname": "metric", "label": _("Metric"), "fieldtype": "Data"},
 		{"fieldname": "value", "label": _("Value"), "fieldtype": "Data"},
 		{"fieldname": "unit", "label": _("Unit"), "fieldtype": "Data"},

@@ -44,9 +44,11 @@ def test_project_operations_formats_visible_timeline_and_payment_dates():
 
 def test_forecasting_visible_period_dates_are_formatted():
 	source = _source("forecasting_planning")
-	assert "formatDate(row.period_start)" in source
-	assert 'type="date"' in source
-	assert "filters.as_of_date" in source
+	assert "formatMonth(row.period_start)" in source
+	assert "formatDate(this.scope.as_of_date)" in source
+	assert 'month: "short", year: "numeric", timeZone: "UTC"' in source
+	assert 'fieldname: "as_of_date", label: "As of Date", fieldtype: "Date"' in source
+	assert "EdgeDocumentForm" in source
 
 
 def test_scope_and_comparison_date_labels_are_formatted():
@@ -62,5 +64,5 @@ def test_scope_and_comparison_date_labels_are_formatted():
 
 
 def test_date_inputs_remain_native_iso_controls():
-	for key in ("forecasting_planning", "sales_forecast", "inventory_insights", "profitability"):
+	for key in ("sales_forecast", "inventory_insights", "profitability"):
 		assert 'type="date"' in _source(key), key

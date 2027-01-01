@@ -110,6 +110,7 @@ def get_planning_scenario(name: str) -> dict[str, Any]:
 		)
 
 	doc = frappe.get_doc(SCENARIO_DOCTYPE, name)
+	_assert_company_read(doc.company)
 	resolved_branch = resolve_planning_branch_scope(
 		doc.company,
 		doc.branch or "",

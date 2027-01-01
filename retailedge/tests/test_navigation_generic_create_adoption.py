@@ -19,7 +19,10 @@ def test_generic_embedded_create_surfaces_use_edgesuite_contract():
 	for name, path in GENERIC_CREATE_SURFACES.items():
 		source = path.read_text(encoding="utf-8")
 		assert "window.EdgeSuiteUI?.openCreateSurface" in source, f"{name} must delegate generic creation to EdgeSuite"
-		assert "EdgeSuite create navigation is unavailable." in source, f"{name} must fail closed when the shared runtime is missing"
+		if name == "forecasting_planning":
+			assert "The create form is unavailable right now." in source
+		else:
+			assert "EdgeSuite create navigation is unavailable." in source, f"{name} must fail closed when the shared runtime is missing"
 
 
 def test_native_workspace_create_keeps_existing_access_gate():
@@ -46,7 +49,7 @@ def test_setup_create_uses_native_surface_decision_instead_of_hardcoded_new_url(
 
 def test_planning_scenario_create_preserves_defaults_and_access_gate():
 	source = GENERIC_CREATE_SURFACES["forecasting_planning"].read_text(encoding="utf-8")
-	assert "if (!this.canUseNativeDesk || !this.canCreateScenario || !this.filters.company) return;" in source
+	assert "if (!this.canSaveScenario) return;" in source
 	assert 'return openCreateSurface("RetailEdge Planning Scenario", {' in source
 	for field in (
 		"company",
